@@ -1,0 +1,126 @@
+//! Passive usage reader for provider replies. It is fed a copy of the reply
+//! bytes as they stream past and reports token usage at the end. It never
+//! changes the bytes and never fails: what it cannot read stays unknown.
+
+mod anthropic;
+mod openai_chat;
+mod openai_responses;
+pub mod sse;
+
+use serde_json::Value;
+
+use crate::wire::Wire;
+use sse::SseSplitter;
+
+/// The largest non-streamed reply that is read.
+const MAX_BODY_BYTES: usize = 8_388_608;
+
+/// What a reply reported. `input` counts only tokens not read from cache.
+#[derive(Default, Clone, PartialEq, Debug)]
+pub struct Usage {
+    pub model: Option<String>,
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+}
+
+/// Merges one JSON document (a stream event or a whole body) into the usage.
+type Reader = fn(&Value, &mut Usage);
+
+enum Source {
+    Stream(SseSplitter),
+    Body(Vec<u8>),
+    Unread,
+}
+
+pub struct UsageTap {
+    source: Source,
+    reader: Reader,
+    usage: Usage,
+}
+
+impl UsageTap {
+    pub fn new(wire: Wire, content_type: Option<&str>, content_encoding: Option<&str>) -> UsageTap {
+        let reader: Option<Reader> = match wire {
+            Wire::AnthropicMessages => Some(anthropic::read),
+            Wire::OpenAiChat => Some(openai_chat::read),
+            Wire::OpenAiResponses => Some(openai_responses::read),
+            Wire::Opaque => None,
+        };
+        let plain = content_encoding.is_none_or(|e| e.trim().eq_ignore_ascii_case("identity"));
+        let source = if reader.is_none() || !plain {
+            Source::Unread
+        } else if content_type.is_some_and(is_event_stream) {
+            Source::Stream(SseSplitter::default())
+        } else {
+            Source::Body(Vec::new())
+        };
+        UsageTap {
+            source,
+            reader: reader.unwrap_or(|_, _| {}),
+            usage: Usage::default(),
+        }
+    }
+
+    /// Takes the next bytes of the reply, split at any point.
+    pub fn feed(&mut self, chunk: &[u8]) {
+        match &mut self.source {
+            Source::Stream(splitter) => {
+                for event in splitter.feed(chunk) {
+                    // `[DONE]` and other non-JSON data carry no usage.
+                    if let Ok(document) = serde_json::from_str(&event.data) {
+                        (self.reader)(&document, &mut self.usage);
+                    }
+                }
+            }
+            Source::Body(body) if body.len() + chunk.len() <= MAX_BODY_BYTES => {
+                body.extend_from_slice(chunk);
+            }
+            Source::Body(_) => self.source = Source::Unread,
+            Source::Unread => {}
+        }
+    }
+
+    pub fn finish(mut self) -> Usage {
+        if let Source::Body(body) = &self.source
+            && let Ok(document) = serde_json::from_slice(body)
+        {
+            (self.reader)(&document, &mut self.usage);
+        }
+        self.usage
+    }
+}
+
+fn is_event_stream(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+/// Keeps the first non-empty model name.
+fn set_model(model: &mut Option<String>, document: &Value) {
+    if model.is_none() {
+        *model = document["model"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
+    }
+}
+
+/// A later count replaces an earlier one; an absent count keeps it.
+fn set_count(count: &mut Option<u64>, value: &Value) {
+    *count = value.as_u64().or(*count);
+}
+
+/// OpenAI counts cached tokens inside the input total; take them out.
+fn set_openai_input(usage: &mut Usage, total: &Value, cached: &Value) {
+    set_count(&mut usage.cache_read, cached);
+    if let Some(total) = total.as_u64() {
+        usage.input = Some(total.saturating_sub(usage.cache_read.unwrap_or(0)));
+    }
+}
+
+#[cfg(test)]
+mod tests;

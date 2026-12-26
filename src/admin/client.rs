@@ -1,0 +1,126 @@
+//! One HTTP/1.1 call to the running gateway over its admin socket.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::client::conn::http1;
+use hyper::header::{CONTENT_TYPE, HOST};
+use hyper::{Method, Request};
+use hyper_util::rt::TokioIo;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tokio::net::UnixStream;
+
+use super::ErrorBody;
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("gateway is not running (no socket at {})", .0.display())]
+    NotRunning(PathBuf),
+    #[error("gateway is not answering on the socket at {}: {reason}", path.display())]
+    NotAnswering { path: PathBuf, reason: String },
+    /// The gateway's own message.
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// The admin socket of one gateway home.
+pub struct Client {
+    socket: PathBuf,
+}
+
+impl Client {
+    /// Fails when there is no socket, so nothing is asked of the operator for a
+    /// gateway that is not there.
+    pub fn connect_to(socket: &Path) -> Result<Client, ClientError> {
+        match std::fs::symlink_metadata(socket) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                Err(ClientError::NotRunning(socket.to_path_buf()))
+            }
+            _ => Ok(Client {
+                socket: socket.to_path_buf(),
+            }),
+        }
+    }
+
+    pub async fn get<T: DeserializeOwned>(&self, target: &str) -> Result<T, ClientError> {
+        self.call(Method::GET, target, Bytes::new()).await
+    }
+
+    pub async fn post<T: DeserializeOwned>(&self, target: &str) -> Result<T, ClientError> {
+        self.call(Method::POST, target, Bytes::new()).await
+    }
+
+    pub async fn send<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        target: &str,
+        body: &impl Serialize,
+    ) -> Result<T, ClientError> {
+        let body = serde_json::to_vec(body).map_err(|error| self.not_answering(error))?;
+        self.call(method, target, body.into()).await
+    }
+
+    fn not_answering(&self, reason: impl ToString) -> ClientError {
+        ClientError::NotAnswering {
+            path: self.socket.clone(),
+            reason: reason.to_string(),
+        }
+    }
+
+    async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        target: &str,
+        body: Bytes,
+    ) -> Result<T, ClientError> {
+        tokio::time::timeout(TIMEOUT, self.exchange(method, target, body))
+            .await
+            .map_err(|_| self.not_answering("timed out"))?
+    }
+
+    async fn exchange<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        target: &str,
+        body: Bytes,
+    ) -> Result<T, ClientError> {
+        let stream = UnixStream::connect(&self.socket)
+            .await
+            .map_err(|error| self.not_answering(error))?;
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|error| self.not_answering(error))?;
+        // A failure of the connection shows up in the request below.
+        tokio::spawn(connection);
+        let request = Request::builder()
+            .method(method)
+            .uri(target)
+            .header(HOST, "torii")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Full::new(body))
+            .map_err(|error| self.not_answering(error))?;
+        let reply = sender
+            .send_request(request)
+            .await
+            .map_err(|error| self.not_answering(error))?;
+        let status = reply.status();
+        let body = reply
+            .into_body()
+            .collect()
+            .await
+            .map_err(|error| self.not_answering(error))?
+            .to_bytes();
+        if status.is_success() {
+            return serde_json::from_slice(&body).map_err(|error| self.not_answering(error));
+        }
+        let refused: ErrorBody =
+            serde_json::from_slice(&body).map_err(|error| self.not_answering(error))?;
+        Err(ClientError::Refused(refused.error))
+    }
+}

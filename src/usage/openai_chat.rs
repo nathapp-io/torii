@@ -1,0 +1,16 @@
+//! OpenAI Chat Completions: the whole body, or chunks with a final usage one.
+
+use serde_json::Value;
+
+use super::{Usage, set_count, set_model, set_openai_input};
+
+pub(super) fn read(document: &Value, usage: &mut Usage) {
+    set_model(&mut usage.model, document);
+    let counts = &document["usage"];
+    set_openai_input(
+        usage,
+        &counts["prompt_tokens"],
+        &counts["prompt_tokens_details"]["cached_tokens"],
+    );
+    set_count(&mut usage.output, &counts["completion_tokens"]);
+}

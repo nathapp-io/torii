@@ -1,0 +1,170 @@
+//! Credentials the provider rejects or the gateway cannot use.
+
+use std::time::Duration;
+
+use torii::pool::CoolingReason;
+
+use crate::common::{Canned, FakeUpstream, TestGateway};
+use crate::{account, call, reply, secrets, setup, status, toml};
+
+#[tokio::test]
+async fn confirmed_401_cools_the_account_and_never_disables_it() {
+    let (upstream, gateway, key) = setup().await;
+    upstream.enqueue(reply(401));
+
+    assert_eq!(status(&gateway, &key).await, 200);
+
+    let one = account(&gateway, "one");
+    assert!(one.enabled);
+    assert_eq!(one.disabled_reason, None);
+    assert_eq!(
+        gateway.pool.cooling_reason(one.id),
+        Some(CoolingReason::Rejected)
+    );
+    assert_eq!(status(&gateway, &key).await, 200);
+    gateway.clock.advance(Duration::from_secs(300));
+    // Refused and confirmed again, so it is cooling when the gateway restarts.
+    upstream.enqueue(reply(401));
+    assert_eq!(status(&gateway, &key).await, 200);
+    let gateway = gateway.restart().await;
+    assert_eq!(status(&gateway, &key).await, 200);
+
+    assert_eq!(
+        secrets(&upstream),
+        ["sk-one", "sk-two", "sk-two", "sk-one", "sk-two", "sk-one"]
+    );
+}
+
+#[tokio::test]
+async fn all_accounts_401_disables_none_and_returns_the_401() {
+    let (upstream, gateway, key) = setup().await;
+    upstream.enqueue(Canned::new(401, &[], vec![b"first".to_vec()]));
+    upstream.enqueue(Canned::new(401, &[], vec![b"second".to_vec()]));
+
+    let got = call(&gateway, &key).await;
+
+    assert_eq!(got.status(), 401);
+    assert_eq!(got.text().await.unwrap(), "second");
+    assert!(account(&gateway, "one").enabled);
+    assert!(account(&gateway, "two").enabled);
+    // Unconfirmed, so it is not cooled either.
+    assert_eq!(status(&gateway, &key).await, 200);
+    assert_eq!(secrets(&upstream), ["sk-one", "sk-two", "sk-one"]);
+}
+
+#[tokio::test]
+async fn a_401_is_not_confirmed_by_a_later_reply_that_is_not_a_success() {
+    for later in [400, 403, 429, 500] {
+        let (upstream, gateway, key) = setup().await;
+        upstream.enqueue(reply(401));
+        upstream.enqueue(reply(later));
+
+        assert_eq!(status(&gateway, &key).await, later, "{later}");
+        assert!(account(&gateway, "one").enabled, "{later}");
+    }
+}
+
+#[tokio::test]
+async fn single_account_401_is_not_disabled() {
+    let upstream = FakeUpstream::start().await;
+    let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
+    gateway.account("prov", "one", "sk-one");
+    let key = gateway.key("caller");
+    upstream.enqueue(reply(401));
+
+    assert_eq!(status(&gateway, &key).await, 401);
+
+    assert!(account(&gateway, "one").enabled);
+    assert_eq!(status(&gateway, &key).await, 200);
+}
+
+#[tokio::test]
+async fn returns_403_unchanged_without_retry_or_state_change() {
+    let (upstream, gateway, key) = setup().await;
+    upstream.enqueue(Canned::new(403, &[("x-n", "no")], vec![b"denied".to_vec()]));
+
+    let got = call(&gateway, &key).await;
+
+    assert_eq!(got.status(), 403);
+    assert_eq!(got.headers()["x-n"], "no");
+    assert_eq!(got.text().await.unwrap(), "denied");
+    assert!(account(&gateway, "one").enabled);
+    assert_eq!(status(&gateway, &key).await, 200);
+    assert_eq!(secrets(&upstream), ["sk-one", "sk-one"]);
+}
+
+/// Makes every later change to an account fail in the store.
+fn refuse_account_updates(gateway: &TestGateway) {
+    rusqlite::Connection::open(gateway.home.path().join("gateway.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON accounts
+             BEGIN SELECT RAISE(FAIL, 'refused'); END;",
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_confirmed_401_does_not_need_a_writable_store() {
+    let (upstream, gateway, key) = setup().await;
+    refuse_account_updates(&gateway);
+    upstream.enqueue(reply(401));
+
+    assert_eq!(status(&gateway, &key).await, 200);
+    assert_eq!(secrets(&upstream), ["sk-one", "sk-two"]);
+}
+
+#[tokio::test]
+async fn a_failed_disable_of_an_unusable_secret_still_fails_over() {
+    let upstream = FakeUpstream::start().await;
+    let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
+    gateway.account("prov", "broken", "sk-bad\nvalue");
+    gateway.account("prov", "two", "sk-two");
+    let key = gateway.key("caller");
+    refuse_account_updates(&gateway);
+
+    assert_eq!(status(&gateway, &key).await, 200);
+    assert_eq!(secrets(&upstream), ["sk-two"]);
+}
+
+#[tokio::test]
+async fn account_with_unusable_secret_is_disabled_and_next_one_answers() {
+    let upstream = FakeUpstream::start().await;
+    let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
+    gateway.account("prov", "newline", "sk-bad\nvalue");
+    gateway.account("prov", "two", "sk-two");
+    let key = gateway.key("caller");
+
+    assert_eq!(status(&gateway, &key).await, 200);
+
+    assert_eq!(secrets(&upstream), ["sk-two"]);
+    let found = account(&gateway, "newline");
+    assert!(!found.enabled);
+    assert_eq!(
+        found.disabled_reason.as_deref(),
+        Some("stored secret is not usable as a header value")
+    );
+}
+
+#[tokio::test]
+async fn unopenable_secret_skips_the_account_without_disabling_it() {
+    let upstream = FakeUpstream::start().await;
+    let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
+    gateway.account("prov", "one", "sk-one");
+    gateway.account("prov", "two", "sk-two");
+    let key = gateway.key("caller");
+    // The restarted gateway makes itself a new master key.
+    std::fs::remove_file(gateway.home.path().join("master.key")).unwrap();
+    let gateway = gateway.restart().await;
+
+    let got = call(&gateway, &key).await;
+
+    assert_eq!(got.status(), 503);
+    assert!(got.text().await.unwrap().contains("gateway_no_account"));
+    assert!(upstream.seen().is_empty());
+    for name in ["one", "two"] {
+        let found = account(&gateway, name);
+        assert!(found.enabled, "{name}");
+        assert_eq!(found.disabled_reason, None, "{name}");
+    }
+}

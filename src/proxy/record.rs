@@ -1,0 +1,159 @@
+//! The ledger row of one request, filled in as the request goes along and
+//! written when it is dropped. So it is written once however the request ends,
+//! also when the caller goes away before there is a reply.
+
+use std::time::SystemTime;
+
+use axum::http::StatusCode;
+use tokio::time::Instant;
+
+use super::RequestMeta;
+use super::stream::Finished;
+use crate::AppState;
+use crate::store::{LedgerRow, cost};
+use crate::usage::Usage;
+use crate::wire::Wire;
+
+/// The status recorded when the caller left before there was one.
+const CALLER_GONE: u16 = 499;
+const TAG_MAX_CHARS: usize = 64;
+const MODEL_MAX_CHARS: usize = 128;
+
+/// The one log line of a request, written when it is dropped, so also when the
+/// caller goes away. It holds nothing of the request's path, query, headers or
+/// body.
+pub(super) struct RequestLog {
+    received: Instant,
+    pub(super) key_id: Option<i64>,
+    /// A configured provider id.
+    provider: Option<String>,
+    account_id: Option<i64>,
+    wire: Wire,
+    pub(super) status: u16,
+    /// How many accounts the request was sent to.
+    attempts: u32,
+}
+
+impl RequestLog {
+    pub(super) fn new(received: Instant, provider: Option<String>, wire: Wire) -> RequestLog {
+        RequestLog {
+            received,
+            key_id: None,
+            provider,
+            account_id: None,
+            wire,
+            status: CALLER_GONE,
+            attempts: 0,
+        }
+    }
+
+    fn latency_ms(&self) -> u64 {
+        u64::try_from(self.received.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+impl Drop for RequestLog {
+    fn drop(&mut self) {
+        // A field with no value is left out of the line.
+        tracing::info!(
+            key_id = self.key_id,
+            provider = self.provider.as_deref(),
+            account_id = self.account_id,
+            wire = self.wire.name(),
+            status = self.status,
+            latency_ms = self.latency_ms(),
+            attempts = self.attempts,
+            "request"
+        );
+    }
+}
+
+pub(super) struct Recorder {
+    state: AppState,
+    log: RequestLog,
+    /// When the request arrived, by the gateway's clock.
+    at: SystemTime,
+    meta: RequestMeta,
+    wire: Wire,
+    completed: bool,
+    usage: Usage,
+}
+
+impl Recorder {
+    pub(super) fn new(state: AppState, log: RequestLog, meta: RequestMeta, wire: Wire) -> Recorder {
+        Recorder {
+            at: state.clock.now(),
+            state,
+            log,
+            meta,
+            wire,
+            completed: false,
+            usage: Usage::default(),
+        }
+    }
+
+    /// Counts the accounts the request is sent to.
+    pub(super) fn attempts(&mut self) -> &mut u32 {
+        &mut self.log.attempts
+    }
+
+    fn row(&self) -> LedgerRow {
+        let model = self.usage.model.clone();
+        let price = model.as_ref().and_then(|model| {
+            let provider = self.state.config.providers.get(&self.meta.provider)?;
+            provider.prices.get(model)
+        });
+        LedgerRow {
+            at: self.at,
+            key_id: self.meta.key_id,
+            tag: self.meta.tag.clone(),
+            provider: self.meta.provider.clone(),
+            account_id: self.meta.account_id,
+            wire: self.wire,
+            status: self.log.status,
+            latency_ms: self.log.latency_ms(),
+            completed: self.completed,
+            cost_usd: cost(&self.usage, price),
+            usage: self.usage.clone(),
+            // The provider chose this text, so its length is bounded here.
+            model: model.map(|name| name.chars().take(MODEL_MAX_CHARS).collect()),
+        }
+    }
+
+    /// The account's reply, with this status, is being passed to the caller.
+    pub(super) fn answered(&mut self, account_id: i64, status: StatusCode) {
+        self.meta.account_id = Some(account_id);
+        self.log.account_id = Some(account_id);
+        self.log.status = status.as_u16();
+    }
+
+    /// The gateway answers itself because no account brought a reply.
+    pub(super) fn refused(mut self, status: StatusCode) {
+        self.log.status = status.as_u16();
+    }
+
+    /// The reply body ended.
+    pub(super) fn ended(mut self, finished: Finished) {
+        self.completed = finished.completed;
+        self.usage = finished.usage;
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let row = self.row();
+        // One short insert, so it is done here and not on the blocking pool.
+        if let Err(error) = self.state.store.record(&row) {
+            tracing::error!(%error, "cannot write the ledger");
+        }
+    }
+}
+
+/// The first characters of the caller's tag. A tag with control characters, not
+/// in UTF-8, or holding what looks like a gateway key is not kept.
+pub(super) fn tag(value: &[u8], key_marker: &str) -> Option<String> {
+    let text = std::str::from_utf8(value).ok()?;
+    let refused =
+        text.is_empty() || text.contains(key_marker) || text.chars().any(char::is_control);
+    (!refused).then(|| text.chars().take(TAG_MAX_CHARS).collect())
+}

@@ -1,0 +1,37 @@
+# torii config. Copy to ~/.torii/config.toml (or $TORII_HOME/config.toml).
+# No secrets belong in this file: provider accounts are added with the CLI.
+# README.md describes every setting. Replace the example providers with yours.
+
+# Data listener. This is the default; a LAN address is an explicit choice.
+listen = "127.0.0.1:8060"
+
+# Each table is one provider, served at /p/<id>/... . Ids use a-z, 0-9 and "-".
+[providers.opencode-go]
+base_url = "https://example.test/zen/go/v1"
+# Optional settings, shown with their defaults:
+# wire = "auto"              # auto | anthropic-messages | openai-chat |
+#                            # openai-responses | opaque
+# auth = "mirror"            # mirror | bearer | x-api-key | header:<name> | none
+# idle_timeout_secs = 600    # cut a reply that stays silent this long
+# allow_insecure_http = false  # http is otherwise for loopback hosts only
+# Unset by default. When set, torii overwrites the caller's user-agent with it
+# (1 to 128 visible ASCII characters or spaces). Apart from the key and
+# accept-encoding, it is the one header torii overwrites, and only when set:
+# user_agent = "example-tool/1.0"
+
+# The decision API: not a model format, so it is passed through as opaque.
+[providers.decision]
+base_url = "http://127.0.0.1:8020"
+wire = "opaque"
+auth = "bearer"
+
+[providers.openrouter]
+base_url = "https://openrouter.test/api/v1"
+auth = "header:x-custom-key"
+idle_timeout_secs = 120
+
+# Optional prices per model, in USD per million tokens. A model without a price
+# has unknown cost. cache_read and cache_write default to 0.
+[providers.openrouter.prices."z-ai/glm"]
+input = 0.5
+output = 2.0

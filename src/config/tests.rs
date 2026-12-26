@@ -1,0 +1,285 @@
+use super::*;
+use crate::wire::Wire;
+
+const SAMPLE: &str = r#"
+listen = "127.0.0.1:8060"
+[providers.opencode-go]
+base_url = "https://example.test/zen/go/v1"
+[providers.decision]
+base_url = "http://127.0.0.1:8020"
+wire = "opaque"
+auth = "bearer"
+[providers.openrouter]
+base_url = "https://openrouter.test/api/v1"
+auth = "header:x-custom-key"
+idle_timeout_secs = 120
+[providers.openrouter.prices."z-ai/glm"]
+input = 0.5
+output = 2.0
+"#;
+
+fn provider(body: &str) -> String {
+    format!("[providers.p]\nbase_url = \"https://example.test\"\n{body}\n")
+}
+
+fn error_of(text: &str) -> String {
+    Config::parse(text).unwrap_err().to_string()
+}
+
+#[test]
+fn defaults() {
+    let c = Config::parse(SAMPLE).unwrap();
+    let p = &c.providers["opencode-go"];
+    assert_eq!(p.id, "opencode-go");
+    assert!(matches!(p.wire, WireSetting::Auto));
+    assert!(matches!(p.auth, AuthStyle::Mirror));
+    assert_eq!(p.idle_timeout_secs, 600);
+    assert_eq!(c.listen.port(), 8060);
+}
+
+#[test]
+fn explicit_values() {
+    let c = Config::parse(SAMPLE).unwrap();
+    assert!(matches!(
+        c.providers["decision"].wire,
+        WireSetting::Fixed(Wire::Opaque)
+    ));
+    assert!(matches!(c.providers["decision"].auth, AuthStyle::Bearer));
+    assert!(matches!(&c.providers["openrouter"].auth, AuthStyle::Header(h) if h == "x-custom-key"));
+    assert_eq!(c.providers["openrouter"].idle_timeout_secs, 120);
+    let price = &c.providers["openrouter"].prices["z-ai/glm"];
+    assert_eq!(
+        (
+            price.input,
+            price.output,
+            price.cache_read,
+            price.cache_write
+        ),
+        (0.5, 2.0, 0.0, 0.0)
+    );
+}
+
+#[test]
+fn every_wire_and_auth_spelling_is_accepted() {
+    let wires = [
+        ("auto", WireSetting::Auto),
+        (
+            "anthropic-messages",
+            WireSetting::Fixed(Wire::AnthropicMessages),
+        ),
+        ("openai-chat", WireSetting::Fixed(Wire::OpenAiChat)),
+        (
+            "openai-responses",
+            WireSetting::Fixed(Wire::OpenAiResponses),
+        ),
+        ("opaque", WireSetting::Fixed(Wire::Opaque)),
+    ];
+    for (text, expected) in wires {
+        let c = Config::parse(&provider(&format!("wire = \"{text}\""))).unwrap();
+        assert_eq!(c.providers["p"].wire, expected, "{text}");
+    }
+    let auths = [
+        ("mirror", AuthStyle::Mirror),
+        ("bearer", AuthStyle::Bearer),
+        ("x-api-key", AuthStyle::XApiKey),
+        ("none", AuthStyle::None),
+    ];
+    for (text, expected) in auths {
+        let c = Config::parse(&provider(&format!("auth = \"{text}\""))).unwrap();
+        assert_eq!(c.providers["p"].auth, expected, "{text}");
+    }
+}
+
+#[test]
+fn rejects_unknown_wire_and_auth() {
+    assert!(error_of(&provider("wire = \"grpc\"")).contains("wire"));
+    for bad in ["basic", "header:", "header:x custom"] {
+        let message = error_of(&provider(&format!("auth = \"{bad}\"")));
+        assert!(message.contains("auth"), "{bad}: {message}");
+    }
+}
+
+#[test]
+fn listen_defaults_to_loopback_8060() {
+    let c = Config::parse(&provider("")).unwrap();
+    assert_eq!(c.listen, "127.0.0.1:8060".parse().unwrap());
+}
+
+#[test]
+fn rejects_invalid_listen_address() {
+    let text = format!("listen = \"nowhere\"\n{}", provider(""));
+    assert!(error_of(&text).contains("listen"));
+}
+
+#[test]
+fn rejects_unknown_field() {
+    let text = "[providers.p]\nbase_urI = \"https://example.test\"\n";
+    assert!(error_of(text).contains("base_urI"));
+    assert!(error_of("listne = \"127.0.0.1:1\"\n").contains("listne"));
+    let price = provider("[providers.p.prices.m]\ninput = 1.0\noutput = 1.0\ncached = 1.0");
+    assert!(error_of(&price).contains("cached"));
+}
+
+#[test]
+fn rejects_bad_provider_id() {
+    for id in ["a/b", "A B", "Upper", "-lead", ""] {
+        let text = format!("[providers.\"{id}\"]\nbase_url = \"https://example.test\"\n");
+        assert!(Config::parse(&text).is_err(), "accepted id {id:?}");
+    }
+}
+
+#[test]
+fn rejects_non_http_base_url_and_userinfo() {
+    for url in [
+        "ftp://x",
+        "https://u:p@x",
+        "https://u@x",
+        "https://:p@x",
+        "not a url",
+    ] {
+        let text = format!("[providers.p]\nbase_url = \"{url}\"\n");
+        assert!(Config::parse(&text).is_err(), "accepted {url}");
+    }
+}
+
+#[test]
+fn rejects_secret_looking_keys() {
+    let message = error_of(&provider("api_key = \"sk-very-secret\""));
+    assert!(message.contains("api_key"), "{message}");
+    assert!(!message.contains("sk-very-secret"), "{message}");
+}
+
+#[test]
+fn errors_never_echo_config_values() {
+    let cases = [
+        provider("auth = \"sk-very-secret\""),
+        provider("wire = \"sk-very-secret\""),
+        "[providers.p]\nbase_url = \"https://u:sk-very-secret@x\"\n".to_string(),
+        provider("api_key = \"sk-very-secret"),
+        provider("idle_timeout_secs = \"sk-very-secret\""),
+        provider("[providers.p.prices.m]\ninput = \"sk-very-secret\"\noutput = 1.0"),
+        "providers = \"sk-very-secret\"\n".to_string(),
+    ];
+    for text in cases {
+        let error = Config::parse(&text).unwrap_err();
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("sk-very-secret"), "{shown}");
+    }
+}
+
+#[test]
+fn load_reads_a_file_and_reports_a_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, SAMPLE).unwrap();
+    assert_eq!(Config::load(&path).unwrap().providers.len(), 3);
+
+    let error = Config::load(&dir.path().join("absent.toml")).unwrap_err();
+    assert!(error.to_string().contains("absent.toml"));
+}
+
+#[test]
+fn example_file_parses() {
+    let c = Config::parse(include_str!("../../config.example.toml")).unwrap();
+    assert_eq!(c.providers.len(), 3);
+}
+
+#[test]
+fn base_url_with_a_query_or_fragment_is_refused() {
+    for suffix in ["?key=sk-hidden", "?", "#sk-hidden"] {
+        let text = format!("[providers.p]\nbase_url = \"https://example.test/v1{suffix}\"");
+        let message = error_of(&text);
+        assert!(message.contains("query or fragment"), "{message}");
+        assert!(!message.contains("sk-hidden"), "{message}");
+    }
+}
+
+#[test]
+fn zero_idle_timeout_is_refused() {
+    let message = error_of(&provider("idle_timeout_secs = 0"));
+    assert!(message.contains("idle_timeout_secs"), "{message}");
+}
+
+#[test]
+fn negative_and_non_finite_prices_are_refused() {
+    for field in ["input", "output", "cache_read", "cache_write"] {
+        for value in ["-1.0", "nan", "inf", "-inf"] {
+            let prices: String = ["input", "output", "cache_read", "cache_write"]
+                .iter()
+                .map(|name| {
+                    let value = if *name == field { value } else { "0.0" };
+                    format!("{name} = {value}\n")
+                })
+                .collect();
+            let text = provider(&format!("[providers.p.prices.m]\n{prices}"));
+            let message = error_of(&text);
+            assert!(message.contains("prices"), "{field} {value}: {message}");
+        }
+    }
+}
+
+#[test]
+fn plain_http_is_accepted_only_to_a_loopback_host() {
+    for url in [
+        "http://127.0.0.1:8020",
+        "http://127.9.8.7",
+        "http://[::1]:8020",
+        "http://localhost:8020/v1",
+        "http://LOCALHOST",
+        "https://zz-remote.test",
+    ] {
+        let text = format!("[providers.p]\nbase_url = \"{url}\"");
+        assert!(Config::parse(&text).is_ok(), "{url}");
+    }
+    for url in [
+        "http://zz-remote.test",
+        "http://192.168.1.10:8020",
+        "http://10.0.0.1",
+        "http://[2001:db8::1]",
+        "http://localhost.zz-remote.test",
+        "http://0.0.0.0",
+    ] {
+        let text = format!("[providers.p]\nbase_url = \"{url}\"");
+        let error = error_of(&text);
+        assert!(error.contains("`base_url`"), "{error}");
+        assert!(error.contains("allow_insecure_http"), "{error}");
+        assert!(!error.contains("zz-remote"), "{error}");
+        assert!(!error.contains("192.168"), "{error}");
+    }
+}
+
+#[test]
+fn allow_insecure_http_permits_a_remote_host() {
+    let remote = "[providers.p]\nbase_url = \"http://zz-remote.test\"\n";
+
+    let allowed = format!("{remote}allow_insecure_http = true");
+    let refused = format!("{remote}allow_insecure_http = false");
+
+    assert!(Config::parse(&allowed).is_ok());
+    assert!(Config::parse(&refused).is_err());
+}
+
+#[test]
+fn user_agent_is_optional_and_accepts_visible_ascii() {
+    let absent = Config::parse(&provider("")).unwrap();
+    assert!(absent.providers["p"].user_agent.is_none());
+
+    for value in ["a", "tool/1.0 (x; y) ~!", &"a".repeat(128)] {
+        let config = Config::parse(&provider(&format!("user_agent = \"{value}\""))).unwrap();
+        let found = config.providers["p"].user_agent.as_ref().unwrap();
+        assert_eq!(found, value);
+    }
+}
+
+#[test]
+fn a_bad_user_agent_is_refused_without_echoing_it() {
+    let long = "z".repeat(129);
+    let values = ["", &long, "zz\\nzz", "zz\\tzz", "zz\\u007fzz", "zz\u{e9}zz"];
+    for value in values {
+        let error = error_of(&provider(&format!("user_agent = \"{value}\"")));
+        assert!(error.contains("`user_agent`"), "{error}");
+        assert!(!error.contains("zz"), "{error}");
+    }
+    let wrong_type = error_of(&provider("user_agent = 918273"));
+    assert!(!wrong_type.contains("918273"), "{wrong_type}");
+}

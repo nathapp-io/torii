@@ -1,0 +1,67 @@
+//! `torii status` and `torii usage`.
+
+use clap::Args;
+
+use super::{CliError, account, table};
+use crate::admin::client::Client;
+use crate::admin::{StatusRow, UsageRow};
+
+#[derive(Args)]
+pub struct UsageArgs {
+    /// key, provider, account, model or tag
+    #[arg(long, default_value = "key")]
+    by: String,
+    /// How far back: <n>h or <n>d
+    #[arg(long, default_value = "24h", allow_hyphen_values = true)]
+    since: String,
+}
+
+pub(super) async fn status(client: &Client) -> Result<(), CliError> {
+    let status: Vec<StatusRow> = client.get("/status").await?;
+    let rows: Vec<_> = status
+        .into_iter()
+        .map(|row| {
+            let [id, provider, name, state, until, reason] = account::cells(row.account);
+            let (requests, tokens) = (row.requests.to_string(), row.tokens.to_string());
+            let sessions = row.sessions.to_string();
+            [
+                id, provider, name, state, until, reason, requests, tokens, sessions,
+            ]
+        })
+        .collect();
+    let header = [
+        "ID", "PROVIDER", "NAME", "STATE", "UNTIL", "REASON", "REQUESTS", "TOKENS", "SESSIONS",
+    ];
+    print!("{}", table(header, &rows, "there are no accounts"));
+    Ok(())
+}
+
+pub(super) async fn usage(args: UsageArgs, client: &Client) -> Result<(), CliError> {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("by", &args.by)
+        .append_pair("since", &args.since)
+        .finish();
+    let usage: Vec<UsageRow> = client.get(&format!("/usage?{query}")).await?;
+    let rows: Vec<_> = usage
+        .into_iter()
+        .map(|row| {
+            [
+                row.group,
+                row.requests.to_string(),
+                row.tokens.to_string(),
+                format!("{:.4}", row.cost_usd),
+                row.unknown_usage.to_string(),
+            ]
+        })
+        .collect();
+    let group = args.by.to_uppercase();
+    let header = [
+        group.as_str(),
+        "REQUESTS",
+        "TOKENS",
+        "COST_USD",
+        "UNKNOWN_USAGE",
+    ];
+    print!("{}", table(header, &rows, "there is no usage in that time"));
+    Ok(())
+}

@@ -1,0 +1,109 @@
+//! `torii account`.
+
+use std::io::{BufRead, IsTerminal};
+
+use clap::Subcommand;
+use hyper::Method;
+
+use super::{CliError, table};
+use crate::admin::client::Client;
+use crate::admin::{AccountInfo, Done, NewAccount, NewOrder};
+
+#[derive(Subcommand)]
+pub enum AccountCommand {
+    /// Add an account; its secret is one line on stdin
+    Add {
+        provider: String,
+        name: String,
+    },
+    /// List the accounts
+    List,
+    /// Enable an account and end its cooldown
+    Enable {
+        id: i64,
+    },
+    Disable {
+        id: i64,
+    },
+    /// Set the order a provider's accounts are tried in
+    Order {
+        provider: String,
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+}
+
+pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), CliError> {
+    match command {
+        AccountCommand::Add { provider, name } => {
+            let new = NewAccount {
+                provider,
+                name,
+                secret: read_secret()?,
+            };
+            let added: AccountInfo = client.send(Method::POST, "/accounts", &new).await?;
+            eprintln!("added account {}", added.id);
+        }
+        AccountCommand::List => list(client).await?,
+        AccountCommand::Enable { id } => {
+            let target = format!("/accounts/{id}/enable");
+            client.post::<Done>(&target).await?;
+        }
+        AccountCommand::Disable { id } => {
+            let target = format!("/accounts/{id}/disable");
+            client.post::<Done>(&target).await?;
+        }
+        AccountCommand::Order { provider, names } => {
+            // It goes into the path, so it must look like a provider id.
+            let id = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+            if provider.is_empty() || !provider.chars().all(id) {
+                return Err(CliError::Provider);
+            }
+            let target = format!("/providers/{provider}/order");
+            let new = NewOrder { names };
+            client.send::<Done>(Method::PUT, &target, &new).await?;
+        }
+    }
+    Ok(())
+}
+
+/// One line from stdin without its line ending, typed unseen at a terminal. The
+/// gateway judges it.
+fn read_secret() -> Result<String, CliError> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprint!("secret (typing is not shown), then Enter: ");
+        let typed = rpassword::read_password();
+        // The Enter was not echoed either.
+        eprintln!();
+        return typed.map_err(|_| CliError::Stdin);
+    }
+    let mut line = String::new();
+    stdin
+        .lock()
+        .read_line(&mut line)
+        .map_err(|_| CliError::Stdin)?;
+    let line = line.strip_suffix('\n').unwrap_or(&line);
+    Ok(line.strip_suffix('\r').unwrap_or(line).to_string())
+}
+
+async fn list(client: &Client) -> Result<(), CliError> {
+    let accounts: Vec<AccountInfo> = client.get("/accounts").await?;
+    let rows: Vec<_> = accounts.into_iter().map(cells).collect();
+    let header = ["ID", "PROVIDER", "NAME", "STATE", "UNTIL", "REASON"];
+    print!("{}", table(header, &rows, "there are no accounts"));
+    Ok(())
+}
+
+/// The columns every listing of accounts starts with.
+pub(super) fn cells(account: AccountInfo) -> [String; 6] {
+    let dash = |value: Option<String>| value.unwrap_or_else(|| "-".to_string());
+    [
+        account.id.to_string(),
+        account.provider,
+        account.name,
+        account.state,
+        dash(account.until),
+        dash(account.reason),
+    ]
+}

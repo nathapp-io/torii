@@ -1,0 +1,233 @@
+use super::*;
+use crate::wire::Wire;
+
+const SSE: Option<&str> = Some("text/event-stream; charset=utf-8");
+const JSON: Option<&str> = Some("application/json");
+
+const ANTHROPIC_STREAM: &str = r#"event: message_start
+data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[],"stop_reason":null,"usage":{"input_tokens":12,"cache_read_input_tokens":900,"cache_creation_input_tokens":30,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: ping
+data: {"type":"ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi €"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":57}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+
+const ANTHROPIC_BODY: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":12,"output_tokens":57,"cache_read_input_tokens":900,"cache_creation_input_tokens":30}}"#;
+
+const CHAT_STREAM: &str = r#"data: {"id":"c1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"Hi"}}],"usage":null}
+
+data: not json
+
+data: {"id":"c1","object":"chat.completion.chunk","model":"m","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":800}}}
+
+data: [DONE]
+
+"#;
+
+const CHAT_STREAM_NO_USAGE: &str = r#"data: {"model":"","choices":[]}
+
+data: {"model":"m","choices":[{"index":0,"delta":{"content":"Hi"}}]}
+
+data: {"model":"later","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+"#;
+
+const CHAT_BODY: &str = r#"{"object":"chat.completion","model":"m","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":9}}}"#;
+
+const RESPONSES_STREAM: &str = r#"event: response.created
+data: {"type":"response.created","response":{"id":"r1","model":"gpt-x","status":"in_progress","usage":null}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"Hi"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"r1","model":"gpt-x","status":"completed","usage":{"input_tokens":500,"input_tokens_details":{"cached_tokens":120},"output_tokens":33,"total_tokens":533}}}
+
+"#;
+
+const RESPONSES_BODY: &str = r#"{"id":"r1","object":"response","model":"gpt-x","output":[],"usage":{"input_tokens":500,"input_tokens_details":{"cached_tokens":120},"output_tokens":33}}"#;
+
+fn tap(wire: Wire, content_type: Option<&str>, chunks: &[&[u8]]) -> Usage {
+    let mut tap = UsageTap::new(wire, content_type, None);
+    for chunk in chunks {
+        tap.feed(chunk);
+    }
+    tap.finish()
+}
+
+fn usage(model: &str, input: u64, output: u64, read: u64, write: Option<u64>) -> Usage {
+    Usage {
+        model: Some(model.to_string()),
+        input: Some(input),
+        output: Some(output),
+        cache_read: Some(read),
+        cache_write: write,
+    }
+}
+
+#[test]
+fn anthropic_stream() {
+    let got = tap(Wire::AnthropicMessages, SSE, &[ANTHROPIC_STREAM.as_bytes()]);
+    assert_eq!(got, usage("claude-x", 12, 57, 900, Some(30)));
+}
+
+#[test]
+fn anthropic_later_fields_replace_and_absent_fields_stay() {
+    let stream = concat!(
+        "data: {\"message\":{\"model\":\"claude-x\",\"usage\":",
+        "{\"input_tokens\":12,\"output_tokens\":1,\"cache_read_input_tokens\":900}}}\n\n",
+        "data: {\"usage\":{\"input_tokens\":20,\"output_tokens\":5,",
+        "\"cache_read_input_tokens\":null}}\n\n",
+        "data: {\"usage\":{\"output_tokens\":57}}\n\n",
+    );
+    let got = tap(Wire::AnthropicMessages, SSE, &[stream.as_bytes()]);
+    assert_eq!(got, usage("claude-x", 20, 57, 900, None));
+}
+
+#[test]
+fn anthropic_json_body() {
+    let (head, tail) = ANTHROPIC_BODY.as_bytes().split_at(40);
+    let got = tap(Wire::AnthropicMessages, JSON, &[head, tail]);
+    assert_eq!(got, usage("claude-x", 12, 57, 900, Some(30)));
+    let got = tap(Wire::AnthropicMessages, None, &[ANTHROPIC_BODY.as_bytes()]);
+    assert_eq!(got, usage("claude-x", 12, 57, 900, Some(30)));
+}
+
+#[test]
+fn openai_chat_stream_with_final_usage_chunk() {
+    let got = tap(Wire::OpenAiChat, SSE, &[CHAT_STREAM.as_bytes()]);
+    assert_eq!(got, usage("m", 200, 40, 800, None));
+}
+
+#[test]
+fn openai_chat_stream_without_usage_is_unknown() {
+    let got = tap(Wire::OpenAiChat, SSE, &[CHAT_STREAM_NO_USAGE.as_bytes()]);
+    let expected = Usage {
+        model: Some("m".to_string()),
+        ..Usage::default()
+    };
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn openai_chat_input_saturates_at_zero() {
+    let got = tap(Wire::OpenAiChat, JSON, &[CHAT_BODY.as_bytes()]);
+    assert_eq!(got, usage("m", 0, 2, 9, None));
+}
+
+#[test]
+fn openai_chat_second_usage_report_without_cache_details_does_not_double_count() {
+    let stream = concat!(
+        "data: {\"usage\":{\"prompt_tokens\":1000,",
+        "\"prompt_tokens_details\":{\"cached_tokens\":800}}}\n\n",
+        "data: {\"usage\":{\"prompt_tokens\":1000}}\n\n",
+    );
+    let got = tap(Wire::OpenAiChat, SSE, &[stream.as_bytes()]);
+    assert_eq!(got.input, Some(200));
+    assert_eq!(got.cache_read, Some(800));
+}
+
+#[test]
+fn openai_responses_second_usage_report_without_cache_details_does_not_double_count() {
+    let stream = concat!(
+        "data: {\"response\":{\"usage\":{\"input_tokens\":1000,",
+        "\"input_tokens_details\":{\"cached_tokens\":800}}}}\n\n",
+        "data: {\"response\":{\"usage\":{\"input_tokens\":1000}}}\n\n",
+    );
+    let got = tap(Wire::OpenAiResponses, SSE, &[stream.as_bytes()]);
+    assert_eq!(got.input, Some(200));
+    assert_eq!(got.cache_read, Some(800));
+}
+
+#[test]
+fn openai_responses_stream_completed_event() {
+    let got = tap(Wire::OpenAiResponses, SSE, &[RESPONSES_STREAM.as_bytes()]);
+    assert_eq!(got, usage("gpt-x", 380, 33, 120, None));
+}
+
+#[test]
+fn openai_responses_json_body() {
+    let got = tap(Wire::OpenAiResponses, JSON, &[RESPONSES_BODY.as_bytes()]);
+    assert_eq!(got, usage("gpt-x", 380, 33, 120, None));
+}
+
+#[test]
+fn chunk_boundary_inside_a_multibyte_character() {
+    let bytes = ANTHROPIC_STREAM.as_bytes();
+    let start = ANTHROPIC_STREAM.find('€').unwrap();
+    let whole = tap(Wire::AnthropicMessages, SSE, &[bytes]);
+    for at in [start + 1, start + 2] {
+        let (head, tail) = bytes.split_at(at);
+        assert_eq!(tap(Wire::AnthropicMessages, SSE, &[head, tail]), whole);
+    }
+}
+
+#[test]
+fn content_type_matches_on_the_media_type_only() {
+    let content_type = Some("Text/Event-Stream ;charset=UTF-8");
+    let got = tap(Wire::OpenAiChat, content_type, &[CHAT_STREAM.as_bytes()]);
+    assert_eq!(got, usage("m", 200, 40, 800, None));
+    let content_type = Some("text/event-stream-x");
+    let got = tap(Wire::OpenAiChat, content_type, &[CHAT_STREAM.as_bytes()]);
+    assert_eq!(got, Usage::default());
+}
+
+#[test]
+fn identity_encoding_is_read() {
+    let mut tap = UsageTap::new(Wire::OpenAiChat, SSE, Some("Identity"));
+    tap.feed(CHAT_STREAM.as_bytes());
+    assert_eq!(tap.finish(), usage("m", 200, 40, 800, None));
+}
+
+#[test]
+fn compressed_or_opaque_or_garbage_never_panics_and_is_default() {
+    let mut compressed = UsageTap::new(Wire::OpenAiChat, SSE, Some("gzip"));
+    compressed.feed(CHAT_STREAM.as_bytes());
+    assert_eq!(compressed.finish(), Usage::default());
+
+    let got = tap(Wire::Opaque, JSON, &[ANTHROPIC_BODY.as_bytes()]);
+    assert_eq!(got, Usage::default());
+
+    let garbage: Vec<u8> = (0..4096u32).map(|i| (i * 131 % 251) as u8).collect();
+    let truncated = &ANTHROPIC_BODY.as_bytes()[..ANTHROPIC_BODY.len() - 3];
+    let deep = "[".repeat(100_000);
+    let wires = [
+        Wire::AnthropicMessages,
+        Wire::OpenAiChat,
+        Wire::OpenAiResponses,
+    ];
+    for wire in wires {
+        for content_type in [SSE, JSON] {
+            for bytes in [garbage.as_slice(), truncated, deep.as_bytes(), b""] {
+                assert_eq!(tap(wire, content_type, &[bytes]), Usage::default());
+            }
+        }
+    }
+}
+
+#[test]
+fn json_body_over_8mb_is_default() {
+    let mut body = ANTHROPIC_BODY.as_bytes().to_vec();
+    body.resize(8_388_608, b' ');
+    let got = tap(Wire::AnthropicMessages, JSON, &[&body]);
+    assert_eq!(got, usage("claude-x", 12, 57, 900, Some(30)));
+    let got = tap(Wire::AnthropicMessages, JSON, &[&body, b" "]);
+    assert_eq!(got, Usage::default());
+}

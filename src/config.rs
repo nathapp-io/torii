@@ -1,0 +1,296 @@
+//! Loading and validating the TOML config file. The file holds no secrets, and
+//! error messages never echo configured values in case one was put there anyway.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use axum::http::HeaderValue;
+use serde::Deserialize;
+use url::{Host, Url};
+
+use crate::wire::Wire;
+
+const DEFAULT_PORT: u16 = 8060;
+const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
+const USER_AGENT_MAX_CHARS: usize = 128;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read config file {}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid config: {0}")]
+    Syntax(String),
+    #[error("invalid config: `listen` must be an address such as 127.0.0.1:8060")]
+    Listen,
+    #[error("invalid config: provider id `{0}` must match ^[a-z0-9][a-z0-9-]*$")]
+    ProviderId(String),
+    #[error("invalid config: provider `{provider}`: `{field}` {reason}")]
+    Provider {
+        provider: String,
+        field: &'static str,
+        reason: &'static str,
+    },
+}
+
+/// How the wire format of a request is decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireSetting {
+    Auto,
+    Fixed(Wire),
+}
+
+/// How the real credential is sent upstream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthStyle {
+    Mirror,
+    Bearer,
+    XApiKey,
+    Header(String),
+    None,
+}
+
+/// USD per million tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    pub input: f64,
+    pub output: f64,
+    #[serde(default)]
+    pub cache_read: f64,
+    #[serde(default)]
+    pub cache_write: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub base_url: Url,
+    pub wire: WireSetting,
+    pub auth: AuthStyle,
+    pub idle_timeout_secs: u64,
+    /// Sent upstream in place of the caller's `user-agent`.
+    pub user_agent: Option<HeaderValue>,
+    pub prices: HashMap<String, Price>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub listen: SocketAddr,
+    pub providers: BTreeMap<String, ProviderConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    listen: Option<String>,
+    #[serde(default)]
+    providers: BTreeMap<String, RawProvider>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProvider {
+    base_url: String,
+    wire: Option<String>,
+    auth: Option<String>,
+    idle_timeout_secs: Option<u64>,
+    user_agent: Option<String>,
+    #[serde(default)]
+    allow_insecure_http: bool,
+    #[serde(default)]
+    prices: HashMap<String, Price>,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Config::parse(&text)
+    }
+
+    pub fn parse(text: &str) -> Result<Config, ConfigError> {
+        let raw: RawConfig = toml::from_str(text).map_err(|error| syntax_error(text, &error))?;
+        let listen = match raw.listen {
+            Some(value) => value.parse().map_err(|_| ConfigError::Listen)?,
+            None => SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)),
+        };
+        let providers = raw
+            .providers
+            .into_iter()
+            .map(|(id, raw)| Ok((id.clone(), provider(id, raw)?)))
+            .collect::<Result<_, ConfigError>>()?;
+        Ok(Config { listen, providers })
+    }
+}
+
+/// The parser's message and line number, without its quote of the source line.
+fn syntax_error(text: &str, error: &toml::de::Error) -> ConfigError {
+    let message = without_value(error.message());
+    let line = error
+        .span()
+        .and_then(|span| text.get(..span.start))
+        .map(|before| before.matches('\n').count() + 1);
+    ConfigError::Syntax(match line {
+        Some(line) => format!("line {line}: {message}"),
+        None => message,
+    })
+}
+
+/// Type and value errors quote what was found; keep only what was expected.
+fn without_value(message: &str) -> String {
+    if !message.starts_with("invalid type") && !message.starts_with("invalid value") {
+        return message.to_string();
+    }
+    match message.rsplit_once(", expected ") {
+        Some((_, expected)) => format!("wrong type or value, expected {expected}"),
+        None => "wrong type or value".to_string(),
+    }
+}
+
+fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError> {
+    if !is_provider_id(&id) {
+        return Err(ConfigError::ProviderId(id));
+    }
+    let invalid = |field, reason| ConfigError::Provider {
+        provider: id.clone(),
+        field,
+        reason,
+    };
+    let base_url = Url::parse(&raw.base_url).map_err(|_| invalid("base_url", "is not a URL"))?;
+    if !matches!(base_url.scheme(), "http" | "https") {
+        return Err(invalid("base_url", "must use http or https"));
+    }
+    if !base_url.username().is_empty() || base_url.password().is_some() {
+        return Err(invalid(
+            "base_url",
+            "must not contain a user name or password",
+        ));
+    }
+    if base_url.scheme() == "http" && !raw.allow_insecure_http && !is_loopback(&base_url) {
+        return Err(invalid(
+            "base_url",
+            "uses http to a host that is not loopback; use https or set allow_insecure_http = true",
+        ));
+    }
+    if base_url.query().is_some() || base_url.fragment().is_some() {
+        return Err(invalid("base_url", "must not contain a query or fragment"));
+    }
+    if raw.idle_timeout_secs == Some(0) {
+        return Err(invalid("idle_timeout_secs", "must be at least 1"));
+    }
+    if !raw.prices.values().all(is_valid_price) {
+        return Err(invalid("prices", "must be finite and not negative"));
+    }
+    let wire = match raw.wire.as_deref() {
+        None => WireSetting::Auto,
+        Some(value) => wire_setting(value).ok_or_else(|| {
+            invalid(
+                "wire",
+                "must be auto, anthropic-messages, openai-chat, openai-responses or opaque",
+            )
+        })?,
+    };
+    let auth = match raw.auth.as_deref() {
+        None => AuthStyle::Mirror,
+        Some(value) => auth_style(value).ok_or_else(|| {
+            invalid(
+                "auth",
+                "must be mirror, bearer, x-api-key, header:<name> or none",
+            )
+        })?,
+    };
+    let user_agent = raw
+        .user_agent
+        .map(|value| {
+            user_agent(&value).ok_or_else(|| {
+                invalid(
+                    "user_agent",
+                    "must be 1 to 128 characters of visible ASCII or space",
+                )
+            })
+        })
+        .transpose()?;
+    Ok(ProviderConfig {
+        id,
+        base_url,
+        wire,
+        auth,
+        idle_timeout_secs: raw.idle_timeout_secs.unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS),
+        user_agent,
+        prices: raw.prices,
+    })
+}
+
+fn user_agent(value: &str) -> Option<HeaderValue> {
+    let allowed = value.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+    let sized = (1..=USER_AGENT_MAX_CHARS).contains(&value.len());
+    (allowed && sized)
+        .then(|| HeaderValue::from_str(value).ok())
+        .flatten()
+}
+
+/// By address, or by the name `localhost`: nothing is looked up.
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        Some(Host::Domain(name)) => name == "localhost",
+        None => false,
+    }
+}
+
+fn is_valid_price(price: &Price) -> bool {
+    [
+        price.input,
+        price.output,
+        price.cache_read,
+        price.cache_write,
+    ]
+    .iter()
+    .all(|value| value.is_finite() && *value >= 0.0)
+}
+
+fn is_provider_id(id: &str) -> bool {
+    let alphanumeric = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    id.starts_with(alphanumeric) && id.chars().all(|c| alphanumeric(c) || c == '-')
+}
+
+fn wire_setting(value: &str) -> Option<WireSetting> {
+    let wire = match value {
+        "auto" => return Some(WireSetting::Auto),
+        "anthropic-messages" => Wire::AnthropicMessages,
+        "openai-chat" => Wire::OpenAiChat,
+        "openai-responses" => Wire::OpenAiResponses,
+        "opaque" => Wire::Opaque,
+        _ => return None,
+    };
+    Some(WireSetting::Fixed(wire))
+}
+
+fn auth_style(value: &str) -> Option<AuthStyle> {
+    match value {
+        "mirror" => Some(AuthStyle::Mirror),
+        "bearer" => Some(AuthStyle::Bearer),
+        "x-api-key" => Some(AuthStyle::XApiKey),
+        "none" => Some(AuthStyle::None),
+        _ => value
+            .strip_prefix("header:")
+            .filter(|name| is_header_name(name))
+            .map(|name| AuthStyle::Header(name.to_string())),
+    }
+}
+
+/// An HTTP field name: a non-empty token (RFC 9110, section 5.6.2).
+fn is_header_name(name: &str) -> bool {
+    let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    !name.is_empty() && name.chars().all(token)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- A template: install-service.sh replaces __TORII_BIN__ and
+     __HOME__ (the torii home directory) when it installs the service. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.torii</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__TORII_BIN__</string>
+        <string>serve</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>TORII_HOME</key>
+        <string>__HOME__</string>
+    </dict>
+    <!-- Longer than the gateway's own 3 second drain, so that the ledger rows
+         of replies cut short are written before launchd kills the process. -->
+    <key>ExitTimeOut</key>
+    <integer>10</integer>
+    <key>KeepAlive</key>
+    <true/>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>__HOME__/logs/torii.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/logs/torii.err.log</string>
+</dict>
+</plist>

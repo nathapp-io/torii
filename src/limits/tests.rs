@@ -1,0 +1,225 @@
+use std::time::{Duration, UNIX_EPOCH};
+
+use super::*;
+use crate::store::LedgerRow;
+use crate::usage::Usage;
+use crate::wire::Wire;
+
+fn at(seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+fn rule(text: &str) -> LimitRule {
+    parse_rule(text).unwrap()
+}
+
+/// `(now, start, end)` in seconds since 1970.
+fn assert_windows(window: Window, cases: &[(u64, u64, u64)]) {
+    for &(now, start, end) in cases {
+        assert_eq!(window_start(window, at(now)), at(start), "{window:?} {now}");
+        assert_eq!(window_end(window, at(now)), at(end), "{window:?} {now}");
+    }
+}
+
+// Wednesday 2027-01-13 15:30:45 UTC.
+const WEDNESDAY: u64 = 1_799_854_245;
+
+#[test]
+fn a_day_runs_from_midnight_to_midnight() {
+    assert_windows(
+        Window::Day,
+        &[
+            (WEDNESDAY, 1_799_798_400, 1_799_884_800),
+            // Monday 2027-01-11 00:00:00 exactly.
+            (1_799_625_600, 1_799_625_600, 1_799_712_000),
+        ],
+    );
+}
+
+#[test]
+fn a_week_starts_on_monday() {
+    assert_windows(
+        Window::Week,
+        &[
+            (WEDNESDAY, 1_799_625_600, 1_800_230_400),
+            (1_799_625_600, 1_799_625_600, 1_800_230_400),
+            // Sunday 23:59:59 is still in the week.
+            (1_800_230_399, 1_799_625_600, 1_800_230_400),
+            // A week over the year's end: Monday 2027-12-27 to 2028-01-03.
+            (1_830_297_600, 1_829_865_600, 1_830_470_400),
+            // 1970 began on a Thursday; nothing starts before 1970.
+            (0, 0, 345_600),
+        ],
+    );
+}
+
+#[test]
+fn a_month_runs_from_the_first_to_the_next_first() {
+    assert_windows(
+        Window::Month,
+        &[
+            (WEDNESDAY, 1_798_761_600, 1_801_440_000),
+            // The first of a month, at midnight.
+            (1_801_440_000, 1_801_440_000, 1_803_859_200),
+            // The last hour of a 28-day February.
+            (1_803_855_600, 1_801_440_000, 1_803_859_200),
+            // 29 February of a leap year.
+            (1_835_438_400, 1_832_976_000, 1_835_481_600),
+            // The last second of a year.
+            (1_830_297_599, 1_827_619_200, 1_830_297_600),
+        ],
+    );
+}
+
+#[test]
+fn a_time_within_a_second_is_in_that_day() {
+    let just_before = at(1_799_884_800) - Duration::from_millis(1);
+
+    assert_eq!(window_start(Window::Day, just_before), at(1_799_798_400));
+}
+
+#[test]
+fn parse_rule_accepts_each_window_and_metric() {
+    let cases = [
+        ("day:requests=500", Window::Day, Metric::Requests, 500.0),
+        ("month:cost=20", Window::Month, Metric::CostUsd, 20.0),
+        ("week:tokens=5000000", Window::Week, Metric::Tokens, 5e6),
+        ("day:cost=0.5", Window::Day, Metric::CostUsd, 0.5),
+    ];
+    for (text, window, metric, ceiling) in cases {
+        let expected = LimitRule {
+            window,
+            metric,
+            ceiling,
+        };
+        assert_eq!(parse_rule(text), Ok(expected), "{text}");
+    }
+}
+
+#[test]
+fn parse_rule_rejects_anything_else() {
+    for text in [
+        "hour:requests=1",
+        "day:requests=-1",
+        "day:requests=abc",
+        "day:requests=0",
+        "day:requests=inf",
+        "day:requests=NaN",
+        "day:requests=1e999",
+        "day:requests=",
+        "day:request=1",
+        "day:CostUsd=1",
+        "Day:requests=1",
+        "day=1",
+        "requests=1",
+        "day:requests",
+        " day:requests=1",
+        "",
+    ] {
+        assert!(parse_rule(text).is_err(), "{text:?}");
+    }
+}
+
+#[test]
+fn a_rule_prints_without_a_trailing_point_zero() {
+    for (text, shown) in [
+        ("day:requests=2", "day requests 2"),
+        ("week:tokens=5000000", "week tokens 5000000"),
+        ("month:cost=20.0", "month cost 20"),
+        ("month:cost=0.25", "month cost 0.25"),
+    ] {
+        assert_eq!(rule(text).to_string(), shown);
+    }
+}
+
+fn ledger_row() -> LedgerRow {
+    LedgerRow {
+        at: at(WEDNESDAY),
+        key_id: 1,
+        tag: None,
+        provider: "prov".to_string(),
+        account_id: None,
+        wire: Wire::AnthropicMessages,
+        model: None,
+        status: 200,
+        latency_ms: 1,
+        completed: true,
+        usage: Usage {
+            input: Some(10),
+            ..Usage::default()
+        },
+        cost_usd: Some(1.0),
+    }
+}
+
+/// A store holding one request of key 1 at `WEDNESDAY`: 10 tokens, 1 USD.
+fn one_request() -> Store {
+    let store = Store::open_in_memory().unwrap();
+    store.record(&ledger_row()).unwrap();
+    store
+}
+
+/// What `check` reports for these rules just after that request.
+fn hit(rules: &[&str]) -> Option<String> {
+    let rules: Vec<LimitRule> = rules.iter().map(|text| rule(text)).collect();
+    let found = check(&one_request(), 1, &rules, at(WEDNESDAY + 1)).unwrap();
+    found.map(|rule| rule.to_string())
+}
+
+#[test]
+fn a_rule_trips_at_its_ceiling() {
+    for metric in ["requests=1", "tokens=10", "cost=1", "tokens=9"] {
+        assert!(hit(&[&format!("day:{metric}")]).is_some(), "{metric}");
+    }
+    assert_eq!(
+        hit(&["day:requests=2", "day:tokens=11", "day:cost=1.5"]),
+        None
+    );
+    assert_eq!(hit(&[]), None);
+}
+
+#[test]
+fn an_earlier_window_does_not_count() {
+    let rules = [rule("day:requests=1")];
+
+    let next_day = at(1_799_884_800);
+
+    assert_eq!(check(&one_request(), 1, &rules, next_day).unwrap(), None);
+}
+
+#[test]
+fn the_window_that_ends_last_is_reported() {
+    let rules = ["day:requests=1", "month:requests=1", "week:requests=1"];
+
+    assert_eq!(hit(&rules).as_deref(), Some("month requests 1"));
+    assert_eq!(
+        hit(&[rules[0], rules[2]]).as_deref(),
+        Some("week requests 1")
+    );
+}
+
+#[test]
+fn a_week_can_end_after_its_month() {
+    let rules = [rule("month:requests=1"), rule("week:requests=1")];
+    // Thursday 2027-12-30: the month ends on 1 January, the week on the 3rd.
+    let now = at(1_830_124_800);
+    let store = one_request();
+    let row = LedgerRow {
+        at: now,
+        ..ledger_row()
+    };
+    store.record(&row).unwrap();
+
+    assert_eq!(
+        check(&store, 1, &rules, now).unwrap(),
+        Some(rules[1].clone())
+    );
+}
+
+#[test]
+fn a_tie_is_broken_by_metric() {
+    let all = ["day:cost=1", "day:tokens=1", "day:requests=1"];
+
+    assert_eq!(hit(&all).as_deref(), Some("day requests 1"));
+    assert_eq!(hit(&all[..2]).as_deref(), Some("day tokens 1"));
+}
