@@ -1,9 +1,11 @@
 //! The command line. Every command but `serve` and `master-key` is one call to
-//! the running gateway; this side never opens the database or a key file.
+//! the running gateway; for those this side never opens the database or a key
+//! file.
 
 mod account;
 mod key;
 mod master_key;
+mod project;
 mod report;
 
 use std::process::ExitCode;
@@ -11,11 +13,23 @@ use std::process::ExitCode;
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 
+use crate::admin::PROJECT_NAME_RULE;
 use crate::admin::client::{Client, ClientError};
 use crate::paths::{Home, HomeError};
 
-const SECRET_USAGE: &str = "torii: usage: torii account add <provider> <name>\n\
-                            the secret is read from stdin, never from the command line";
+const SECRET_USAGE: &str = "\
+torii: usage: torii account add <provider> <name>
+              torii account replace <id>
+the secret is read from stdin, never from the command line; <id> is the number that
+`torii account list` shows";
+
+const KEY_USAGE: &str = "\
+torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--limit RULE]...
+              torii key list
+              torii key edit <id> [--label NEW] [--project NAME] [--providers a,b | --all-providers]
+              torii key replace|delete|enable|disable <id>
+              torii key limit <id> [RULE]...
+<id> is the number that `torii key list` shows, never a key; `edit` needs at least one option";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
@@ -27,6 +41,8 @@ pub enum CliError {
     Stdin,
     #[error("`provider` is not configured")]
     Provider,
+    #[error("{}", PROJECT_NAME_RULE)]
+    ProjectName,
 }
 
 #[derive(Parser)]
@@ -47,10 +63,13 @@ pub enum Command {
     /// Manage gateway keys
     #[command(subcommand)]
     Key(key::KeyCommand),
+    /// Manage projects, which gateway keys belong to
+    #[command(subcommand)]
+    Project(project::ProjectCommand),
     /// Manage provider accounts
     #[command(subcommand)]
     Account(account::AccountCommand),
-    /// Make a master key
+    /// Make a master key, or reset a lost one
     #[command(subcommand)]
     MasterKey(master_key::MasterKeyCommand),
     /// Show each account and what it did today
@@ -61,15 +80,28 @@ pub enum Command {
 
 /// The command in `args`, or the exit code after saying why there is none.
 pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
-    let adds_account = args.windows(2).any(|pair| pair == ["account", "add"]);
+    let takes_secret = args
+        .windows(2)
+        .any(|pair| pair[0] == "account" && (pair[1] == "add" || pair[1] == "replace"));
+    let mut words = args
+        .iter()
+        .filter(|arg| !arg.starts_with('-') && *arg != "help");
+    let of_keys = words.next().is_some_and(|word| word == "key");
     let error = match Cli::try_parse_from(std::iter::once("torii".to_string()).chain(args)) {
         Ok(cli) => return Ok(cli.command),
         Err(error) => error,
     };
     let asked_for_help = error.kind() == ErrorKind::DisplayHelp;
     // The parser quotes what it did not expect, which here may be a secret.
-    if adds_account && !asked_for_help {
+    if takes_secret && !asked_for_help {
         eprintln!("{SECRET_USAGE}");
+        return Err(ExitCode::from(2));
+    }
+    // A key pasted where an id belongs would be quoted too. The help that
+    // clap gives for a command without its subcommand quotes nothing.
+    let bare = error.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
+    if of_keys && !asked_for_help && !bare {
+        eprintln!("{KEY_USAGE}");
         return Err(ExitCode::from(2));
     }
     // Nothing is left to do if the message cannot be written.
@@ -79,6 +111,10 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
 
 /// Runs a command other than `serve`, which the caller handles.
 pub async fn run(command: Command, home: &Home) -> ExitCode {
+    // It works without a gateway, and says itself how it ends.
+    if let Command::MasterKey(command) = command {
+        return master_key::run(command).await;
+    }
     match dispatch(command, home).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -89,20 +125,39 @@ pub async fn run(command: Command, home: &Home) -> ExitCode {
 }
 
 async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
-    // It needs neither a home nor a gateway.
-    if let Command::MasterKey(command) = command {
-        master_key::run(command);
-        return Ok(());
-    }
     home.check_absolute()?;
     let client = Client::connect_to(&home.admin_sock())?;
     match command {
         // Handled by the caller and above.
         Command::Serve | Command::MasterKey(_) => Ok(()),
         Command::Key(command) => key::run(command, &client).await,
+        Command::Project(command) => project::run(command, &client).await,
         Command::Account(command) => account::run(command, &client).await,
         Command::Status => report::status(&client).await,
         Command::Usage(args) => report::usage(args, &client).await,
+    }
+}
+
+fn warn(warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
+}
+
+/// A provider list as a listing shows it; `None` allows all of them.
+fn providers_cell(providers: Option<Vec<String>>) -> String {
+    match providers {
+        None => "all".to_string(),
+        Some(list) if list.is_empty() => "none".to_string(),
+        Some(list) => list.join(","),
+    }
+}
+
+fn limits_cell(limits: Vec<String>) -> String {
+    match limits.is_empty() {
+        true => "-".to_string(),
+        // Spaces, so the cell can be typed back into a `limit` command.
+        false => limits.join(" "),
     }
 }
 

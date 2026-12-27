@@ -1,12 +1,12 @@
 //! The master key check value in `meta`.
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::Sqlite;
 use crate::store::StoreError;
-use crate::store::master::NAME;
+use crate::store::master::{HAS_ACCOUNTS, NAME, Under};
 
-const SELECT: &str = "SELECT value FROM meta WHERE name = ?1";
+pub(super) const SELECT: &str = "SELECT value FROM meta WHERE name = ?1";
 
 impl Sqlite {
     pub(in crate::store) async fn master_check(&self) -> Result<Option<String>, StoreError> {
@@ -48,4 +48,12 @@ impl Sqlite {
         })
         .await
     }
+}
+
+/// `Under::allow` on what `tx` sees. It must be a transaction that holds the
+/// write lock, so that nothing changes before it commits.
+pub(super) fn allow(tx: &Transaction<'_>, under: &Under) -> Result<(), StoreError> {
+    let stored = tx.query_row(SELECT, params![NAME], |row| row.get(0));
+    let has_accounts = tx.query_row(HAS_ACCOUNTS, [], |row| row.get(0))?;
+    under.allow(stored.optional()?, has_accounts)
 }

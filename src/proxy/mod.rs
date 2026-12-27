@@ -4,12 +4,13 @@
 mod attempt;
 mod body;
 pub mod forward;
+mod limit;
 mod record;
 mod slowdown;
 pub mod stream;
 
 use std::net::SocketAddr;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
@@ -22,15 +23,17 @@ use tokio::time::Instant;
 use crate::AppState;
 use crate::auth::{KeyHeader, extract_caller_key};
 use crate::config::{ProviderConfig, WireSetting};
-use crate::limits::{self, LimitRule};
 use crate::pool::session_key;
-use crate::store::{FoundKey, GatewayKey, StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
+use crate::store::{
+    FoundKey, FoundProject, GatewayKey, StoreError, UNAVAILABLE_MESSAGE, log_unavailable,
+};
 use crate::usage::UsageTap;
 use crate::wire::{GatewayErrorKind, Wire, detect, gateway_error};
 
 use attempt::{Outbound, forwarded_headers, with_user_agent};
 use body::RequestBody;
 use forward::{filter_response_headers, normalise_rest, upstream_url};
+use limit::over_limit;
 use record::{Recorder, RequestLog};
 use slowdown::DELAY;
 pub use slowdown::Slowdown;
@@ -53,6 +56,8 @@ const FORWARDED_METHODS: [Method; 7] = [
 #[derive(Clone, Debug)]
 pub struct RequestMeta {
     pub key_id: i64,
+    /// The key's project when the request came.
+    pub project_id: i64,
     pub tag: Option<String>,
     pub provider: String,
     /// The account whose reply the caller received, if any was.
@@ -86,6 +91,7 @@ impl From<StoreError> for Refusal {
 /// Who is calling, and with which header the key arrived.
 struct Caller {
     key: GatewayKey,
+    project_id: i64,
     header: KeyHeader,
 }
 
@@ -133,19 +139,28 @@ pub async fn handle(
                 return Err(Answer::from(refusal));
             }
         };
-        let FoundKey { key, limits } = found;
+        let FoundKey {
+            key,
+            limits,
+            project,
+        } = found;
         log.key_id = Some(key.id);
-        let provider = permitted(&state, &key, &provider)?;
+        let provider = permitted(&state, &key, &project, &provider)?;
         let headers = forwarded_headers(provider, head.headers.clone());
         forwardable(&head.method, head.uri.query(), &headers)?;
         let rest = rest
             .map_err(|_| Refusal::new(GatewayErrorKind::BadRequest, "the path is not allowed"))?;
         // Before the body is read or an account is touched.
-        if let Some(refused) = over_limit(&state, key.id, limits, wire).await? {
+        let project_id = project.id;
+        if let Some(refused) = over_limit(&state, key.id, limits, project, wire).await? {
             return Err(Answer::Ready(refused));
         }
         Ok(Admitted {
-            caller: Caller { key, header },
+            caller: Caller {
+                key,
+                project_id,
+                header,
+            },
             provider,
             rest,
             headers,
@@ -190,7 +205,8 @@ async fn slow_down(state: &AppState, peer: SocketAddr, refusal: &Refusal) {
     }
 }
 
-/// An unknown key, a disabled one and a missing one get the same answer.
+/// An unknown key, a disabled one, one of a disabled project and a missing one
+/// get the same answer.
 async fn authenticate(
     state: &AppState,
     headers: &HeaderMap,
@@ -201,23 +217,25 @@ async fn authenticate(
         .store
         .find_key(&presented.secret)
         .await?
-        .filter(|found| found.key.enabled)
+        .filter(|found| found.key.enabled && found.project.enabled)
         .ok_or_else(refused)?;
     Ok((found, presented.header))
 }
 
-/// The allow-list is checked first, so a restricted key cannot probe which
+/// The allow-lists of the key and of its project, both of which must allow the
+/// provider, are checked first, so a restricted key cannot probe which
 /// providers exist.
 fn permitted<'a>(
     state: &'a AppState,
     key: &GatewayKey,
+    project: &FoundProject,
     provider: &str,
 ) -> Result<&'a ProviderConfig, Refusal> {
-    let allowed = key
-        .providers
-        .as_ref()
-        .is_none_or(|list| list.iter().any(|name| name == provider));
-    if !allowed {
+    let allows = |list: &Option<Vec<String>>| {
+        list.as_ref()
+            .is_none_or(|list| list.iter().any(|name| name == provider))
+    };
+    if !allows(&key.providers) || !allows(&project.providers) {
         let message = "this key may not use that provider";
         return Err(Refusal::new(GatewayErrorKind::Forbidden, message));
     }
@@ -250,33 +268,6 @@ fn forwardable(method: &Method, query: Option<&str>, headers: &HeaderMap) -> Res
         return Err(Refusal::new(GatewayErrorKind::BadRequest, message));
     }
     Ok(())
-}
-
-/// The refusal of a key that has reached one of its limits. Nothing is recorded
-/// for it, so it does not count against the key.
-async fn over_limit(
-    state: &AppState,
-    key_id: i64,
-    limits: Result<Vec<LimitRule>, StoreError>,
-    wire: Wire,
-) -> Result<Option<Response>, Refusal> {
-    let rules = limits?;
-    let now = state.clock.now();
-    let reached = limits::check(&state.store, key_id, &rules, now).await?;
-    Ok(reached.map(|rule| limit_reached(wire, &rule, now)))
-}
-
-/// `retry-after` is the whole seconds until the rule's window ends, rounded up.
-fn limit_reached(wire: Wire, rule: &LimitRule, now: SystemTime) -> Response {
-    let left = limits::window_end(rule.window, now)
-        .duration_since(now)
-        .unwrap_or_default();
-    let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
-    let message = format!("gateway key limit reached: {rule}");
-    let mut response = gateway_error(wire, GatewayErrorKind::LimitExceeded, &message);
-    let headers = response.headers_mut();
-    headers.insert(header::RETRY_AFTER, HeaderValue::from(seconds.max(1)));
-    response
 }
 
 async fn relay(
@@ -318,6 +309,7 @@ async fn relay(
     // From here on the request is recorded, however it ends.
     let meta = RequestMeta {
         key_id: caller.key.id,
+        project_id: caller.project_id,
         tag,
         provider: provider.id.clone(),
         account_id: None,

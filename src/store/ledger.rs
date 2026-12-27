@@ -9,13 +9,14 @@ use crate::usage::Usage;
 use crate::wire::Wire;
 
 const TOKENS_PER_PRICE_UNIT: f64 = 1_000_000.0;
-/// How long a report waits for the rows just recorded to be stored.
-const REPORT_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct LedgerRow {
     pub at: SystemTime,
     pub key_id: i64,
+    /// The key's project when the request came, by which a row that still
+    /// waits counts for a project. It is not stored.
+    pub project_id: i64,
     pub tag: Option<String>,
     pub provider: String,
     /// The account whose reply the caller received, if any was.
@@ -39,9 +40,42 @@ pub struct Totals {
     pub unknown_usage: u64,
 }
 
-/// What one row adds to the totals, by the rules of the SQL `TOTALS`.
+/// Whose requests a total counts.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Scope {
+    Key(i64),
+    Project(i64),
+}
+
+impl Scope {
+    /// Whether a row of this key, in this project, is one of the scope's.
+    pub(super) fn holds(self, key_id: i64, project_id: i64) -> bool {
+        match self {
+            Scope::Key(id) => key_id == id,
+            Scope::Project(id) => project_id == id,
+        }
+    }
+
+    /// The condition on the ledger that picks this scope's rows, written
+    /// around `parameter`, and the id to bind to it.
+    pub(super) fn condition(self, parameter: &str) -> (String, i64) {
+        match self {
+            Scope::Key(id) => (format!("l.key_id = {parameter}"), id),
+            // The keys that are in it now, deleted ones included.
+            Scope::Project(id) => {
+                let keys = format!("SELECT id FROM gateway_keys WHERE project_id = {parameter}");
+                (format!("l.key_id IN ({keys})"), id)
+            }
+        }
+    }
+}
+
+/// What one row adds to the totals, by the rules of the SQL `TOTALS`, and whose
+/// totals it adds to.
 #[derive(Clone, Copy)]
 pub(super) struct Counted {
+    key_id: i64,
+    project_id: i64,
     /// Milliseconds since 1970.
     at: i64,
     tokens: u64,
@@ -60,6 +94,8 @@ impl LedgerRow {
         ];
         let answered = (200..=299).contains(&self.status) && self.wire != Wire::Opaque;
         Counted {
+            key_id: self.key_id,
+            project_id: self.project_id,
             at: millis(self.at),
             tokens: counts
                 .iter()
@@ -69,6 +105,12 @@ impl LedgerRow {
             cost_usd: self.cost_usd.unwrap_or(0.0),
             unknown_usage: answered && counts.iter().all(Option::is_none),
         }
+    }
+}
+
+impl Counted {
+    pub(super) fn is_in(&self, scope: Scope) -> bool {
+        scope.holds(self.key_id, self.project_id)
     }
 }
 
@@ -89,6 +131,8 @@ pub enum GroupBy {
     Account,
     Model,
     Tag,
+    /// The project each key is in now; deleted keys count too.
+    Project,
 }
 
 #[derive(PartialEq, Debug)]
@@ -135,47 +179,37 @@ impl Store {
         self.queue.unstored()
     }
 
-    /// One total for each start time, from one statement and the rows still
-    /// waiting to be stored.
-    pub async fn totals_for_key(
-        &self,
-        key_id: i64,
-        since: &[SystemTime],
-    ) -> Result<Vec<Totals>, StoreError> {
-        if since.is_empty() {
+    /// One total for each pair, from one statement and the rows still queued.
+    pub async fn totals(&self, of: &[(Scope, SystemTime)]) -> Result<Vec<Totals>, StoreError> {
+        if of.is_empty() {
             return Ok(Vec::new());
         }
-        let since: Vec<i64> = since.iter().copied().map(millis).collect();
+        let scopes: Vec<Scope> = of.iter().map(|&(scope, _)| scope).collect();
+        let of: Vec<(Scope, i64)> = of
+            .iter()
+            .map(|&(scope, since)| (scope, millis(since)))
+            .collect();
         // Copied before the database is read, which leaves these rows out: so
-        // each is counted once, whenever it is stored.
-        let waiting = self.queue.waiting_for(key_id);
+        // each is counted once, whenever it is stored. A moved key is the one
+        // case that differs: a row that waits when its key is moved, or a
+        // request still in flight then, counts for the old project until it is
+        // stored, and the new project may not have it until then. That is
+        // normally moments later, but lasts as long as the database takes no
+        // writes.
+        let waiting = self.queue.waiting_for(&scopes);
         let except: Vec<String> = waiting.iter().map(|(uid, _)| uid.clone()).collect();
         let mut totals = match &*self.backend {
-            Backend::Sqlite(db) => db.totals_for_key(key_id, since.clone(), except).await?,
-            Backend::Postgres(db) => db.totals_for_key(key_id, since.clone(), except).await?,
+            Backend::Sqlite(db) => db.totals(of.clone(), except).await?,
+            Backend::Postgres(db) => db.totals(of.clone(), except).await?,
         };
         for (_, row) in waiting {
-            for (total, _) in totals.iter_mut().zip(&since).filter(|(_, s)| row.at >= **s) {
-                total.add(row);
+            for (total, &(scope, since)) in totals.iter_mut().zip(&of) {
+                if row.is_in(scope) && row.at >= since {
+                    total.add(row);
+                }
             }
         }
         Ok(totals)
-    }
-
-    /// Totals per group, ordered by group name. A request with no value for the
-    /// grouping is in the group `-`.
-    pub async fn report(
-        &self,
-        by: GroupBy,
-        since: SystemTime,
-    ) -> Result<Vec<ReportRow>, StoreError> {
-        // So that a request that has just ended shows. A report of what is
-        // stored is still given when that takes too long.
-        self.flush(REPORT_WAIT).await;
-        match &*self.backend {
-            Backend::Sqlite(db) => db.report(by, millis(since)).await,
-            Backend::Postgres(db) => db.report(by, millis(since)).await,
-        }
     }
 }
 

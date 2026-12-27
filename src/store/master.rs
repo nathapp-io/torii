@@ -9,10 +9,44 @@ use super::{Backend, Store, StoreError};
 /// Its name in `meta`.
 pub(super) const NAME: &str = "master_check";
 
-/// Whether there are accounts and no check value. A start stores one unless its
-/// key opens none of the accounts, so the key is then not known to be theirs.
-pub(super) const KEY_UNKNOWN: &str = "SELECT EXISTS (SELECT 1 FROM accounts)
-    AND NOT EXISTS (SELECT 1 FROM meta WHERE name = 'master_check')";
+pub(super) const HAS_ACCOUNTS: &str = "SELECT EXISTS (SELECT 1 FROM accounts)";
+
+/// What an account's secret is written under.
+pub(super) enum Under {
+    /// The check value, as kept, that the key of a running gateway opened at
+    /// its start.
+    Check(Option<String>),
+    /// Nothing, for the tests inside the library: no other build has it, so
+    /// every other write is compared.
+    #[cfg(test)]
+    Unchecked,
+}
+
+impl Under {
+    pub(super) fn new(check: Option<&[u8]>) -> Under {
+        Under::Check(check.map(|sealed| STANDARD.encode(sealed)))
+    }
+
+    /// Refuses the write unless the key is still the database's. `stored` and
+    /// `has_accounts` are read in the transaction that writes.
+    ///
+    /// A start stores a check value unless its key opens none of the accounts,
+    /// so where there was none and there are accounts, the key is not known to
+    /// be theirs.
+    pub(super) fn allow(
+        &self,
+        stored: Option<String>,
+        has_accounts: bool,
+    ) -> Result<(), StoreError> {
+        match self {
+            Under::Check(known) if stored != *known => Err(StoreError::MasterKeyChanged),
+            Under::Check(None) if has_accounts => Err(StoreError::MasterKeyUnknown),
+            Under::Check(_) => Ok(()),
+            #[cfg(test)]
+            Under::Unchecked => Ok(()),
+        }
+    }
+}
 
 impl Store {
     pub async fn master_check(&self) -> Result<Option<Vec<u8>>, StoreError> {
@@ -47,6 +81,6 @@ impl Store {
 
 /// A value that is not base64 reads as empty: too short to be sealed data, so
 /// it is taken as damaged.
-fn decoded(text: String) -> Vec<u8> {
+pub(super) fn decoded(text: String) -> Vec<u8> {
     STANDARD.decode(text).unwrap_or_default()
 }

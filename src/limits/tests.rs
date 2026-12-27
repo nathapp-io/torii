@@ -1,7 +1,7 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::*;
-use crate::store::LedgerRow;
+use crate::store::{LedgerRow, Scope};
 use crate::testdb::TestDb;
 use crate::usage::Usage;
 use crate::wire::Wire;
@@ -137,6 +137,7 @@ fn ledger_row() -> LedgerRow {
     LedgerRow {
         at: at(WEDNESDAY),
         key_id: 1,
+        project_id: 7,
         tag: None,
         provider: "prov".to_string(),
         account_id: None,
@@ -161,11 +162,25 @@ async fn one_request() -> (TestDb, Store) {
     (db, store)
 }
 
+/// `check` for a key alone, giving the rule that was reached.
+async fn key_check(store: &Store, rules: &[LimitRule], now: SystemTime) -> Option<LimitRule> {
+    let key = Rules {
+        scope: Scope::Key(1),
+        rules,
+    };
+    let project = Rules {
+        scope: Scope::Project(7),
+        rules: &[],
+    };
+    let reached = check(store, key, project, now).await.unwrap();
+    reached.map(|reached| reached.rule)
+}
+
 /// What `check` reports for these rules just after that request.
 async fn hit(rules: &[&str]) -> Option<String> {
     let rules: Vec<LimitRule> = rules.iter().map(|text| rule(text)).collect();
     let (_db, store) = one_request().await;
-    let found = check(&store, 1, &rules, at(WEDNESDAY + 1)).await.unwrap();
+    let found = key_check(&store, &rules, at(WEDNESDAY + 1)).await;
     found.map(|rule| rule.to_string())
 }
 
@@ -189,7 +204,7 @@ async fn an_earlier_window_does_not_count() {
 
     let (_db, store) = one_request().await;
 
-    assert_eq!(check(&store, 1, &rules, next_day).await.unwrap(), None);
+    assert_eq!(key_check(&store, &rules, next_day).await, None);
 }
 
 #[tokio::test]
@@ -215,10 +230,7 @@ async fn a_week_can_end_after_its_month() {
     };
     store.record(row);
 
-    assert_eq!(
-        check(&store, 1, &rules, now).await.unwrap(),
-        Some(rules[1].clone())
-    );
+    assert_eq!(key_check(&store, &rules, now).await, Some(rules[1].clone()));
 }
 
 #[tokio::test]
@@ -227,4 +239,46 @@ async fn a_tie_is_broken_by_metric() {
 
     assert_eq!(hit(&all).await.as_deref(), Some("day requests 1"));
     assert_eq!(hit(&all[..2]).await.as_deref(), Some("day tokens 1"));
+}
+
+#[tokio::test]
+async fn the_window_that_ends_last_wins_across_both_sets() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let project = store.create_project("p", None, &[]).await.unwrap().id;
+    let made = store.create_key_in("p", "a", None, &[]);
+    let key_id = made.await.unwrap().0.id;
+    store.record(LedgerRow {
+        key_id,
+        project_id: project,
+        ..ledger_row()
+    });
+    assert!(store.flush(Duration::from_secs(10)).await);
+    let (of_key, of_project) = (Scope::Key(key_id), Scope::Project(project));
+    let cases = [
+        ("month:requests=1", "day:requests=1", of_key),
+        ("day:requests=1", "month:requests=1", of_project),
+        // The same window: the key's, whatever the metrics are.
+        ("day:tokens=1", "day:requests=1", of_key),
+    ];
+    for (keys, projects, winner) in cases {
+        let (keys, projects) = ([rule(keys)], [rule(projects)]);
+        let key = Rules {
+            scope: of_key,
+            rules: &keys,
+        };
+        let shared = Rules {
+            scope: of_project,
+            rules: &projects,
+        };
+
+        let reached = check(&store, key, shared, at(WEDNESDAY + 1)).await;
+
+        let rules = if winner == of_key { &keys } else { &projects };
+        let expected = Reached {
+            scope: winner,
+            rule: rules[0].clone(),
+        };
+        assert_eq!(reached.unwrap(), Some(expected), "{keys:?} {projects:?}");
+    }
 }

@@ -55,7 +55,7 @@ async fn usage_a_read_only_server_refused_is_stored_on_a_new_connection() {
     store.record(queued("").row);
 
     assert!(store.flush(Duration::from_secs(10)).await);
-    let totals = store.totals_for_key(1, &[UNIX_EPOCH]).await.unwrap();
+    let totals = store.totals(&[(Scope::Key(1), UNIX_EPOCH)]).await.unwrap();
     assert_eq!(totals[0].requests, 1);
 }
 

@@ -17,10 +17,10 @@ pub enum SocketError {
     InUse(PathBuf),
     #[error("{} exists and is not a socket; move it away", .0.display())]
     NotASocket(PathBuf),
-    #[error("cannot listen on the admin socket {}: {source}", path.display())]
+    #[error("cannot listen on the admin socket {}: {cause}", path.display())]
     Io {
         path: PathBuf,
-        source: std::io::Error,
+        cause: std::io::Error,
     },
 }
 
@@ -28,7 +28,7 @@ pub enum SocketError {
 /// then releases the lock.
 pub struct SocketGuard {
     path: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Drop for SocketGuard {
@@ -36,6 +36,11 @@ impl Drop for SocketGuard {
         // A file left behind is removed by the next start.
         if let Err(error) = std::fs::remove_file(&self.path) {
             tracing::warn!(%error, "cannot remove the admin socket");
+        }
+        // Closing it is not enough: a child process started by another thread
+        // shares the lock until it runs its program.
+        if let Err(error) = self.lock.unlock() {
+            tracing::warn!(%error, "cannot release the admin socket's lock");
         }
     }
 }
@@ -45,7 +50,7 @@ impl Drop for SocketGuard {
 pub fn bind(path: &Path) -> Result<(UnixListener, SocketGuard), SocketError> {
     let failed = |source| SocketError::Io {
         path: path.to_path_buf(),
-        source,
+        cause: source,
     };
     let lock = OpenOptions::new()
         .write(true)
@@ -62,7 +67,7 @@ pub fn bind(path: &Path) -> Result<(UnixListener, SocketGuard), SocketError> {
     let listener = UnixListener::bind(path).map_err(failed)?;
     let guard = SocketGuard {
         path: path.to_path_buf(),
-        _lock: lock,
+        lock,
     };
     std::fs::set_permissions(path, Permissions::from_mode(SOCKET_MODE)).map_err(failed)?;
     Ok((listener, guard))
@@ -71,7 +76,7 @@ pub fn bind(path: &Path) -> Result<(UnixListener, SocketGuard), SocketError> {
 fn remove_stale(path: &Path) -> Result<(), SocketError> {
     let failed = |source| SocketError::Io {
         path: path.to_path_buf(),
-        source,
+        cause: source,
     };
     let found = match std::fs::symlink_metadata(path) {
         Ok(found) => found,
@@ -87,5 +92,23 @@ fn remove_stale(path: &Path) -> Result<(), SocketError> {
             std::fs::remove_file(path).map_err(failed)
         }
         Err(error) => Err(failed(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_released_socket_can_be_taken_while_a_child_holds_the_lock_file() {
+        let home = tempfile::TempDir::new().unwrap();
+        let path = home.path().join("admin.sock");
+        let (listener, guard) = bind(&path).unwrap();
+        // What a child process holds from its start until it runs its program.
+        let _held = guard.lock.try_clone().unwrap();
+
+        drop((listener, guard));
+
+        bind(&path).map(drop).unwrap();
     }
 }

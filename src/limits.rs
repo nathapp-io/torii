@@ -1,4 +1,5 @@
-//! Request, token and cost ceilings of a gateway key, per UTC calendar window.
+//! Request, token and cost ceilings of a gateway key, and of a project whose
+//! keys share them, per UTC calendar window.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -7,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{Store, StoreError, Totals};
+use crate::store::{Scope, Store, StoreError, Totals};
 
 const DAY_SECS: u64 = 86_400;
 /// From any first of a month, this many days on is inside the next month.
@@ -181,28 +182,54 @@ pub fn window_end(window: Window, now: SystemTime) -> SystemTime {
     midnight(end)
 }
 
-/// The rule that refuses a request of this key at `now`, if any: of those at or
-/// over their ceiling, the one whose window ends last, so that a caller who
-/// waits for it is not refused again at once.
+/// The rules of one scope.
+pub struct Rules<'a> {
+    pub scope: Scope,
+    pub rules: &'a [LimitRule],
+}
+
+/// A rule that is at or over its ceiling, and whose it is.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Reached {
+    pub scope: Scope,
+    pub rule: LimitRule,
+}
+
+/// The rule that refuses a request at `now`, if any: of those of the key and of
+/// its project that are at or over their ceiling, the one whose window ends
+/// last, so that a caller who waits for it is not refused again at once. In
+/// one window the key's comes before the project's.
 pub async fn check(
     store: &Store,
-    key_id: i64,
-    rules: &[LimitRule],
+    key: Rules<'_>,
+    project: Rules<'_>,
     now: SystemTime,
-) -> Result<Option<LimitRule>, StoreError> {
-    let windows: HashSet<Window> = rules.iter().map(|rule| rule.window).collect();
-    let windows: Vec<Window> = windows.into_iter().collect();
-    let since: Vec<SystemTime> = windows
+) -> Result<Option<Reached>, StoreError> {
+    let all = || {
+        let of_key = key.rules.iter().map(|rule| (key.scope, rule));
+        of_key.chain(project.rules.iter().map(|rule| (project.scope, rule)))
+    };
+    let asked: HashSet<(Scope, Window)> = all().map(|(s, rule)| (s, rule.window)).collect();
+    let asked: Vec<(Scope, Window)> = asked.into_iter().collect();
+    let of: Vec<(Scope, SystemTime)> = asked
         .iter()
-        .map(|&window| window_start(window, now))
+        .map(|&(scope, window)| (scope, window_start(window, now)))
         .collect();
-    let totals = store.totals_for_key(key_id, &since).await?;
-    let used: HashMap<Window, Totals> = windows.into_iter().zip(totals).collect();
-    let reached = rules
-        .iter()
-        .filter(|rule| used.get(&rule.window).is_some_and(|t| rule.reached(t)))
-        .min_by_key(|rule| (Reverse(window_end(rule.window, now)), rule.metric));
-    Ok(reached.cloned())
+    let totals = store.totals(&of).await?;
+    let used: HashMap<(Scope, Window), Totals> = asked.into_iter().zip(totals).collect();
+    let reached = all()
+        .filter(|&(scope, rule)| {
+            let total = used.get(&(scope, rule.window));
+            total.is_some_and(|total| rule.reached(total))
+        })
+        .min_by_key(|&(scope, rule)| {
+            let shared = matches!(scope, Scope::Project(_));
+            (Reverse(window_end(rule.window, now)), shared, rule.metric)
+        });
+    Ok(reached.map(|(scope, rule)| Reached {
+        scope,
+        rule: rule.clone(),
+    }))
 }
 
 #[cfg(test)]

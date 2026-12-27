@@ -4,20 +4,35 @@
 mod accounts;
 mod keys;
 mod ledger;
+mod listing;
 mod master;
 mod outage;
 mod postgres;
+mod projects;
 mod queue;
+mod reports;
+mod reset;
 mod sqlite;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 pub use accounts::{Account, AccountKind};
-pub use keys::{FoundKey, GatewayKey};
-pub use ledger::{GroupBy, LedgerRow, ReportRow, Totals, cost};
+pub use keys::{FoundKey, FoundProject, GatewayKey, KeyChange};
+pub use ledger::{GroupBy, LedgerRow, ReportRow, Scope, Totals, cost};
+pub use listing::{ListedKey, ListedProject};
 pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unrecorded};
 pub use postgres::{PgTarget, TargetError};
+pub use projects::{DEFAULT_PROJECT, Project, Providers};
+pub use reset::{Cleared, Reset};
+#[cfg(test)]
+pub(crate) use {
+    postgres::{CALL_TIME, REPORT_TIME},
+    reports::{FLUSH_WAIT, TURN_WAIT},
+};
 
 /// Why the database cannot be reached: words of our own, which name no host,
 /// user or database.
@@ -46,14 +61,16 @@ pub enum Cause {
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("cannot create the database file: {0}")]
-    Create(#[source] std::io::Error),
+    Create(std::io::Error),
     #[error("database error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(rusqlite::Error),
     /// Not a source: its words are shown only as `shown` allows.
     #[error("database error: {}", postgres::shown(.0))]
     Postgres(Arc<sqlx::Error>),
     #[error("the database cannot be reached: {0}")]
     Unavailable(Cause),
+    #[error("other reports are still running; try again later")]
+    ReportsBusy,
     #[error("the database lock is poisoned by an earlier panic")]
     Poisoned,
     #[error("the database call was cancelled")]
@@ -76,11 +93,38 @@ pub enum StoreError {
     DuplicateAccount,
     #[error("no such account")]
     NoSuchAccount,
+    #[error("no such key")]
+    NoSuchKey,
+    #[error("provider `{0}` is not allowed in that project")]
+    ProviderNotInProject(String),
+    #[error("a project with that name already exists")]
+    DuplicateProject,
+    #[error("no such project")]
+    NoSuchProject,
+    #[error("the project still has keys; move or delete them first")]
+    ProjectInUse,
+    #[error("the default project cannot be renamed or deleted")]
+    DefaultProject,
     #[error(
         "the master key opens none of the stored accounts, so none can be added: restore the key \
          they were added with and restart torii"
     )]
     MasterKeyUnknown,
+    #[error(
+        "the master key of this database was changed while torii was running; restart torii with \
+         the new key"
+    )]
+    MasterKeyChanged,
+    #[error("a copy can be made of a SQLite database only")]
+    NoCopy,
+    #[error("cannot write the copy: {0}")]
+    Copy(std::io::Error),
+    #[error("the database holds none of torii's tables")]
+    NoTables,
+    #[error("the database gave no answer to the commit, so the change may have been made")]
+    CommitUnanswered,
+    #[error("the account has no secret; give it one with `torii account replace`")]
+    NoSecret,
     #[error("the new order must name each of the provider's accounts exactly once")]
     AccountOrder,
     #[error("stored provider list is not valid")]
@@ -89,6 +133,20 @@ pub enum StoreError {
     LimitList,
     #[error("limits need a ceiling above 0 and one rule for each window and metric")]
     InvalidLimits,
+}
+
+// Written out, as `#[from]` would make the cause a source too, and the message,
+// which holds its words, would be printed with them twice.
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> StoreError {
+        StoreError::Sqlite(error)
+    }
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(error: std::io::Error) -> StoreError {
+        StoreError::Copy(error)
+    }
 }
 
 impl StoreError {
@@ -110,6 +168,10 @@ pub struct Store {
     backend: Arc<Backend>,
     /// Usage rows not yet stored. Its writer ends with the last clone.
     queue: Arc<queue::Queue>,
+    /// The turns of the reports.
+    reports: Arc<Semaphore>,
+    /// How long a report waits for one; only tests change it.
+    report_wait: Duration,
 }
 
 /// Where the data is kept.
@@ -138,11 +200,20 @@ impl Store {
         Ok(Store::over(Backend::Postgres(db)))
     }
 
+    /// `connect` to a database that is torii's already: in any other one,
+    /// nothing is made.
+    pub async fn connect_existing(target: PgTarget) -> Result<Store, StoreError> {
+        let db = postgres::Postgres::connect_existing(target).await?;
+        Ok(Store::over(Backend::Postgres(db)))
+    }
+
     fn over(backend: Backend) -> Store {
         let backend = Arc::new(backend);
         Store {
             queue: Arc::new(queue::Queue::over(backend.clone())),
             backend,
+            reports: reports::turns(),
+            report_wait: reports::TURN_WAIT,
         }
     }
 }

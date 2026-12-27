@@ -36,8 +36,15 @@ pub fn setup(home: &Path, db: &TestDb) -> Setup {
 /// `torii serve` from `home` on SQLite, whatever the tests' environment holds.
 /// Add `TestDb::envs` to use the database under test.
 pub fn torii_serve(home: &Path) -> Command {
+    let mut command = torii(home);
+    command.arg("serve");
+    command
+}
+
+/// `torii` with `home`, whatever the tests' environment holds.
+pub fn torii(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_torii"));
-    command.arg("serve").env("TORII_HOME", home);
+    command.env("TORII_HOME", home);
     // Those of the client library change how the test server is reached.
     for variable in VARIABLES.into_iter().chain(["PGHOSTADDR", "PGSSLROOTCERT"]) {
         command.env_remove(variable);

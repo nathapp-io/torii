@@ -1,0 +1,225 @@
+//! The SQL of the gateway keys.
+
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+
+use super::{Sqlite, duplicate_or};
+use crate::store::keys::{FoundRow, KeyRow, check_within, checked_list, stored_providers};
+use crate::store::{KeyChange, StoreError};
+
+impl Sqlite {
+    pub(in crate::store) async fn insert_key(
+        &self,
+        project: &str,
+        label: &str,
+        hash: [u8; 32],
+        providers: Option<Vec<String>>,
+        limits: Option<String>,
+    ) -> Result<i64, StoreError> {
+        let (project, label) = (project.to_string(), label.to_string());
+        self.run(move |conn| {
+            // Immediate, so the project stays as it was looked at.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (project_id, allowed) = project_named(&tx, &project)?;
+            check_within(providers.as_deref(), allowed)?;
+            let list = stored_providers(providers.as_deref())?;
+            tx.execute(
+                "INSERT INTO gateway_keys (label, hash, providers, limits, project_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![label, hash, list, limits, project_id],
+            )
+            .map_err(|error| duplicate_or(error, StoreError::DuplicateLabel))?;
+            let id = tx.last_insert_rowid();
+            tx.commit()?;
+            Ok(id)
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn edit_key(
+        &self,
+        id: i64,
+        change: KeyChange,
+    ) -> Result<(), StoreError> {
+        self.run(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let named = change.project.as_deref();
+            let named = named.map(|name| project_named(&tx, name)).transpose()?;
+            let (kept, stored) = tx
+                .query_row(
+                    "SELECT project_id, providers FROM gateway_keys
+                     WHERE id = ?1 AND deleted = 0",
+                    params![id],
+                    |row| {
+                        let stored = row.get(1).map_err(StoreError::from);
+                        Ok((row.get::<_, i64>(0)?, stored))
+                    },
+                )
+                .optional()?
+                .ok_or(StoreError::NoSuchKey)?;
+            let (project_id, allowed) = match named {
+                Some(named) => named,
+                None => {
+                    let sql = "SELECT providers FROM projects WHERE id = ?1";
+                    (kept, tx.query_row(sql, params![kept], |row| row.get(0))?)
+                }
+            };
+            let list = checked_list(&change, stored, allowed)?;
+            let replace = list.is_some();
+            tx.execute(
+                "UPDATE gateway_keys SET label = COALESCE(?2, label), project_id = ?3,
+                     providers = CASE WHEN ?4 THEN ?5 ELSE providers END
+                 WHERE id = ?1",
+                params![id, change.label, project_id, replace, list.flatten()],
+            )
+            .map_err(|error| duplicate_or(error, StoreError::DuplicateLabel))?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Returns false when there is no such key.
+    pub(in crate::store) async fn set_key_hash(
+        &self,
+        id: i64,
+        hash: [u8; 32],
+    ) -> Result<bool, StoreError> {
+        self.run(move |conn| {
+            let changed = conn.execute(
+                "UPDATE gateway_keys SET hash = ?2 WHERE id = ?1 AND deleted = 0",
+                params![id, hash],
+            )?;
+            Ok(changed > 0)
+        })
+        .await
+    }
+
+    /// Returns false when there is no such key.
+    pub(in crate::store) async fn delete_key(
+        &self,
+        id: i64,
+        hash: [u8; 32],
+    ) -> Result<bool, StoreError> {
+        self.run(move |conn| {
+            // `#` is in no label that can be given, so this one is nobody
+            // else's.
+            let changed = conn.execute(
+                "UPDATE gateway_keys SET deleted = 1, enabled = 0, hash = ?2,
+                     label = label || '#' || id
+                 WHERE id = ?1 AND deleted = 0",
+                params![id, hash],
+            )?;
+            Ok(changed > 0)
+        })
+        .await
+    }
+
+    /// The key with that hash, if it is not deleted, and its project.
+    pub(in crate::store) async fn key_by_hash(
+        &self,
+        hash: [u8; 32],
+    ) -> Result<Option<FoundRow>, StoreError> {
+        self.run(move |conn| {
+            let found = conn
+                .query_row(
+                    "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits,
+                         p.id, p.providers, p.enabled, p.limits
+                     FROM gateway_keys k JOIN projects p ON p.id = k.project_id
+                     WHERE k.hash = ?1 AND k.deleted = 0 AND p.deleted = 0",
+                    params![hash],
+                    |row| {
+                        Ok(FoundRow {
+                            key: key_row(row)?,
+                            project_id: row.get(6)?,
+                            project_providers: row.get(7)?,
+                            project_enabled: row.get(8)?,
+                            project_limits: row.get(9).map_err(StoreError::from),
+                        })
+                    },
+                )
+                .optional()?;
+            Ok(found)
+        })
+        .await
+    }
+
+    /// The keys that are not deleted.
+    pub(in crate::store) async fn keys(&self) -> Result<Vec<KeyRow>, StoreError> {
+        self.run(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits
+                 FROM gateway_keys k JOIN projects p ON p.id = k.project_id
+                 WHERE k.deleted = 0 ORDER BY k.id",
+            )?;
+            let rows = statement.query_map([], key_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn set_key_enabled(
+        &self,
+        id: i64,
+        enabled: bool,
+    ) -> Result<bool, StoreError> {
+        self.run(move |conn| {
+            let changed = conn.execute(
+                "UPDATE gateway_keys SET enabled = ?2 WHERE id = ?1 AND deleted = 0",
+                params![id, enabled],
+            )?;
+            Ok(changed > 0)
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn set_key_limits(
+        &self,
+        id: i64,
+        limits: Option<String>,
+    ) -> Result<bool, StoreError> {
+        self.run(move |conn| {
+            let changed = conn.execute(
+                "UPDATE gateway_keys SET limits = ?2 WHERE id = ?1 AND deleted = 0",
+                params![id, limits],
+            )?;
+            Ok(changed > 0)
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn key_limits(&self, id: i64) -> Result<Option<String>, StoreError> {
+        self.run(move |conn| {
+            let stored: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT limits FROM gateway_keys WHERE id = ?1 AND deleted = 0",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(stored.flatten())
+        })
+        .await
+    }
+}
+
+fn key_row(row: &Row<'_>) -> rusqlite::Result<KeyRow> {
+    Ok(KeyRow {
+        id: row.get(0)?,
+        label: row.get(1)?,
+        project: row.get(2)?,
+        providers: row.get(3).map_err(StoreError::from),
+        enabled: row.get(4)?,
+        limits: row.get(5).map_err(StoreError::from),
+    })
+}
+
+/// The id and stored provider list of the project of that name.
+fn project_named(conn: &Connection, name: &str) -> Result<(i64, Option<String>), StoreError> {
+    conn.query_row(
+        "SELECT id, providers FROM projects WHERE name = ?1 AND deleted = 0",
+        params![name],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()?
+    .ok_or(StoreError::NoSuchProject)
+}

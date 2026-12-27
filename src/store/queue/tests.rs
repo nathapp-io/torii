@@ -6,6 +6,7 @@ use tokio::time::Instant;
 use tracing::subscriber::DefaultGuard;
 
 use super::*;
+use crate::store::Scope;
 use crate::usage::Usage;
 use crate::wire::Wire;
 
@@ -117,6 +118,7 @@ fn row(key_id: i64) -> LedgerRow {
     LedgerRow {
         at: UNIX_EPOCH,
         key_id,
+        project_id: 0,
         tag: None,
         provider: "prov".to_string(),
         account_id: None,
@@ -131,7 +133,7 @@ fn row(key_id: i64) -> LedgerRow {
 }
 
 fn uids(queue: &Queue, key_id: i64) -> Vec<String> {
-    let waiting = queue.waiting_for(key_id);
+    let waiting = queue.waiting_for(&[Scope::Key(key_id)]);
     waiting.into_iter().map(|(uid, _)| uid).collect()
 }
 

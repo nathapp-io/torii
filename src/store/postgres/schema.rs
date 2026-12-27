@@ -12,10 +12,10 @@ pub(super) const SCHEMA_LOCK: i64 = 0x74_6f72_6969;
 /// n+1. Append only: released entries never change. Steps only add, so that an
 /// older version can go on using the database; a step that adds a restriction
 /// an older version would ignore must also raise `oldest_compatible`. A later
-/// index on a table that has rows must be built `CONCURRENTLY`, outside the
-/// transaction the steps run in, and the runner must be extended when the
-/// first one arrives.
-const MIGRATIONS: &[&str] = &[
+/// index on `ledger`, which can be large, must be built `CONCURRENTLY`,
+/// outside the transaction the steps run in, and the runner must be extended
+/// when the first one arrives.
+pub(in crate::store) const MIGRATIONS: &[&str] = &[
     // 1: what the SQLite schema holds after its step 4
     r#"CREATE TABLE gateway_keys (
         id        BIGINT  GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -64,6 +64,22 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
     INSERT INTO meta (name, value)
     VALUES ('schema_version', '1'), ('oldest_compatible', '1');"#,
+    // 2: projects. An older version would ignore what a project restricts and
+    // that a key is deleted, so it may not use the database. The keys are few,
+    // so their index is built here.
+    r#"CREATE TABLE projects (
+        id        BIGINT  GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        name      TEXT    COLLATE "C" NOT NULL UNIQUE,
+        providers TEXT,
+        limits    TEXT,
+        enabled   BOOLEAN NOT NULL DEFAULT TRUE,
+        deleted   BOOLEAN NOT NULL DEFAULT FALSE
+    );
+    INSERT INTO projects (name) VALUES ('default');
+    ALTER TABLE gateway_keys ADD COLUMN project_id BIGINT NOT NULL DEFAULT 1;
+    ALTER TABLE gateway_keys ADD COLUMN deleted BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE INDEX gateway_keys_by_project ON gateway_keys (project_id);
+    UPDATE meta SET value = '2' WHERE name = 'oldest_compatible';"#,
 ];
 
 /// Applies the pending steps, all in one transaction that one process at a
@@ -82,13 +98,7 @@ pub(super) async fn migrate(conn: &mut PgConnection) -> Result<(), StoreError> {
     sqlx::raw_sql("SET LOCAL lock_timeout = '5s'")
         .execute(&mut *tx)
         .await?;
-    // Only in the schema the tables are made in, not anywhere on the path.
-    let marked: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_tables
-         WHERE schemaname = current_schema() AND tablename = 'meta')",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
+    let marked = marked(&mut tx).await?;
     let version = match marked {
         true => mark(&mut tx, "schema_version").await?,
         false => None,
@@ -114,6 +124,23 @@ pub(super) async fn migrate(conn: &mut PgConnection) -> Result<(), StoreError> {
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Whether torii's tables are there.
+pub(super) async fn present(conn: &mut PgConnection) -> Result<bool, StoreError> {
+    Ok(marked(conn).await? && mark(conn, "schema_version").await?.is_some())
+}
+
+/// Whether there is a `meta` table.
+async fn marked(conn: &mut PgConnection) -> Result<bool, StoreError> {
+    // Only in the schema the tables are made in, not anywhere on the path.
+    let marked = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_tables
+         WHERE schemaname = current_schema() AND tablename = 'meta')",
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(marked)
 }
 
 /// The number `meta` holds under `name`, if it holds one.

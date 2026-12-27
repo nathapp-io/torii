@@ -8,7 +8,7 @@ use rusqlite::{Connection, Row, TransactionBehavior, params};
 use super::{BUSY_WAIT, Sqlite};
 use crate::store::ledger::{integer, millis};
 use crate::store::queue::Queued;
-use crate::store::{GroupBy, ReportRow, StoreError, Totals};
+use crate::store::{GroupBy, ReportRow, Scope, StoreError, Totals};
 
 /// The columns `totals` reads. `TOTAL` is a float that cannot overflow.
 pub(in crate::store) const TOTALS: &str = "COUNT(*),
@@ -34,33 +34,35 @@ impl Sqlite {
         .await
     }
 
-    /// `since` holds at least one time, in milliseconds. `except` lists the
-    /// uids to leave out.
-    pub(in crate::store) async fn totals_for_key(
+    /// `of` holds at least one scope and start time, in milliseconds. `except`
+    /// lists the uids to leave out.
+    pub(in crate::store) async fn totals(
         &self,
-        key_id: i64,
-        since: Vec<i64>,
+        of: Vec<(Scope, i64)>,
         except: Vec<String>,
     ) -> Result<Vec<Totals>, StoreError> {
         let except = serde_json::to_string(&except)?;
         self.run(move |conn| {
-            // One select for each start, numbered to keep their order.
-            let selects: Vec<String> = (0..since.len())
-                .map(|n| {
-                    let start = n + 3;
+            let mut values = vec![Value::from(except)];
+            // One select for each pair, numbered to keep their order.
+            let selects: Vec<String> = of
+                .into_iter()
+                .enumerate()
+                .map(|(n, (scope, since))| {
+                    let id_at = values.len() + 1;
+                    let (of_scope, id) = scope.condition(&format!("?{id_at}"));
+                    values.extend([Value::from(id), Value::from(since)]);
+                    let start = id_at + 1;
                     // Rows from before there were uids have none.
                     format!(
                         "SELECT {n} AS n, {TOTALS} FROM ledger l
-                         WHERE l.key_id = ?1 AND l.at >= ?{start}
+                         WHERE {of_scope} AND l.at >= ?{start}
                              AND (l.uid IS NULL
-                                 OR l.uid NOT IN (SELECT value FROM json_each(?2)))"
+                                 OR l.uid NOT IN (SELECT value FROM json_each(?1)))"
                     )
                 })
                 .collect();
             let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
-            let values = [Value::from(key_id), Value::from(except)]
-                .into_iter()
-                .chain(since.into_iter().map(Value::from));
             let mut statement = conn.prepare(&sql)?;
             let rows =
                 statement.query_map(rusqlite::params_from_iter(values), |row| totals(row, 1))?;
@@ -76,7 +78,11 @@ impl Sqlite {
     ) -> Result<Vec<ReportRow>, StoreError> {
         // Fixed text only: nothing from a caller goes into the statement.
         let (name, key) = match by {
-            GroupBy::Key => ("COALESCE(k.label, '#' || l.key_id)", "l.key_id"),
+            GroupBy::Key => (
+                "CASE WHEN k.deleted THEN k.label || ' (deleted)'
+                     ELSE COALESCE(k.label, '#' || l.key_id) END",
+                "l.key_id",
+            ),
             GroupBy::Provider => ("l.provider", "l.provider"),
             GroupBy::Account => (
                 "COALESCE(a.provider || '/' || a.name, '#' || l.account_id, '-')",
@@ -84,12 +90,18 @@ impl Sqlite {
             ),
             GroupBy::Model => ("COALESCE(l.model, '-')", "l.model"),
             GroupBy::Tag => ("COALESCE(l.tag, '-')", "l.tag"),
+            GroupBy::Project => (
+                "CASE WHEN p.deleted THEN p.name || ' (deleted)'
+                     ELSE COALESCE(p.name, '-') END",
+                "p.id",
+            ),
         };
         let sql = format!(
             "SELECT {name} AS name, {TOTALS}
              FROM ledger l
              LEFT JOIN gateway_keys k ON k.id = l.key_id
              LEFT JOIN accounts a ON a.id = l.account_id
+             LEFT JOIN projects p ON p.id = k.project_id
              WHERE l.at >= ?1
              GROUP BY {key}
              ORDER BY name"

@@ -4,7 +4,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 
-use super::{Backend, Store, StoreError};
+use super::{Backend, DEFAULT_PROJECT, Providers, Store, StoreError};
 use crate::limits::{self, LimitRule};
 
 const KEY_PREFIX: &str = "torii_";
@@ -14,23 +14,56 @@ const KEY_RANDOM_BYTES: usize = 32;
 pub struct GatewayKey {
     pub id: i64,
     pub label: String,
+    /// The name of the project the key belongs to.
+    pub project: String,
     /// Providers this key may use; `None` allows all of them.
     pub providers: Option<Vec<String>>,
     pub enabled: bool,
+}
+
+/// What `edit_key` changes; what is `None` stays.
+#[derive(Clone, Debug, Default)]
+pub struct KeyChange {
+    pub label: Option<String>,
+    pub project: Option<String>,
+    pub providers: Option<Providers>,
+}
+
+/// The project of a found key.
+pub struct FoundProject {
+    pub id: i64,
+    /// Providers its keys may use; `None` allows all of them.
+    pub providers: Option<Vec<String>>,
+    pub enabled: bool,
+    /// As `FoundKey::limits`.
+    pub limits: Result<Vec<LimitRule>, StoreError>,
 }
 
 pub struct FoundKey {
     pub key: GatewayKey,
     /// An unreadable stored list is an error here, never an absence of limits.
     pub limits: Result<Vec<LimitRule>, StoreError>,
+    pub project: FoundProject,
 }
 
 /// A key as a backend holds it, its provider list still text.
 pub(super) struct KeyRow {
     pub id: i64,
     pub label: String,
-    pub providers: Option<String>,
+    pub project: String,
+    pub providers: Result<Option<String>, StoreError>,
     pub enabled: bool,
+    pub limits: Result<Option<String>, StoreError>,
+}
+
+/// A key and its project as a backend found them. Each stored list of a key,
+/// and the project's limits, may fail to be read on its own.
+pub(super) struct FoundRow {
+    pub key: KeyRow,
+    pub project_id: i64,
+    pub project_providers: Option<String>,
+    pub project_enabled: bool,
+    pub project_limits: Result<Option<String>, StoreError>,
 }
 
 impl Store {
@@ -52,41 +85,79 @@ impl Store {
         providers: Option<&[String]>,
         rules: &[LimitRule],
     ) -> Result<(GatewayKey, String), StoreError> {
+        self.create_key_in(DEFAULT_PROJECT, label, providers, rules)
+            .await
+    }
+
+    /// Creates a key in a project. Its provider list, when it has one, may name
+    /// only providers the project allows.
+    pub async fn create_key_in(
+        &self,
+        project: &str,
+        label: &str,
+        providers: Option<&[String]>,
+        rules: &[LimitRule],
+    ) -> Result<(GatewayKey, String), StoreError> {
         let limits = stored_limits(rules)?;
-        let random: [u8; KEY_RANDOM_BYTES] = rand::random();
-        let plain = format!("{KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode(random));
-        let list = providers.map(serde_json::to_string).transpose()?;
+        let plain = new_plaintext();
+        let hashed = hash(&plain);
+        let list = providers.map(<[String]>::to_vec);
 
         let id = match &*self.backend {
-            Backend::Sqlite(db) => db.insert_key(label, hash(&plain), list, limits).await?,
-            Backend::Postgres(db) => db.insert_key(label, hash(&plain), list, limits).await?,
+            Backend::Sqlite(db) => db.insert_key(project, label, hashed, list, limits).await?,
+            Backend::Postgres(db) => db.insert_key(project, label, hashed, list, limits).await?,
         };
         let key = GatewayKey {
             id,
             label: label.to_string(),
+            project: project.to_string(),
             providers: providers.map(<[String]>::to_vec),
             enabled: true,
         };
         Ok((key, plain))
     }
 
-    /// The key matching `presented`, whether or not it is enabled, and its
-    /// limits, read together.
+    /// Changes what is given, all of it or nothing. A key whose project or
+    /// providers are given must end up naming only providers that its project
+    /// allows.
+    pub async fn edit_key(&self, id: i64, change: KeyChange) -> Result<(), StoreError> {
+        match &*self.backend {
+            Backend::Sqlite(db) => db.edit_key(id, change).await,
+            Backend::Postgres(db) => db.edit_key(id, change).await,
+        }
+    }
+
+    /// Gives the key a new secret and returns its plaintext, which cannot be
+    /// recovered later. The old one is no key from then on.
+    pub async fn replace_key(&self, id: i64) -> Result<String, StoreError> {
+        let plain = new_plaintext();
+        let found = match &*self.backend {
+            Backend::Sqlite(db) => db.set_key_hash(id, hash(&plain)).await?,
+            Backend::Postgres(db) => db.set_key_hash(id, hash(&plain)).await?,
+        };
+        found.then_some(plain).ok_or(StoreError::NoSuchKey)
+    }
+
+    /// Deletes a key for good. Its row stays, for the usage recorded of it,
+    /// under a label that frees the old one and with a hash of no plaintext.
+    pub async fn delete_key(&self, id: i64) -> Result<(), StoreError> {
+        let nobodys: [u8; 32] = rand::random();
+        let found = match &*self.backend {
+            Backend::Sqlite(db) => db.delete_key(id, nobodys).await?,
+            Backend::Postgres(db) => db.delete_key(id, nobodys).await?,
+        };
+        found.then_some(()).ok_or(StoreError::NoSuchKey)
+    }
+
+    /// The key matching `presented`, whether or not it or its project is
+    /// enabled, with its project and the limits of both, read together. A
+    /// deleted key is not found.
     pub async fn find_key(&self, presented: &str) -> Result<Option<FoundKey>, StoreError> {
         let row = match &*self.backend {
-            Backend::Sqlite(db) => {
-                let found = db.key_by_hash(hash(presented)).await?;
-                found.map(|(row, limits)| (row, limits.map_err(StoreError::from)))
-            }
+            Backend::Sqlite(db) => db.key_by_hash(hash(presented)).await?,
             Backend::Postgres(db) => db.key_by_hash(hash(presented)).await?,
         };
-        row.map(|(row, limits)| {
-            Ok(FoundKey {
-                key: gateway_key(row)?,
-                limits: limits.and_then(read_limits),
-            })
-        })
-        .transpose()
+        row.map(found_key).transpose()
     }
 
     pub async fn list_keys(&self) -> Result<Vec<GatewayKey>, StoreError> {
@@ -127,7 +198,7 @@ impl Store {
 }
 
 /// The rules of a stored list; none when nothing is stored.
-fn read_limits(stored: Option<String>) -> Result<Vec<LimitRule>, StoreError> {
+pub(super) fn read_limits(stored: Option<String>) -> Result<Vec<LimitRule>, StoreError> {
     let Some(json) = stored else {
         return Ok(Vec::new());
     };
@@ -138,7 +209,7 @@ fn read_limits(stored: Option<String>) -> Result<Vec<LimitRule>, StoreError> {
 }
 
 /// The rules as they are stored: JSON, or nothing when there are none.
-fn stored_limits(rules: &[LimitRule]) -> Result<Option<String>, StoreError> {
+pub(super) fn stored_limits(rules: &[LimitRule]) -> Result<Option<String>, StoreError> {
     if !limits::valid(rules) {
         return Err(StoreError::InvalidLimits);
     }
@@ -148,20 +219,90 @@ fn stored_limits(rules: &[LimitRule]) -> Result<Option<String>, StoreError> {
         .map_err(|_| StoreError::InvalidLimits)
 }
 
+/// The providers of a stored list; `None`, which allows all, when nothing is
+/// stored. A list that cannot be read is an error, never that.
+pub(super) fn read_providers(stored: Option<String>) -> Result<Option<Vec<String>>, StoreError> {
+    let read = stored.map(|json| serde_json::from_str(&json));
+    Ok(read.transpose()?)
+}
+
+/// The providers as they are stored: JSON, or nothing when all are allowed.
+pub(super) fn stored_providers(providers: Option<&[String]>) -> Result<Option<String>, StoreError> {
+    Ok(providers.map(serde_json::to_string).transpose()?)
+}
+
+/// Refuses a key's list that names a provider its project does not allow. The
+/// first such name in the key's order is the one given. A key without a list of
+/// its own may be in any project.
+pub(super) fn check_within(
+    key: Option<&[String]>,
+    project: Option<String>,
+) -> Result<(), StoreError> {
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let Some(allowed) = read_providers(project)? else {
+        return Ok(());
+    };
+    match key.iter().find(|name| !allowed.contains(name)) {
+        Some(name) => Err(StoreError::ProviderNotInProject(name.clone())),
+        None => Ok(()),
+    }
+}
+
+/// Holds what an edit would leave, a new or kept list in a new or kept
+/// project, to `check_within`, unless it changes neither: a key can be renamed
+/// after its project was narrowed. Returns the list to store, or `None` to keep
+/// the stored one, which then has to be readable.
+pub(super) fn checked_list(
+    change: &KeyChange,
+    stored: Result<Option<String>, StoreError>,
+    project: Option<String>,
+) -> Result<Option<Option<String>>, StoreError> {
+    let providers = change.providers.as_ref();
+    let resulting = match providers {
+        None => read_providers(stored?)?,
+        Some(Providers::All) => None,
+        Some(Providers::Only(only)) => Some(only.clone()),
+    };
+    if providers.is_some() || change.project.is_some() {
+        check_within(resulting.as_deref(), project)?;
+    }
+    providers
+        .map(|_| stored_providers(resulting.as_deref()))
+        .transpose()
+}
+
+fn new_plaintext() -> String {
+    let random: [u8; KEY_RANDOM_BYTES] = rand::random();
+    format!("{KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode(random))
+}
+
 fn hash(plain: &str) -> [u8; 32] {
     Sha256::digest(plain.as_bytes()).into()
 }
 
 fn gateway_key(row: KeyRow) -> Result<GatewayKey, StoreError> {
-    let providers = row
-        .providers
-        .map(|json| serde_json::from_str(&json))
-        .transpose()?;
     Ok(GatewayKey {
         id: row.id,
         label: row.label,
-        providers,
+        project: row.project,
+        providers: read_providers(row.providers?)?,
         enabled: row.enabled,
+    })
+}
+
+fn found_key(mut row: FoundRow) -> Result<FoundKey, StoreError> {
+    let limits = std::mem::replace(&mut row.key.limits, Ok(None));
+    Ok(FoundKey {
+        key: gateway_key(row.key)?,
+        limits: limits.and_then(read_limits),
+        project: FoundProject {
+            id: row.project_id,
+            providers: read_providers(row.project_providers)?,
+            enabled: row.project_enabled,
+            limits: row.project_limits.and_then(read_limits),
+        },
     })
 }
 

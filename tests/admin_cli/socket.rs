@@ -9,16 +9,17 @@ use std::time::Duration;
 use torii::paths::Home;
 use torii::{Setup, serve};
 
-use super::common::{TestDb, give_key, setup};
+use super::common::{ANY_PORT, TestDb, give_key, setup};
 use super::support::*;
 
-const COMMANDS: [&[&str]; 12] = [
+const COMMANDS: [&[&str]; 13] = [
     &["key", "create", "a"],
     &["key", "list"],
     &["key", "enable", "1"],
     &["key", "disable", "1"],
     &["key", "limit", "1"],
     &["account", "add", "prov", "one"],
+    &["account", "replace", "1"],
     &["account", "list"],
     &["account", "enable", "1"],
     &["account", "disable", "1"],
@@ -91,9 +92,7 @@ async fn a_relative_home_is_refused_before_any_socket_is_connected_to() {
 /// A home with a config for a gateway on a free loopback port.
 fn home() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::TempDir::new().unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let config = format!("listen = \"{}\"", port.local_addr().unwrap());
-    std::fs::write(tmp.path().join("config.toml"), config).unwrap();
+    std::fs::write(tmp.path().join("config.toml"), ANY_PORT).unwrap();
     let dir = tmp.path().to_path_buf();
     (tmp, dir)
 }

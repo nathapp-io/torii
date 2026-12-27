@@ -10,6 +10,8 @@ mod master;
 pub mod paths;
 pub mod pool;
 pub mod proxy;
+mod publish;
+pub mod reset;
 pub mod secret;
 mod server;
 mod setup;
@@ -62,6 +64,9 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub store: Store,
     pub master: Arc<MasterKey>,
+    /// The database's check value as `master` opened it at start; `None` when
+    /// there was none. A secret is stored only while it is still the same.
+    pub master_check: Option<Arc<[u8]>>,
     pub clock: Arc<dyn Clock>,
     pub pool: Arc<Pool>,
     pub http: reqwest::Client,
@@ -69,10 +74,11 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Whether the master key opens the account's stored secret.
-    pub(crate) async fn secret_opens(&self, account_id: i64) -> Result<bool, StoreError> {
+    /// Whether the master key opens the account's stored secret; `None` when
+    /// the account has none.
+    pub(crate) async fn secret_opens(&self, account_id: i64) -> Result<Option<bool>, StoreError> {
         let sealed = self.store.account_secret(account_id).await?;
-        Ok(self.master.open(&sealed).is_ok())
+        Ok((!sealed.is_empty()).then(|| self.master.open(&sealed).is_ok()))
     }
 }
 
@@ -137,6 +143,8 @@ pub async fn serve_with(
     let config = Config::load(&home.config())?;
     // Taken before the database is touched, so a second gateway stops here.
     let (admin_listener, _socket) = admin::socket::bind(&home.admin_sock())?;
+    // Under the lock just taken, as they are written under it.
+    publish::remove_leftovers(&home);
     // Every step of the start may be dropped: a database step is one statement
     // or one transaction, and a key file is made without waiting.
     let (state, listener, database) = tokio::select! {
@@ -148,7 +156,8 @@ pub async fn serve_with(
         }
         started = start(&home, config, database, master_key_file) => started?,
     };
-    let listen = state.config.listen;
+    // The bound address, which names the port when the config says 0.
+    let listen = listener.local_addr().unwrap_or(state.config.listen);
     tracing::info!(%listen, database, "listening");
     let (stop, stopped) = watch::channel(false);
     let (expire, expired) = watch::channel(false);
@@ -210,7 +219,8 @@ async fn start(
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let state = AppState {
         config: Arc::new(config),
-        master: Arc::new(master),
+        master: Arc::new(master.key),
+        master_check: master.check.map(Arc::from),
         pool: Arc::new(Pool::new(store.clone(), clock.clone())),
         store,
         clock,

@@ -13,6 +13,7 @@ use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
 use futures_util::{StreamExt, stream};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 /// One scripted reply.
 pub struct Canned {
@@ -64,6 +65,8 @@ impl Seen {
 struct Script {
     reply: Canned,
     header_delay: Duration,
+    /// Waited for before the status line, when there is one.
+    release: Option<oneshot::Receiver<()>>,
     ending: Ending,
 }
 
@@ -106,6 +109,18 @@ impl FakeUpstream {
         self.push(c, header_delay, Ending::End);
     }
 
+    /// Sends nothing until the test releases the reply.
+    pub fn enqueue_held(&self, c: Canned) -> oneshot::Sender<()> {
+        let (release, released) = oneshot::channel();
+        self.shared.queue.lock().unwrap().push_back(Script {
+            reply: c,
+            header_delay: Duration::ZERO,
+            release: Some(released),
+            ending: Ending::End,
+        });
+        release
+    }
+
     /// Sends the chunks, then drops the connection without ending the body.
     pub fn enqueue_truncated(&self, c: Canned) {
         self.push(c, Duration::ZERO, Ending::Drop);
@@ -125,6 +140,7 @@ impl FakeUpstream {
         self.shared.queue.lock().unwrap().push_back(Script {
             reply,
             header_delay,
+            release: None,
             ending,
         });
     }
@@ -175,9 +191,14 @@ async fn scripted(script: Script, abandoned: Arc<AtomicUsize>) -> Response {
     let Script {
         reply,
         header_delay,
+        release,
         ending,
     } = script;
     tokio::time::sleep(header_delay).await;
+    if let Some(release) = release {
+        // A test that is over has dropped its end.
+        let _ = release.await;
+    }
     let delay = reply.chunk_delay;
     let mut parts: Vec<Option<Vec<u8>>> = reply.chunks.into_iter().map(Some).collect();
     if ending == Ending::Drop {

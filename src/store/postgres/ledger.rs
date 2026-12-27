@@ -7,7 +7,7 @@ use super::errors::cancelled;
 use super::{Postgres, begin};
 use crate::store::ledger::{integer, millis};
 use crate::store::queue::Queued;
-use crate::store::{GroupBy, ReportRow, StoreError, Totals};
+use crate::store::{GroupBy, ReportRow, Scope, StoreError, Totals};
 
 /// The columns `totals` reads. A sum of `BIGINT` cannot overflow.
 const TOTALS: &str = "COUNT(*),
@@ -33,29 +33,38 @@ impl Postgres {
         .await
     }
 
-    /// `since` holds at least one time, in milliseconds. `except` lists the
-    /// uids to leave out.
-    pub(in crate::store) async fn totals_for_key(
+    /// `of` holds at least one scope and start time, in milliseconds. `except`
+    /// lists the uids to leave out.
+    pub(in crate::store) async fn totals(
         &self,
-        key_id: i64,
-        since: Vec<i64>,
+        of: Vec<(Scope, i64)>,
         except: Vec<String>,
     ) -> Result<Vec<Totals>, StoreError> {
-        // One select for each start, numbered to keep their order.
-        let selects: Vec<String> = (0..since.len())
-            .map(|n| {
-                let start = n + 3;
+        let mut values = Vec::new();
+        // One select for each pair, numbered to keep their order.
+        let selects: Vec<String> = of
+            .into_iter()
+            .enumerate()
+            .map(|(n, (scope, since))| {
+                // `$1` is the list of uids.
+                let id_at = values.len() + 2;
+                let (of_scope, id) = scope.condition(&format!("${id_at}"));
+                values.extend([id, since]);
+                let start = id_at + 1;
                 format!(
                     "SELECT {TOTALS}, {n} AS n FROM ledger l
-                     WHERE l.key_id = $1 AND l.at >= ${start} AND l.uid NOT IN (SELECT unnest($2::text[]))"
+                     WHERE {of_scope} AND l.at >= ${start}
+                         AND l.uid NOT IN (SELECT unnest($1::text[]))"
                 )
             })
             .collect();
         let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
         self.run(move |conn| {
             Box::pin(async move {
-                let query = sqlx::query(AssertSqlSafe(sql)).bind(key_id).bind(except);
-                let query = since.into_iter().fold(query, |query, at| query.bind(at));
+                let query = sqlx::query(AssertSqlSafe(sql)).bind(except);
+                let query = values
+                    .into_iter()
+                    .fold(query, |query, value| query.bind(value));
                 let rows = query.fetch_all(conn).await?;
                 rows.iter().map(|row| totals(row, 0)).collect()
             })
@@ -70,7 +79,11 @@ impl Postgres {
     ) -> Result<Vec<ReportRow>, StoreError> {
         // Fixed text only: nothing from a caller goes into the statement.
         let (name, key) = match by {
-            GroupBy::Key => ("COALESCE(k.label, '#' || l.key_id)", "l.key_id, k.label"),
+            GroupBy::Key => (
+                "CASE WHEN k.deleted THEN k.label || ' (deleted)'
+                     ELSE COALESCE(k.label, '#' || l.key_id) END",
+                "l.key_id, k.label, k.deleted",
+            ),
             GroupBy::Provider => ("l.provider", "l.provider"),
             GroupBy::Account => (
                 "COALESCE(a.provider || '/' || a.name, '#' || l.account_id, '-')",
@@ -78,6 +91,11 @@ impl Postgres {
             ),
             GroupBy::Model => ("COALESCE(l.model, '-')", "l.model"),
             GroupBy::Tag => ("COALESCE(l.tag, '-')", "l.tag"),
+            GroupBy::Project => (
+                "CASE WHEN p.deleted THEN p.name || ' (deleted)'
+                     ELSE COALESCE(p.name, '-') END",
+                "p.id",
+            ),
         };
         // Sorted by byte, whatever the database's locale.
         let sql = format!(
@@ -85,6 +103,7 @@ impl Postgres {
              FROM ledger l
              LEFT JOIN gateway_keys k ON k.id = l.key_id
              LEFT JOIN accounts a ON a.id = l.account_id
+             LEFT JOIN projects p ON p.id = k.project_id
              WHERE l.at >= $1
              GROUP BY {key}
              ORDER BY name"

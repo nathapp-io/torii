@@ -2,6 +2,8 @@ use super::*;
 use crate::limits::parse_rule;
 use crate::testdb::TestDb;
 
+mod projects;
+
 #[tokio::test]
 async fn created_key_is_found_only_by_its_plaintext() {
     let db = TestDb::temporary().await;

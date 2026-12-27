@@ -2,10 +2,9 @@
 
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
-use super::common::{TestDb, torii_serve};
+use super::common::{ANY_PORT, Served, TestDb, torii_serve};
 
 /// What the command prints, run with no home directory to be had.
 fn new_key() -> (String, String) {
@@ -35,40 +34,18 @@ fn prints_only_the_key_and_a_note_beside_it() {
 #[tokio::test]
 async fn a_new_key_from_the_command_can_be_used() {
     let home = tempfile::TempDir::new().unwrap();
-    let address = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().to_string()
-    };
-    let config = format!("listen = \"{address}\"");
-    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    std::fs::write(home.path().join("config.toml"), ANY_PORT).unwrap();
     let file = home.path().join("key-from-the-command");
     std::fs::write(&file, new_key().0).unwrap();
     std::fs::set_permissions(&file, Permissions::from_mode(0o440)).unwrap();
     let db = TestDb::new(home.path()).await;
 
-    let mut child = torii_serve(home.path())
-        .envs(db.envs())
-        .env("TORII_MASTER_KEY_FILE", &file)
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let url = format!("http://{address}/healthz");
-    let started = Instant::now();
-    let served = loop {
-        if client.get(&url).send().await.is_ok() {
-            break true;
-        }
-        let ended = child.try_wait().unwrap().is_some();
-        if ended || started.elapsed() > Duration::from_secs(60) {
-            break false;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    child.kill().unwrap();
-    child.wait().unwrap();
+    let mut command = torii_serve(home.path());
+    command.envs(db.envs()).env("TORII_MASTER_KEY_FILE", &file);
 
-    assert!(served);
+    // It fails the test unless the gateway listens.
+    Served::start(&mut command).stop();
+
     assert!(!home.path().join("master.key").exists());
     assert!(db.store().await.master_check().await.unwrap().is_some());
 }

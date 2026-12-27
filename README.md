@@ -10,7 +10,7 @@ that account's secret, forwards the request and streams the reply back.
 - One internal address in front of several providers.
 - One kind of key for every tool; provider secrets stay in the gateway.
 - Several accounts of one provider used as one.
-- A usage ledger and per-key limits.
+- A usage ledger, and limits per key and per project.
 
 It does not convert between API formats and does not fall back from one provider
 to another.
@@ -63,7 +63,7 @@ Keep the path short: a Unix socket path has a length limit of about 100 bytes.
 | File | Holds |
 |---|---|
 | `config.toml` | providers and prices, no secrets |
-| `gateway.db` | keys (hashed), accounts (secrets sealed), ledger; not used with PostgreSQL |
+| `gateway.db` | keys (hashed), projects, accounts (secrets sealed), ledger; not used with PostgreSQL |
 | `master.key` | the key that seals account secrets; keep a copy (see [Master key](#master-key)) |
 | `admin.sock` | the socket the CLI talks to, owner only |
 | `logs/` | service output; not rotated |
@@ -202,7 +202,9 @@ reached or used:
   10,000, and they no longer count toward limits;
 - a shutdown may wait up to 5 seconds for waiting rows to be stored;
 - a change that was answered with the 503 may still have been made, so look
-  (`torii key list`, `torii account list`) before repeating it.
+  (`torii key list`, `torii project list`, `torii account list`) before
+  repeating it. A `torii key replace` answered that way may have happened too,
+  and `key list` cannot tell: run it again and use the new key.
 
 Do not restart torii to get out of a database outage. It does not help: torii
 carries on by itself once the database is back, it cannot start without it, and
@@ -228,23 +230,100 @@ in the `-wal` file. For PostgreSQL use the server's own tools.
 
 ### Going back to an older version
 
-A version of torii from before PostgreSQL support cannot open a SQLite database
-that this version has opened. Before installing this version over such a one,
-stop torii and copy the database:
+A version of torii from before projects refuses a database that this version has
+opened, SQLite and PostgreSQL alike: it does not start, and says
+`database schema version <n> is not supported by this build`. So before you
+install this version over such a one, copy the database.
+
+torii checks that version only when it starts. So stop every torii of the older
+version, on every machine, before this one opens the database, also for the dry
+run of `torii master-key reset`: an older one left running would go on without
+knowing projects, their limits or a disabled project.
+
+#### Before the upgrade: the copy
+
+For SQLite (`~/.torii` here and below stands for the home):
 
 ```sh
 launchctl bootout gui/$(id -u)/io.torii
+# Wait until it has stopped: it may still be writing for a few seconds.
+while launchctl print gui/$(id -u)/io.torii >/dev/null 2>&1; do sleep 1; done
+# A -wal file left from an earlier copy must not be paired with this one.
+rm -f ~/gateway.db.before-upgrade-wal
+# Overwrites an earlier copy of this name.
 cp ~/.torii/gateway.db ~/gateway.db.before-upgrade
 # Only if it exists:
 cp ~/.torii/gateway.db-wal ~/gateway.db.before-upgrade-wal
 ```
 
-To go back, stop torii, remove `gateway.db`, `gateway.db-wal` and
-`gateway.db-shm`, put the copy back as `gateway.db` (and its `-wal` file as
-`gateway.db-wal`), and install the older version.
+For PostgreSQL, once torii is stopped. An existing
+`torii.before-upgrade.dump` is overwritten, and it is your way back:
 
-Everything since the copy was made is lost, and a key or account disabled since
-then is enabled again: disable it once more.
+```sh
+(umask 077; pg_dump --host=db.example.test --username=torii --format=custom \
+  --file=torii.before-upgrade.dump torii)
+```
+
+#### Going back
+
+A copy opens with the master key that was in use when it was made.
+**Everything since the copy was made is lost.** While this version still runs,
+note what is disabled (`torii key list`, `torii project list`,
+`torii account list`), and which keys were deleted or replaced since the copy:
+the log has a line for each such change, with the key's id, but the listings do
+not show it. The copy knows none of this.
+
+Keep this order. `deploy/install-service.sh` starts the service as soon as it
+has installed it, so the database must be back before.
+
+1. Stop torii, and make sure that nothing starts it again. For the launchd
+   service, remove it (see [Uninstall](#uninstall)):
+   `deploy/install-service.sh uninstall`. After that
+   `launchctl print gui/$(id -u)/io.torii` finds no service. A torii under a
+   service manager of your own, or run by hand: stop it there, every instance.
+2. Put the database back.
+
+   SQLite. The `-wal` and `-shm` files go with the database they belong to, and
+   nothing is removed unless the copy is there:
+
+   ```sh
+   [ -f ~/gateway.db.before-upgrade ] &&
+     rm -f ~/.torii/gateway.db ~/.torii/gateway.db-wal ~/.torii/gateway.db-shm &&
+     cp ~/gateway.db.before-upgrade ~/.torii/gateway.db
+   # Only if there is a copy of it:
+   cp ~/gateway.db.before-upgrade-wal ~/.torii/gateway.db-wal
+   ```
+
+   PostgreSQL. As an administrator, in `psql`, make a new database:
+
+   ```sql
+   CREATE DATABASE torii_before OWNER torii;
+   ```
+
+   Fill it from the dump, and in the address torii is given put its name,
+   `torii_before`, in place of the database's (before a `?`, if there is one):
+
+   ```sh
+   pg_restore --host=db.example.test --username=torii --dbname=torii_before \
+     torii.before-upgrade.dump
+   ```
+
+3. Install the older version, from a checkout of it: with SQLite, its
+   `deploy/install-service.sh`; with PostgreSQL, build it and start it as you
+   did before.
+
+What was changed since the copy was made is as it was before:
+
+- **What was disabled since then works again**: keys, accounts, and the keys of
+  a project that was disabled. Disable them again, with `torii key disable <id>`
+  and `torii account disable <id>`; the older version has no projects, so the
+  keys of one are disabled one by one.
+- A key that was deleted or replaced works again with its old secret. The older
+  version cannot delete or replace a key, so disable such a key.
+- An account has its earlier secret. If you replaced it because it leaked,
+  **revoke it at the provider**: the older version has no `account replace`. Add
+  the new secret with `torii account add` under another name, and disable the old
+  account.
 
 ## Master key
 
@@ -262,15 +341,88 @@ named by `TORII_MASTER_KEY_FILE`, or else from `master.key` in the home.
 
 The database remembers which key it was set up with. With another key torii
 refuses to start, except on a SQLite database without accounts, which takes the
-new one. So keep the same key: **if it is lost once there are accounts (on
-PostgreSQL, at any time), torii will not start on that database again**, and
-nothing resets this. You would start a new database and add the accounts and
-gateway keys anew. Keep a copy of the key, apart from the
-copies of the database.
+new one. So keep the same key: if it is lost once there are accounts (on
+PostgreSQL, at any time), torii will not start on that database again until the
+key is reset, and the account secrets are gone. Keep a copy of the key, apart
+from the copies of the database.
 
 A database from before it remembered its key may hold accounts that the key at
 hand opens none of. torii then starts, with a warning, and refuses
-`torii account add`: put the right key back and restart.
+`torii account add` and `torii account replace`: put the right key back and
+restart.
+
+### A lost key
+
+If the lost key can be found or restored, do that. Otherwise
+`torii master-key reset` gives the database the key torii has now.
+
+- **Discarded:** the account secrets that this key cannot open. Their accounts
+  are disabled.
+- **Kept:** gateway keys, projects, limits, usage, and the accounts' names and
+  order. A secret that the key does open stays, with its account as it was.
+
+In this order:
+
+1. Stop torii; with PostgreSQL, every instance. The launchd service:
+   `launchctl bootout gui/$(id -u)/io.torii`, and wait until
+   `launchctl print gui/$(id -u)/io.torii` finds no service.
+2. With PostgreSQL, copy the database, as torii makes no copy of it. Use a file
+   name of its own: an existing file of that name is overwritten, and
+   `torii.before-upgrade.dump` is the way back to an older version. The last
+   word is the database that torii's address names.
+
+   ```sh
+   (umask 077; pg_dump --host=db.example.test --username=torii --format=custom \
+     --file=torii.before-reset.dump torii)
+   ```
+
+3. The new key is the one in the home, or in the file `TORII_MASTER_KEY_FILE`
+   names for the service too. On SQLite a missing `master.key` is made by the
+   reset. On PostgreSQL, or for a named file, make one first with
+   `torii master-key new` (as in [Setting up PostgreSQL](#setting-up-postgresql)).
+4. Run `torii master-key reset`, with the same `TORII_` variables as `serve`,
+   also those of the service: they say which database it works on and where the
+   key is read from. If the service relies on `PG*` variables (a password, a
+   root certificate), set those too. With PostgreSQL, first check the address
+   in `TORII_DATABASE_URL`, or in the file that `TORII_DATABASE_URL_FILE` names:
+   the command says only `database: PostgreSQL, the server the environment
+   names`.
+
+   It lists what would be lost and exits with status 2. It names the key file,
+   and for SQLite the database file: check both before the next step.
+5. Run `torii master-key reset --discard-secrets`.
+6. Keep a copy of the new key.
+7. Start torii again (the launchd service:
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.torii.plist`),
+   and give each account the reset lists a new secret with
+   `torii account replace <id>`.
+
+Without `--discard-secrets` the command changes nothing itself, but opening the
+database may bring its schema up to date, after which an older torii refuses it.
+The reset refuses when the key is the database's own, when `gateway.db` is a
+symbolic link, and on a PostgreSQL database without torii's tables.
+
+On SQLite the database is first copied to `gateway.db.before-reset-<seconds>` in
+the home, readable by its owner only. That copy still needs the old key. To go
+back to it, stop torii, delete `gateway.db-wal` and `gateway.db-shm` if they are
+there, rename the copy to `gateway.db`, and put the old key back.
+
+With PostgreSQL, the dump of step 2 needs the old key too. To go back to it,
+stop torii, and as an administrator run
+`CREATE DATABASE torii_before_reset OWNER torii;`. Fill that database from the
+dump:
+
+```sh
+pg_restore --host=db.example.test --username=torii --dbname=torii_before_reset \
+  torii.before-reset.dump
+```
+
+Then put its name in place of the database's in the address torii is given, put
+the old key back, and start torii.
+
+Files in the home named `.master.key.tmp-…` or `.gateway.db.before-reset-…tmp-…`
+are what a process killed while writing a key or a copy left behind; the next
+start or reset removes them.
 
 ## Config reference
 
@@ -332,24 +484,47 @@ torii account list
 torii account order my-provider third second first
 torii account disable 1
 torii account enable 1        # also ends a cooldown
+torii account replace 1       # a new secret, read as `add` reads it
 
 # The key is printed once. Only a hash of it is stored.
 torii key create nax --providers my-provider --limit day:requests=500
+torii key create ci           # --project NAME puts it in a project
 torii key list
+torii key edit 1 --label laptop    # also --project, --providers, --all-providers
 torii key limit 1 day:requests=500 month:cost=20
 torii key limit 1             # no rules: clears the limits
 torii key disable 1
+torii key enable 1
+torii key replace 1           # a new secret, printed once; the old one stops
+torii key delete 2            # for good
 
 torii status                  # each account, today's requests and tokens (UTC), live sessions
-torii usage --by key --since 24h   # key, provider, account, model or tag; <n>h or <n>d
+torii usage --by key --since 24h   # key, project, provider, account, model or tag; <n>h or <n>d
 ```
 
 On PostgreSQL the report behind `torii usage` and `torii status` may take 60 s,
 where other calls to the database get 5 s.
 
-Account names and key labels are 1 to 64 of `a-z 0-9 . _ -`. Changes take effect
-at once. There is no command to delete an account or a key, or to replace an
-account's secret: add a new account and disable the old one.
+Account names, key labels and project names are 1 to 64 of `a-z 0-9 . _ -`; a
+project name starts with a letter or digit. Changes take effect at once. There
+is no command to delete an account: disable it.
+
+`key replace` keeps the key's id, label, project, providers, limits and usage,
+and leaves a disabled key disabled. To change a key without a gap, create a
+second one, move the tool to it, and delete the first later; the new key starts
+with no usage against its own limits. A deleted key's label can be used again,
+as can a deleted project's name. Their usage stays in the reports, under the
+name followed by the id and a mark, such as `app#1 (deleted)`.
+
+When a provider key expires or is revoked, `account replace` keeps the account's
+id, name, place in the order and usage, and leaves it enabled and not resting,
+also if it was disabled. A request already under way finishes with the old
+secret, and what it learns does not rest or disable the account; the same holds
+after `account enable`. On PostgreSQL each instance keeps its own rests. A torii
+whose database had its master key changed since it started stores no secret,
+whether added or replaced, until it is restarted with the new key. An account
+without a secret is listed as `disabled` and cannot be enabled until `replace`
+has given it one.
 
 A reorder does not move conversations already bound to an account by a session
 header: each stays where it is until that account rests, is disabled, or the
@@ -492,12 +667,65 @@ its token. Add the service's own token with `torii account add decision <name>`.
 The service's status codes and bodies come back unchanged, also while its account
 rests; torii answers 502 itself when the service gives no reply.
 
+## Projects
+
+Every gateway key is in one project. A project can restrict which providers its
+keys may use, and set limits that its keys share. There is always the project
+`default`, which a key made without `--project` is in. At the upgrade from a
+version without projects the existing keys go there; it has no restriction and
+no limit, so nothing changes for them. `default` cannot be renamed or deleted;
+it can be limited, restricted and disabled like any other.
+
+Two keys that share one limit:
+
+```sh
+torii project create team --limit day:requests=1000
+torii key create anna --project team --limit day:requests=600
+torii key create ben --project team
+torii project list
+```
+
+The two may make 1000 requests a day between them, and `anna` no more than 600
+of those.
+
+The other commands, where 3 and 4 are the ids of those two keys:
+
+```sh
+torii project limit team day:requests=2000   # replaces the rules; none clears them
+torii project disable team                   # refuses every key of it
+torii project enable team
+torii project edit team --providers my-provider   # or --all-providers
+torii project edit team --name crew
+torii key edit 3 --project default           # moves a key
+torii key delete 4
+torii project delete crew                    # only once it has no keys
+```
+
+- A request is held to the limits of its key and of its project; both apply. The
+  429 says `gateway key limit reached: day requests 600` or
+  `project limit reached: day requests 1000`, without the project's name. When
+  several rules are reached it names the one whose window ends last, and in the
+  same window the key's before the project's; `retry-after` is that rule's.
+- What a project has used is what the keys now in it have used, deleted keys
+  included, so deleting a key frees no budget. `torii usage --by project` counts
+  the same way.
+- Moving a key brings its use of the present day, week and month with it: a
+  limited project may be over its limit at once, and the project it left has
+  that much room again.
+- A key can use the providers that both its own list and its project's allow.
+  Creating a key, moving it or changing its list is refused when its list names a
+  provider the project does not allow. Narrowing a project is accepted even when
+  keys of it list others; they can no longer use those.
+- A disabled project's keys are refused (see
+  [Refused requests](#refused-requests)).
+
 ## Limits
 
-A key may have one rule for each window and metric, written
+A key and a project may each have one rule for each window and metric, written
 `<window>:<metric>=<ceiling>`: `day`, `week` or `month`, and `requests`,
 `tokens` or `cost` (USD). Windows are UTC calendar periods: from midnight, from
-Monday, from the first of the month.
+Monday, from the first of the month. For a request held to both, see
+[Projects](#projects).
 
 - Limits are checked before forwarding. Requests already in flight can overshoot.
 - A reply that reports no usage adds nothing toward token and cost limits. An
@@ -509,7 +737,8 @@ Monday, from the first of the month.
   be used before any account was tried.
 - A reached limit answers 429 with `retry-after`.
 
-`key create` and `key limit` print two warnings when they apply:
+`key create`, `key limit`, `project create` and `project limit` print two
+warnings when they apply:
 
 - `a token or cost limit can under-count when a provider reports no usage; add a
   requests limit`
@@ -528,8 +757,10 @@ database, last):
   doubled slashes or backslashes: 400;
 - a gateway key in the query string, or in a header that would be forwarded:
   400;
-- a missing, unknown or disabled key: 401;
-- a provider the key may not use: 403; an unknown provider: 404;
+- a missing, unknown, disabled or deleted key, or one of a disabled project:
+  401;
+- a provider that the key or its project does not allow: 403; an unknown
+  provider: 404;
 - a reached limit: 429;
 - a database that cannot be reached or used, so that a key, a limit or an
   account cannot be read: 503. This can also follow an account that gave no
@@ -552,7 +783,10 @@ with a bad key has no `key_id`, and `provider` appears only when it is a
 configured one. `attempts` is the number of accounts the request was sent to.
 Status 499 means the caller left before there was a reply.
 
-Other lines report account failures and errors, by provider id and account id.
+Other lines report account failures and errors, by provider id and account id,
+and each change made with the CLI, by the id of the key, project or account (for
+a new order, the provider). `torii master-key reset` runs in the command, not in
+the gateway, and writes no log line.
 No path, query string, header, tag, body, gateway key or account secret is
 logged.
 
@@ -586,8 +820,9 @@ directory is left in place. With SQLite, delete it to remove the keys, accounts
 and ledger.
 
 With PostgreSQL they are in the database on the server, but the home directory
-still holds `master.key`, without which that database is useless. Copy the key
-somewhere safe before you delete the directory:
+still holds `master.key`, without which the account secrets in that database
+cannot be opened (see [A lost key](#a-lost-key)). Copy the key somewhere safe
+before you delete the directory:
 
 ```sh
 (umask 077; cp ~/.torii/master.key ~/torii-master.key.copy)

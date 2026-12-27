@@ -6,6 +6,8 @@ use crate::store::sqlite::TOTALS;
 use crate::testdb::TestDb;
 use rusqlite::{Connection, TransactionBehavior};
 
+mod project;
+
 /// Long enough for every row to be stored.
 const SOON: Duration = Duration::from_secs(10);
 
@@ -15,7 +17,8 @@ async fn stored(store: &Store) {
 
 /// The total from one start time.
 async fn total(store: &Store, key_id: i64, since: SystemTime) -> Totals {
-    let mut totals = store.totals_for_key(key_id, &[since]).await.unwrap();
+    let of = [(Scope::Key(key_id), since)];
+    let mut totals = store.totals(&of).await.unwrap();
     totals.remove(0)
 }
 
@@ -44,6 +47,7 @@ fn row(key_id: i64, seconds: u64) -> LedgerRow {
     LedgerRow {
         at: at(seconds),
         key_id,
+        project_id: 0,
         tag: None,
         provider: "prov".to_string(),
         account_id: None,
@@ -138,15 +142,15 @@ async fn totals_are_given_for_each_start_in_order() {
         store.record(row(1, seconds));
     }
 
-    let starts = [at(250), at(0), at(150)];
-    let queued = store.totals_for_key(1, &starts).await.unwrap();
+    let starts = [250, 0, 150].map(|seconds| (Scope::Key(1), at(seconds)));
+    let queued = store.totals(&starts).await.unwrap();
     stored(&store).await;
-    let totals = store.totals_for_key(1, &starts).await.unwrap();
+    let totals = store.totals(&starts).await.unwrap();
     assert_eq!(queued, totals);
 
     let requests: Vec<u64> = totals.iter().map(|t| t.requests).collect();
     assert_eq!(requests, [1, 3, 2]);
-    assert!(store.totals_for_key(1, &[]).await.unwrap().is_empty());
+    assert!(store.totals(&[]).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -301,7 +305,7 @@ async fn a_row_stored_under_a_sqlite_lock_and_not_yet_confirmed_counts_once() {
         .unwrap();
     store.record(row(1, 100));
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let uid = store.queue.waiting_for(1)[0].0.clone();
+    let uid = store.queue.waiting_for(&[Scope::Key(1)])[0].0.clone();
 
     // The row reaches the database while it is still in the queue: nothing
     // awaits between the commit and the copy of the queue.
@@ -353,8 +357,8 @@ async fn a_row_left_out_by_uid_leaves_the_others_counted() {
 
     let except = vec!["a".to_string()];
     let totals = match &*store.backend {
-        Backend::Sqlite(backend) => backend.totals_for_key(1, vec![0], except).await,
-        Backend::Postgres(backend) => backend.totals_for_key(1, vec![0], except).await,
+        Backend::Sqlite(backend) => backend.totals(vec![(Scope::Key(1), 0)], except).await,
+        Backend::Postgres(backend) => backend.totals(vec![(Scope::Key(1), 0)], except).await,
     };
 
     assert_eq!(totals.unwrap()[0].requests, 1 + older);

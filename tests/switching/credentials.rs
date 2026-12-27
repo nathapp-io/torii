@@ -172,3 +172,67 @@ async fn unopenable_secret_skips_the_account_without_disabling_it() {
         assert_eq!(found.disabled_reason, None, "{name}");
     }
 }
+
+/// The account is disabled in the store only if it still holds the secret that
+/// was found unusable. A server only: the test has to see the write wait.
+#[tokio::test]
+async fn an_unusable_secret_that_was_replaced_meanwhile_disables_nothing() {
+    let upstream = FakeUpstream::start().await;
+    let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
+    if !gateway.db.is_postgres() {
+        return;
+    }
+    gateway.account("prov", "broken", "sk-bad\nvalue").await;
+    gateway.account("prov", "two", "sk-two").await;
+    let key = gateway.key("caller").await;
+    let mut held = gateway.db.hold_writes("accounts").await;
+    let replace = async {
+        gateway.db.until_waiting("accounts", 1).await;
+        held.execute("UPDATE accounts SET secret = 'replaced' WHERE name = 'broken'")
+            .await;
+        held.commit().await;
+    };
+
+    let (served, ()) = tokio::join!(status(&gateway, &key), replace);
+
+    assert_eq!(served, 200);
+    let found = account(&gateway, "broken").await;
+    assert!(found.enabled);
+    assert_eq!(found.disabled_reason, None);
+}
+
+/// Enabled after the request had taken the account: what the request read says
+/// nothing about it any more. A server only: the test has to hold the read.
+#[tokio::test]
+async fn an_unusable_secret_read_before_an_enable_disables_nothing() {
+    let upstream = FakeUpstream::start().await;
+    let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
+    if !gateway.db.is_postgres() {
+        return;
+    }
+    gateway.account("prov", "one", "sk-one").await;
+    gateway.account("prov", "broken", "sk-bad\nvalue").await;
+    let key = gateway.key("caller").await;
+    let release = upstream.enqueue_held(reply(500));
+    let broken = account(&gateway, "broken").await.id;
+    let enable = async {
+        let sent = async {
+            while upstream.seen().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let sent = tokio::time::timeout(Duration::from_secs(30), sent).await;
+        sent.expect("nothing was sent");
+        let held = gateway.db.hold_accounts().await;
+        release.send(()).unwrap();
+        gateway.db.until_waiting("accounts", 1).await;
+        // What `account enable` does once it has stored it.
+        gateway.pool.clear(broken);
+        held.release().await;
+    };
+
+    let (served, ()) = tokio::join!(status(&gateway, &key), enable);
+
+    assert_eq!(served, 500);
+    assert!(account(&gateway, "broken").await.enabled);
+}

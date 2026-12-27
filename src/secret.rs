@@ -1,6 +1,6 @@
 //! Sealing provider secrets at rest with a master key kept in its own file.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -10,12 +10,13 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 
+use crate::publish;
+
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 /// The length of sealed data that holds nothing: anything shorter is damaged.
 pub(crate) const SHORTEST_SEALED: usize = NONCE_LEN + TAG_LEN;
-const KEY_FILE_MODE: u32 = 0o600;
 /// What a key file may not allow. A group may read it, as it does a secret
 /// mounted into a container.
 const REFUSED_ACCESS: u32 = 0o037;
@@ -24,10 +25,10 @@ const LONGEST_FILE: u64 = 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
-    #[error("cannot access master key file {}: {source}", path.display())]
+    #[error("cannot access master key file {}: {cause}", path.display())]
     Io {
         path: PathBuf,
-        source: std::io::Error,
+        cause: std::io::Error,
     },
     #[error(
         "master key file {} is open to others, or its group may change it; run chmod 600 on it",
@@ -55,28 +56,28 @@ pub struct MasterKey([u8; KEY_LEN]);
 impl MasterKey {
     /// Reads the key at `path`, first creating it with a random key if absent.
     pub fn load_or_create(path: &Path) -> Result<MasterKey, SecretError> {
-        let io_error = |source| SecretError::Io {
-            path: path.to_path_buf(),
-            source,
-        };
-        let created = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(KEY_FILE_MODE)
-            .open(path);
-        match created {
-            Ok(file) => MasterKey::create(file).map_err(io_error),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => MasterKey::load(path),
-            Err(error) => Err(io_error(error)),
+        // Looked for first: a key that is there may be in a place where
+        // nothing can be written.
+        if path.symlink_metadata().is_ok() {
+            return MasterKey::load(path);
+        }
+        match MasterKey::create_new(path) {
+            Err(SecretError::Io { cause, .. }) if cause.kind() == ErrorKind::AlreadyExists => {
+                MasterKey::load(path)
+            }
+            made => made,
         }
     }
 
-    fn create(mut file: File) -> std::io::Result<MasterKey> {
+    /// Writes a random key to `path`, which must not exist yet.
+    pub(crate) fn create_new(path: &Path) -> Result<MasterKey, SecretError> {
         let key: [u8; KEY_LEN] = rand::random();
-        // The umask may have narrowed the mode given at creation.
-        file.set_permissions(std::fs::Permissions::from_mode(KEY_FILE_MODE))?;
-        file.write_all(&key)?;
-        file.sync_all()?;
+        publish::new_file(path, |_, file| file.write_all(&key)).map_err(|source| {
+            SecretError::Io {
+                path: path.to_path_buf(),
+                cause: source,
+            }
+        })?;
         Ok(MasterKey(key))
     }
 
@@ -88,7 +89,7 @@ impl MasterKey {
             true => SecretError::KeyAsPath,
             false => SecretError::Io {
                 path: path.to_path_buf(),
-                source,
+                cause: source,
             },
         };
         // Not to wait for a writer, as opening a pipe would. What was opened

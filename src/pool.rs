@@ -90,11 +90,29 @@ struct Cooling {
     reason: Option<CoolingReason>,
     /// Quota outcomes and confirmed rejections since the last success.
     strikes: u32,
+    /// How often the operator has had the account start over.
+    clears: u64,
+}
+
+/// An account as it was when a request took its secret. What the request learns
+/// says nothing about the account once that has been cleared.
+#[derive(Clone, Copy)]
+pub struct Taken {
+    pub id: i64,
+    clears: u64,
 }
 
 impl Cooling {
     fn is_cooling(&self, now: SystemTime) -> bool {
         self.until.is_some_and(|until| until > now)
+    }
+
+    /// No cooldown and no backoff; what was taken before still tells apart.
+    fn end(&mut self) {
+        *self = Cooling {
+            clears: self.clears,
+            ..Cooling::default()
+        };
     }
 
     /// Never shortens a cooldown already running, nor renames it.
@@ -176,19 +194,37 @@ impl Pool {
         self.affinity().counts(now)
     }
 
-    pub fn report(&self, account_id: i64, outcome: &Outcome) -> Result<(), StoreError> {
+    /// To be asked for before the account's secret is read, so that a secret
+    /// replaced in between is not taken to be the older one.
+    pub fn taken(&self, account_id: i64) -> Taken {
+        let cooling = self.cooling();
+        let clears = cooling.get(&account_id).map_or(0, |state| state.clears);
+        Taken {
+            id: account_id,
+            clears,
+        }
+    }
+
+    /// Whether the account is as it was when `taken` was asked for: the
+    /// operator has not cleared it since.
+    pub fn unchanged(&self, taken: Taken) -> bool {
+        self.taken(taken.id).clears == taken.clears
+    }
+
+    pub fn report(&self, taken: Taken, outcome: &Outcome) -> Result<(), StoreError> {
         let now = self.clock.now();
+        let mut cooling = self.cooling();
+        let state = cooling.entry(taken.id).or_default();
+        if state.clears != taken.clears {
+            return Ok(());
+        }
         match outcome {
             // An account that served a request is healthy, resting or not.
-            Outcome::Ok => self.clear(account_id),
+            Outcome::Ok => state.end(),
             Outcome::Quota { retry_after } => {
-                let mut cooling = self.cooling();
-                let state = cooling.entry(account_id).or_default();
                 state.strike(now, *retry_after, CoolingReason::Quota);
             }
             Outcome::Transient => {
-                let mut cooling = self.cooling();
-                let state = cooling.entry(account_id).or_default();
                 state.cool(now, TRANSIENT_COOLDOWN, CoolingReason::Transient);
             }
             // One refusal may be the request's fault: see `confirm_rejected`.
@@ -200,12 +236,14 @@ impl Pool {
     /// Cools accounts that refused a request which another account then served.
     /// Nothing is stored: a caller can provoke such a refusal, so it must not
     /// disable an account for good.
-    pub fn confirm_rejected(&self, account_ids: &[i64]) {
+    pub fn confirm_rejected(&self, accounts: &[Taken]) {
         let now = self.clock.now();
         let mut cooling = self.cooling();
-        for &id in account_ids {
-            let state = cooling.entry(id).or_default();
-            state.strike(now, None, CoolingReason::Rejected);
+        for taken in accounts {
+            let state = cooling.entry(taken.id).or_default();
+            if state.clears == taken.clears {
+                state.strike(now, None, CoolingReason::Rejected);
+            }
         }
     }
 
@@ -225,9 +263,13 @@ impl Pool {
         state.reason.filter(|_| state.is_cooling(now))
     }
 
-    /// Forgets the account's cooldown and backoff.
+    /// Forgets the account's cooldown and backoff, and what the requests under
+    /// way will say about it: for an account the operator has changed.
     pub fn clear(&self, account_id: i64) {
-        self.cooling().remove(&account_id);
+        let mut cooling = self.cooling();
+        let state = cooling.entry(account_id).or_default();
+        state.end();
+        state.clears += 1;
     }
 
     fn cooling(&self) -> MutexGuard<'_, HashMap<i64, Cooling>> {

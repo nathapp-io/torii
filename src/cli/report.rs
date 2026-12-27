@@ -8,7 +8,7 @@ use crate::admin::{StatusRow, UsageRow};
 
 #[derive(Args)]
 pub struct UsageArgs {
-    /// key, provider, account, model or tag
+    /// key, project, provider, account, model or tag
     #[arg(long, default_value = "key")]
     by: String,
     /// How far back: <n>h or <n>d

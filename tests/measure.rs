@@ -6,21 +6,46 @@ mod common;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use common::TestDb;
+use torii::store::{DEFAULT_PROJECT, Scope, Store};
 
-/// The rows of the key that is asked about; as many again are of other keys.
-const ROWS_OF_ONE_KEY: u64 = 500_000;
+/// The rows of the project that is asked about; as many again are of others.
+const ROWS_OF_THE_PROJECT: u64 = 500_000;
+const KEYS_OF_THE_PROJECT: i64 = 10;
+const OTHER_KEYS: i64 = 50;
+const ROWS_OF_ONE_KEY: u64 = ROWS_OF_THE_PROJECT / KEYS_OF_THE_PROJECT as u64;
 const CALLS: usize = 50;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const MONTH_DAYS: u32 = 30;
 /// Any time will do: it is the start of the month measured.
 const MONTH_START_SECS: u64 = 1_800_000_000;
 
+/// The project measured and the first of its keys.
+async fn keys(store: &Store) -> (i64, i64) {
+    let project = store.create_project("measured", None, &[]).await.unwrap();
+    let mut ids = Vec::new();
+    for n in 0..KEYS_OF_THE_PROJECT + OTHER_KEYS {
+        let name = if n < KEYS_OF_THE_PROJECT {
+            "measured"
+        } else {
+            DEFAULT_PROJECT
+        };
+        let label = format!("k{n}");
+        let made = store.create_key_in(name, &label, None, &[]);
+        ids.push(made.await.unwrap().0.id);
+    }
+    // `fill` counts on ids that follow one another.
+    let first = ids[0];
+    assert!(ids.iter().copied().eq(first..first + ids.len() as i64));
+    (project.id, first)
+}
+
 /// A month of requests, stored in the order of their time: every other row is
-/// of key 1, the rest are spread over fifty other keys.
-async fn fill(db: &TestDb) {
-    let rows = 2 * ROWS_OF_ONE_KEY;
+/// of one of the project's keys, the rest of one of the others.
+async fn fill(db: &TestDb, first_key: i64) {
+    let rows = 2 * ROWS_OF_THE_PROJECT;
     let start = MONTH_START_SECS * 1000;
-    let step = (DAY * MONTH_DAYS).as_millis() as u64 / ROWS_OF_ONE_KEY;
+    let step = (DAY * MONTH_DAYS).as_millis() as u64 / ROWS_OF_THE_PROJECT;
+    let other = first_key + KEYS_OF_THE_PROJECT;
     let insert = |series: &str, uid: &str| {
         format!(
             "INSERT INTO ledger (at, key_id, tag, provider, account_id, wire, model, status,
@@ -28,7 +53,8 @@ async fn fill(db: &TestDb) {
                  cache_write_tokens, cost_usd, uid)
              {series}
              SELECT {start} + (i / 2) * {step},
-                 CASE i % 2 WHEN 0 THEN 1 ELSE 2 + (i / 2) % 50 END,
+                 CASE i % 2 WHEN 0 THEN {first_key} + (i / 2) % {KEYS_OF_THE_PROJECT}
+                     ELSE {other} + (i / 2) % {OTHER_KEYS} END,
                  NULL, 'prov', 1, 'openai-chat', 'example-model', 200, 800, TRUE,
                  1000, 200, 0, 0, 0.001, {uid}
              FROM n"
@@ -49,36 +75,45 @@ async fn fill(db: &TestDb) {
     // As the server's own upkeep leaves a table that has been in use.
     if db.is_postgres() {
         db.execute("", "VACUUM ANALYZE ledger").await;
+        db.execute("", "VACUUM ANALYZE gateway_keys").await;
     }
 }
 
 #[tokio::test]
 #[ignore = "a measurement, not a test"]
-async fn totals_for_key_on_a_million_rows() {
+async fn totals_on_a_million_rows() {
     let db = TestDb::temporary().await;
     let store = db.store().await;
-    fill(&db).await;
+    let (project, first_key) = keys(&store).await;
+    fill(&db, first_key).await;
     let month = UNIX_EPOCH + Duration::from_secs(MONTH_START_SECS);
     // Asked on the last day of the month, when the windows hold the most.
     let since = [month + DAY * 29, month + DAY * 23, month];
-
-    let mut times = Vec::with_capacity(CALLS);
-    for _ in 0..CALLS {
-        let asked = Instant::now();
-        let totals = store.totals_for_key(1, &since).await.unwrap();
-        times.push(asked.elapsed());
-        assert_eq!(totals[2].requests, ROWS_OF_ONE_KEY);
-    }
-    times.sort();
-
     let database = if db.is_postgres() {
         "PostgreSQL"
     } else {
         "SQLite"
     };
-    println!(
-        "{database}: totals_for_key, {CALLS} calls: median {:?}, slowest {:?}",
-        times[CALLS / 2],
-        times[CALLS - 1]
-    );
+
+    for (scope, rows) in [
+        (Scope::Key(first_key), ROWS_OF_ONE_KEY),
+        (Scope::Project(project), ROWS_OF_THE_PROJECT),
+    ] {
+        let of = since.map(|since| (scope, since));
+        let mut times = Vec::with_capacity(CALLS);
+        for _ in 0..CALLS {
+            let asked = Instant::now();
+            let totals = store.totals(&of).await.unwrap();
+            times.push(asked.elapsed());
+            assert_eq!(totals[2].requests, rows);
+        }
+        times.sort();
+
+        println!(
+            "{database}: totals, {scope:?}, {rows} rows, {CALLS} calls: \
+             median {:?}, slowest {:?}",
+            times[CALLS / 2],
+            times[CALLS - 1]
+        );
+    }
 }

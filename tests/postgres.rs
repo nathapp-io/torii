@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use common::{Cell, TestDb};
 use futures_util::future::join_all;
-use torii::limits::{self, parse_rule};
-use torii::store::{GroupBy, LedgerRow, Store, StoreError};
+use torii::limits::{self, Rules, parse_rule};
+use torii::store::{GroupBy, LedgerRow, Scope, Store, StoreError};
 use torii::usage::Usage;
 use torii::wire::Wire;
 
@@ -20,6 +20,7 @@ fn row(key_id: i64, at: SystemTime, tag: Option<&str>) -> LedgerRow {
     LedgerRow {
         at,
         key_id,
+        project_id: 0,
         tag: tag.map(str::to_string),
         provider: "prov".to_string(),
         account_id: None,
@@ -61,8 +62,8 @@ async fn names_sort_by_byte() {
     }
     let store = db.store().await;
     for name in NAMES {
-        store.add_account("prov", name, b"sealed").await.unwrap();
-        store.add_account(name, "one", b"sealed").await.unwrap();
+        db.add_account("prov", name, b"sealed").await;
+        db.add_account(name, "one", b"sealed").await;
         store.record(row(1, SystemTime::now(), Some(name)));
     }
 
@@ -95,14 +96,14 @@ async fn a_newer_database_opens_while_marked_compatible() {
         let sql = format!("UPDATE meta SET value = '{value}' WHERE name = '{name}'");
         db.execute(&sql, &sql).await;
     };
-    mark("schema_version", "2").await;
+    mark("schema_version", "3").await;
 
     let compatible = Store::connect(db.target().unwrap()).await;
-    mark("oldest_compatible", "2").await;
+    mark("oldest_compatible", "3").await;
     let incompatible = Store::connect(db.target().unwrap()).await;
 
     assert!(compatible.is_ok(), "{:?}", compatible.err());
-    assert!(matches!(incompatible, Err(StoreError::NewerSchema(2))));
+    assert!(matches!(incompatible, Err(StoreError::NewerSchema(3))));
 }
 
 #[tokio::test]
@@ -115,14 +116,20 @@ async fn usage_of_one_store_is_seen_by_another() {
     let (key, _) = first.create_key("a", None).await.unwrap();
     let rules = [parse_rule("day:requests=1").unwrap()];
     let now = SystemTime::now();
-    let before = limits::check(&second, key.id, &rules, now).await.unwrap();
+    let check = async || {
+        let rules_of = |scope, rules| Rules { scope, rules };
+        let key = rules_of(Scope::Key(key.id), &rules[..]);
+        let project = rules_of(Scope::Project(0), &[]);
+        limits::check(&second, key, project, now).await.unwrap()
+    };
+    let before = check().await;
 
     first.record(row(key.id, now, None));
     assert!(first.flush(Duration::from_secs(10)).await);
-    let after = limits::check(&second, key.id, &rules, now).await.unwrap();
+    let after = check().await;
 
     assert_eq!(before, None);
-    assert_eq!(after.as_ref(), Some(&rules[0]));
+    assert_eq!(after.map(|reached| reached.rule), Some(rules[0].clone()));
 }
 
 #[tokio::test]

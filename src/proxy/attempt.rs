@@ -14,7 +14,7 @@ use super::stream::IdleTimeout;
 use crate::AppState;
 use crate::auth::{KeyHeader, apply_credential};
 use crate::config::{AuthStyle, ProviderConfig};
-use crate::pool::{Outcome, SessionKey, classify_at};
+use crate::pool::{Outcome, SessionKey, Taken, classify_at};
 use crate::store::{Account, StoreError, log_unrecorded};
 use crate::wire::GatewayErrorKind;
 
@@ -65,8 +65,13 @@ async fn credentialed(
     state: &AppState,
     outbound: &Outbound<'_>,
     account: &Account,
+    taken: Taken,
 ) -> Result<Option<HeaderMap>, Refusal> {
     let sealed = state.store.account_secret(account.id).await?;
+    // No secret, which the listing says; not worth a line for every request.
+    if sealed.is_empty() {
+        return Ok(None);
+    }
     let Ok(secret) = state.master.open(&sealed) else {
         tracing::error!(
             account_id = account.id,
@@ -83,6 +88,10 @@ async fn credentialed(
     if applied {
         return Ok(Some(headers));
     }
+    // Enabled since this request took it: the next one judges it anew.
+    if !state.pool.unchanged(taken) {
+        return Ok(None);
+    }
     tracing::error!(
         account_id = account.id,
         reason = UNUSABLE_SECRET,
@@ -90,9 +99,9 @@ async fn credentialed(
     );
     let disabled = state
         .store
-        .set_account_enabled(account.id, false, Some(UNUSABLE_SECRET))
+        .disable_account_holding(account.id, &sealed, UNUSABLE_SECRET)
         .await;
-    log_failure(disabled.map(drop), &outbound.provider.id);
+    log_failure(disabled, &outbound.provider.id);
     Ok(None)
 }
 
@@ -182,7 +191,8 @@ pub(super) async fn run(
         if body.is_spent() {
             break;
         }
-        let headers = match credentialed(state, outbound, &account).await {
+        let taken = state.pool.taken(account.id);
+        let headers = match credentialed(state, outbound, &account, taken).await {
             Ok(Some(headers)) => headers,
             Ok(None) => continue,
             // A reply in hand is not given up because the store then fails.
@@ -200,7 +210,7 @@ pub(super) async fn run(
             Ok(reply) => {
                 let now = state.clock.now();
                 let outcome = classify_at(Some(reply.status()), reply.headers(), now);
-                log_failure(state.pool.report(account.id, &outcome), provider);
+                log_failure(state.pool.report(taken, &outcome), provider);
                 if outcome == Outcome::Ok {
                     state.pool.confirm_rejected(&rejected);
                     if let Some(session) = session {
@@ -208,7 +218,7 @@ pub(super) async fn run(
                     }
                 }
                 if outcome == Outcome::AuthRejected {
-                    rejected.push(account.id);
+                    rejected.push(taken);
                 }
                 if matches!(outcome, Outcome::Ok | Outcome::Other) {
                     return Ok((reply, account.id));
@@ -224,7 +234,7 @@ pub(super) async fn run(
             Err(Failure::Caller) => return Err(unreadable()),
             Err(Failure::Unattributed) => unreachable = true,
             Err(Failure::Provider) => {
-                let recorded = state.pool.report(account.id, &Outcome::Transient);
+                let recorded = state.pool.report(taken, &Outcome::Transient);
                 log_failure(recorded, provider);
                 unreachable = true;
             }

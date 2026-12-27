@@ -227,3 +227,54 @@ fn a_path_that_is_no_key_is_shown() {
         assert!(error.to_string().contains(path), "{error}");
     }
 }
+
+const CHILD_KEY: &str = "TORII_SECRET_TEST_CHILD_KEY";
+
+/// Runs `test` again in a process that may write no byte to a file, in the
+/// shell given. There it makes a key at `path`.
+fn without_room(test: &str, shell: &str, path: &std::path::Path) -> std::process::Output {
+    Command::new("sh")
+        .args(["-c", &format!("{shell} ulimit -f 0; exec \"$0\" \"$@\"")])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("secret::tests::{test}")])
+        .env(CHILD_KEY, path)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_key_that_cannot_be_written_leaves_no_file() {
+    if let Some(path) = std::env::var_os(CHILD_KEY) {
+        assert!(MasterKey::load_or_create(path.as_ref()).is_err());
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let test = "a_key_that_cannot_be_written_leaves_no_file";
+
+    // The signal is ignored, so the write fails.
+    let ran = without_room(test, "trap '' XFSZ;", &tmp.path().join("m.key"));
+
+    let output = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success() && output.contains("1 passed"),
+        "{output}"
+    );
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_write_that_was_killed_does_not_block_the_next() {
+    if let Some(path) = std::env::var_os(CHILD_KEY) {
+        let _ = MasterKey::load_or_create(path.as_ref());
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("m.key");
+
+    let ran = without_room("a_write_that_was_killed_does_not_block_the_next", "", &path);
+
+    assert_eq!(ran.status.code(), None, "it was not killed: {}", ran.status);
+    assert!(!path.exists());
+    let key = MasterKey::load_or_create(&path).unwrap();
+    assert_eq!(MasterKey::load(&path).unwrap().to_base64(), key.to_base64());
+}

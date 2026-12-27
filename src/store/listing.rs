@@ -1,0 +1,65 @@
+//! What the operator lists. A stored list that cannot be read is an error of
+//! its own field and hides nothing else, so that it can be set anew.
+
+use super::keys::{read_limits, read_providers};
+use super::{Backend, Store, StoreError};
+use crate::limits::LimitRule;
+
+/// A key that is not deleted.
+#[derive(Debug)]
+pub struct ListedKey {
+    pub id: i64,
+    pub label: String,
+    pub project: String,
+    pub providers: Result<Option<Vec<String>>, StoreError>,
+    pub limits: Result<Vec<LimitRule>, StoreError>,
+    pub enabled: bool,
+}
+
+/// A project that is not deleted.
+#[derive(Debug)]
+pub struct ListedProject {
+    pub id: i64,
+    pub name: String,
+    pub providers: Result<Option<Vec<String>>, StoreError>,
+    pub limits: Result<Vec<LimitRule>, StoreError>,
+    pub enabled: bool,
+    /// How many of its keys are not deleted.
+    pub keys: u64,
+}
+
+impl Store {
+    /// The keys, by id.
+    pub async fn key_listing(&self) -> Result<Vec<ListedKey>, StoreError> {
+        let rows = match &*self.backend {
+            Backend::Sqlite(db) => db.keys().await?,
+            Backend::Postgres(db) => db.keys().await?,
+        };
+        let listed = rows.into_iter().map(|row| ListedKey {
+            id: row.id,
+            label: row.label,
+            project: row.project,
+            providers: row.providers.and_then(read_providers),
+            limits: row.limits.and_then(read_limits),
+            enabled: row.enabled,
+        });
+        Ok(listed.collect())
+    }
+
+    /// The projects, by name.
+    pub async fn project_listing(&self) -> Result<Vec<ListedProject>, StoreError> {
+        let rows = match &*self.backend {
+            Backend::Sqlite(db) => db.projects().await?,
+            Backend::Postgres(db) => db.projects().await?,
+        };
+        let listed = rows.into_iter().map(|row| ListedProject {
+            id: row.id,
+            name: row.name,
+            providers: row.providers.and_then(read_providers),
+            limits: row.limits.and_then(read_limits),
+            enabled: row.enabled,
+            keys: row.keys.unsigned_abs(),
+        });
+        Ok(listed.collect())
+    }
+}

@@ -148,6 +148,7 @@ async fn a_full_disk_is_logged_as_an_error_with_its_code() {
     let operator =
         torii::admin::client::Client::connect_to(&gateway.home.path().join("admin.sock")).unwrap();
     let new = torii::admin::NewKey {
+        project: None,
         label: "refused".to_string(),
         providers: None,
         limits: Vec::new(),

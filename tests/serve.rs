@@ -7,17 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{TestDb, give_key, setup, torii_serve};
+use common::{ANY_PORT, Served, TestDb, give_key, serve_listening, setup, torii_serve};
 use torii::paths::Home;
 use torii::{Setup, serve};
 
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-}
-
-fn free_address() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
 }
 
 /// Refuses connections. No test can take it: a listener that asks for any free
@@ -44,16 +39,16 @@ async fn healthy(address: &str) -> bool {
 #[tokio::test]
 async fn serve_on_sqlite_answers_until_told_to_stop_and_keeps_its_files_private() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let address = free_address();
     let dir = tmp.path().join("home");
     let home = Home { dir: dir.clone() };
     std::fs::create_dir(&dir).unwrap();
-    std::fs::write(home.config(), format!("listen = \"{address}\"")).unwrap();
+    std::fs::write(home.config(), ANY_PORT).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
 
-    let server = tokio::spawn(serve(Setup::at(home), async move {
+    let (server, address) = serve_listening(Setup::at(home), async move {
         stopped.await.ok();
-    }));
+    })
+    .await;
     assert!(healthy(&address).await);
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
@@ -94,15 +89,14 @@ async fn serve_closes_an_existing_home_to_group_and_others() {
 #[tokio::test]
 async fn a_served_gateway_refuses_a_bad_key() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let address = free_address();
-    let config = tmp.path().join("config.toml");
-    std::fs::write(config, format!("listen = \"{address}\"")).unwrap();
+    std::fs::write(tmp.path().join("config.toml"), ANY_PORT).unwrap();
     let db = TestDb::new(tmp.path()).await;
     give_key(tmp.path());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve(setup(tmp.path(), &db), async move {
+    let (server, address) = serve_listening(setup(tmp.path(), &db), async move {
         stopped.await.ok();
-    }));
+    })
+    .await;
     assert!(healthy(&address).await);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
@@ -133,19 +127,17 @@ async fn serve_refuses_a_relative_home() {
 async fn the_command_serves_and_stops_cleanly_on_each_signal() {
     for signal in ["-TERM", "-INT"] {
         let tmp = tempfile::TempDir::new().unwrap();
-        let address = free_address();
-        let config = tmp.path().join("config.toml");
-        std::fs::write(config, format!("listen = \"{address}\"")).unwrap();
+        std::fs::write(tmp.path().join("config.toml"), ANY_PORT).unwrap();
         let db = TestDb::new(tmp.path()).await;
         give_key(tmp.path());
-        let mut child = torii_serve(tmp.path()).envs(db.envs()).spawn().unwrap();
-        let up = healthy(&address).await;
+        let mut served = Served::start(torii_serve(tmp.path()).envs(db.envs()));
+        let up = healthy(&served.address).await;
 
         let kill = Command::new("kill")
-            .args([signal, &child.id().to_string()])
+            .args([signal, &served.child.id().to_string()])
             .status()
             .unwrap();
-        let status = child.wait().unwrap();
+        let status = served.child.wait().unwrap();
 
         assert!(up && kill.success(), "{signal}");
         assert!(status.success(), "{signal}: {status}");
@@ -155,23 +147,15 @@ async fn the_command_serves_and_stops_cleanly_on_each_signal() {
 #[tokio::test]
 async fn the_log_has_no_colour_codes_when_stderr_is_not_a_terminal() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let address = free_address();
-    let config = tmp.path().join("config.toml");
-    std::fs::write(config, format!("listen = \"{address}\"")).unwrap();
+    std::fs::write(tmp.path().join("config.toml"), ANY_PORT).unwrap();
     let db = TestDb::new(tmp.path()).await;
     give_key(tmp.path());
-    let mut child = torii_serve(tmp.path())
-        .envs(db.envs())
-        .env_remove("NO_COLOR")
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let up = healthy(&address).await;
+    let mut command = torii_serve(tmp.path());
+    command.envs(db.envs()).env_remove("NO_COLOR");
+    let mut served = Served::start(&mut command);
+    let up = healthy(&served.address).await;
 
-    child.kill().unwrap();
-    let output = child.wait_with_output().unwrap();
-
-    let log = String::from_utf8_lossy(&output.stderr);
+    let log = served.stop();
     assert!(up && log.contains("listening"), "{log}");
     assert!(!log.contains('\u{1b}'), "{log:?}");
     let database = match db.is_postgres() {
@@ -221,7 +205,7 @@ fn the_other_commands_do_not_read_the_database_variables() {
 fn refused(variables: &[(&str, &str)]) -> String {
     let tmp = tempfile::TempDir::new().unwrap();
     let config = tmp.path().join("config.toml");
-    std::fs::write(config, format!("listen = \"{}\"", free_address())).unwrap();
+    std::fs::write(config, ANY_PORT).unwrap();
     let mut child = torii_serve(tmp.path())
         .envs(variables.iter().copied())
         .stderr(Stdio::piped())

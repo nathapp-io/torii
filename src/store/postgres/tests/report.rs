@@ -75,3 +75,50 @@ async fn a_report_that_runs_out_of_time_says_so() {
     assert!(!error.is_unavailable());
     assert_eq!(statement_limit(&store).await, usual);
 }
+
+#[tokio::test]
+async fn a_third_report_waits_for_its_turn_without_a_connection() {
+    let db = TestDb::temporary().await;
+    if !db.is_postgres() {
+        return;
+    }
+    let limits = Limits {
+        connections: 3,
+        report: Duration::from_secs(30),
+        ..SHORT
+    };
+    let store = open(&db, limits).await;
+    let mut hurried = store.clone();
+    hurried.report_wait = Duration::from_millis(100);
+    let mut held = db.hold_writes("ledger").await;
+    held.execute("LOCK TABLE ledger IN ACCESS EXCLUSIVE MODE")
+        .await;
+    let running = [(); 2].map(|()| {
+        let store = store.clone();
+        tokio::spawn(async move { store.report(GroupBy::Key, UNIX_EPOCH).await })
+    });
+    db.until_waiting("ledger", 2).await;
+
+    let mut third = std::pin::pin!(store.report(GroupBy::Key, UNIX_EPOCH));
+    tokio::select! {
+        biased;
+        done = &mut third => panic!("it did not wait: {done:?}"),
+        () = std::future::ready(()) => {}
+    }
+    // The one connection left is free for another call.
+    assert!(store.find_key("torii_none").await.unwrap().is_none());
+    // A caller who leaves does not give up the turn of work that goes on.
+    for report in running {
+        report.abort();
+        assert!(report.await.unwrap_err().is_cancelled());
+    }
+    let refused = hurried.report(GroupBy::Key, UNIX_EPOCH).await;
+    held.release().await;
+
+    assert!(
+        matches!(refused, Err(StoreError::ReportsBusy)),
+        "{refused:?}"
+    );
+    third.await.unwrap();
+    hurried.report(GroupBy::Key, UNIX_EPOCH).await.unwrap();
+}

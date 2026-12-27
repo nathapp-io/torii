@@ -65,8 +65,9 @@ pub(super) async fn usage(
         Some("account") => GroupBy::Account,
         Some("model") => GroupBy::Model,
         Some("tag") => GroupBy::Tag,
+        Some("project") => GroupBy::Project,
         Some(_) => {
-            let message = "`by` (--by) must be key, provider, account, model or tag";
+            let message = "`by` (--by) must be key, project, provider, account, model or tag";
             return Err(ApiError::invalid(message));
         }
     };

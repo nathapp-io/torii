@@ -109,6 +109,7 @@ impl Recorder {
         LedgerRow {
             at: self.at,
             key_id: self.meta.key_id,
+            project_id: self.meta.project_id,
             tag: self.meta.tag.clone(),
             provider: self.meta.provider.clone(),
             account_id: self.meta.account_id,

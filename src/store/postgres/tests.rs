@@ -7,6 +7,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::postgres::{PgPool, PgSslMode};
 
 mod outage;
+mod projects;
 mod refusing;
 mod report;
 mod start;
@@ -16,7 +17,7 @@ mod switch;
 use super::pool::{LIMITS, Limits};
 use super::*;
 use crate::store::queue::{Queued, Sink};
-use crate::store::{Backend, Cause, LedgerRow, Store};
+use crate::store::{Backend, Cause, LedgerRow, Scope, Store, StoreError};
 use crate::testdb::TestDb;
 use crate::usage::Usage;
 use crate::wire::Wire;
@@ -27,6 +28,7 @@ fn queued(uid: &str) -> Queued {
         row: LedgerRow {
             at: UNIX_EPOCH,
             key_id: 1,
+            project_id: 0,
             tag: None,
             provider: "prov".to_string(),
             account_id: None,
@@ -53,7 +55,7 @@ async fn rows_stored_twice_count_once() {
     first.backend.insert_rows(&[queued("a")]).await.unwrap();
     second.backend.insert_rows(&[queued("a")]).await.unwrap();
 
-    let totals = second.totals_for_key(1, &[UNIX_EPOCH]).await.unwrap();
+    let totals = second.totals(&[(Scope::Key(1), UNIX_EPOCH)]).await.unwrap();
     assert_eq!(totals[0].requests, 1);
 }
 
@@ -73,11 +75,11 @@ async fn a_row_a_lock_holds_back_counts_before_it_is_stored() {
         .unwrap();
 
     store.record(queued("").row);
-    let held = store.totals_for_key(1, &[UNIX_EPOCH]).await.unwrap();
+    let held = store.totals(&[(Scope::Key(1), UNIX_EPOCH)]).await.unwrap();
     let stored = db.rows("SELECT COUNT(*) FROM ledger").await;
     lock.rollback().await.unwrap();
     assert!(store.flush(Duration::from_secs(10)).await);
-    let after = store.totals_for_key(1, &[UNIX_EPOCH]).await.unwrap();
+    let after = store.totals(&[(Scope::Key(1), UNIX_EPOCH)]).await.unwrap();
 
     assert_eq!(stored[0][0].int(), Some(0));
     assert_eq!((held[0].requests, after[0].requests), (1, 1));
@@ -360,4 +362,35 @@ async fn a_server_that_cannot_be_used_says_why() {
     assert_eq!(cause(encrypted).await, Cause::Tls);
     assert_eq!(cause(unknown).await, Cause::NameLookup);
     assert_eq!(cause(silent).await, Cause::TimedOut);
+}
+
+/// The look for torii's tables is given up in the time of a call, also when the
+/// server's own limit does not end it.
+#[tokio::test]
+async fn the_look_for_the_tables_does_not_outlast_a_call() {
+    let db = TestDb::temporary().await;
+    let Some(PgTarget(options)) = db.target() else {
+        return;
+    };
+    let _store = db.store().await;
+    let other = PgPool::connect_with(options).await.unwrap();
+    let mut lock = other.begin().await.unwrap();
+    sqlx::raw_sql("LOCK TABLE meta IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let limits = Limits {
+        statement: Duration::from_secs(120),
+        call: Duration::from_millis(500),
+        ..LIMITS
+    };
+
+    let opening = Postgres::open(db.target().unwrap(), limits, false);
+    let opened = tokio::time::timeout(Duration::from_secs(30), opening).await;
+
+    let error = opened.expect("still waiting").err().expect("it opened");
+    assert!(
+        matches!(error, StoreError::Unavailable(Cause::TimedOut)),
+        "{error:?}"
+    );
 }

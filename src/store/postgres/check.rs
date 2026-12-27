@@ -1,8 +1,10 @@
 //! The master key check value in `meta`.
 
+use sqlx::postgres::PgConnection;
+
 use super::Postgres;
 use crate::store::StoreError;
-use crate::store::master::NAME;
+use crate::store::master::{HAS_ACCOUNTS, NAME, Under};
 
 const SELECT: &str = "SELECT value FROM meta WHERE name = $1";
 
@@ -59,4 +61,14 @@ impl Postgres {
         })
         .await
     }
+}
+
+/// `Under::allow` on what the transaction on `tx` sees. The check value stays
+/// locked to its end, so that it cannot be changed before the commit.
+pub(super) async fn allow(tx: &mut PgConnection, under: &Under) -> Result<(), StoreError> {
+    let sql = "SELECT value FROM meta WHERE name = $1 FOR SHARE";
+    let stored = sqlx::query_scalar(sql).bind(NAME);
+    let stored = stored.fetch_optional(&mut *tx).await?;
+    let has_accounts = sqlx::query_scalar(HAS_ACCOUNTS).fetch_one(tx).await?;
+    under.allow(stored, has_accounts)
 }

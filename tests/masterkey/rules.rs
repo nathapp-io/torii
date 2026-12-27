@@ -18,6 +18,7 @@ use super::common::{TestDb, setup};
 
 const CHECK: &[u8] = b"torii master key check";
 const WRONG: &str = "the master key is not the one this database was set up with";
+const IF_LOST: &str = "; if that key is lost, see torii master-key reset";
 
 /// A home with a config, and its database.
 async fn home() -> (tempfile::TempDir, TestDb) {
@@ -54,9 +55,9 @@ async fn start(home: &Path, db: &TestDb) -> Option<String> {
     refusal(setup(home, db)).await
 }
 
-async fn add_account(store: &Store, name: &str, key: &MasterKey) {
+async fn add_account(db: &TestDb, name: &str, key: &MasterKey) {
     let sealed = key.seal(b"sk-marker");
-    store.add_account("prov", name, &sealed).await.unwrap();
+    db.add_account("prov", name, &sealed).await;
 }
 
 #[tokio::test]
@@ -74,6 +75,8 @@ async fn a_named_key_file_that_is_missing_refuses_the_start() {
     .expect("it started");
 
     assert!(error.contains(named.to_str().unwrap()), "{error}");
+    let pointer = "restore it, or see `torii master-key reset` if it is lost";
+    assert!(error.ends_with(pointer), "{error}");
     assert!(!named.exists());
     assert_eq!(stored(&db.store().await).await, None);
 }
@@ -88,11 +91,12 @@ async fn postgresql_without_a_key_file_refuses_the_start() {
     let path = home.path().join("master.key");
 
     let empty = start(home.path(), &db).await.expect("it started");
-    add_account(&store, "one", &MasterKey::generate()).await;
+    add_account(&db, "one", &MasterKey::generate()).await;
     let used = start(home.path(), &db).await.expect("it started");
 
     for error in [empty, used] {
         assert!(error.contains("torii master-key new"), "{error}");
+        assert!(error.contains("see `torii master-key reset`"), "{error}");
         assert!(error.contains(path.to_str().unwrap()), "{error}");
     }
     assert!(!path.exists());
@@ -119,7 +123,7 @@ async fn the_key_that_opens_the_check_value_starts() {
     let key = new_key(&home.path().join("master.key"));
     let store = db.store().await;
     assert_eq!(start(home.path(), &db).await, None);
-    add_account(&store, "one", &key).await;
+    add_account(&db, "one", &key).await;
     let before = stored(&store).await;
 
     assert_eq!(start(home.path(), &db).await, None);
@@ -154,12 +158,12 @@ async fn another_key_than_the_one_set_up_with_refuses_the_start() {
     let store = db.store().await;
     let before = stored(&store).await;
     new_key(&path);
-    let expected = format!("{WRONG} (read from {})", path.display());
+    let expected = format!("{WRONG} (read from {}){IF_LOST}", path.display());
 
     if db.is_postgres() {
         assert_eq!(start(home.path(), &db).await, Some(expected.clone()));
     }
-    add_account(&store, "one", &old).await;
+    add_account(&db, "one", &old).await;
     assert_eq!(start(home.path(), &db).await, Some(expected));
 
     assert_eq!(stored(&store).await, before);
@@ -173,8 +177,8 @@ async fn a_database_without_a_check_value_gets_one_from_a_key_that_fits_it() {
         let store = db.store().await;
         if accounts {
             // One that opens is enough.
-            add_account(&store, "one", &key).await;
-            add_account(&store, "two", &MasterKey::generate()).await;
+            add_account(&db, "one", &key).await;
+            add_account(&db, "two", &MasterKey::generate()).await;
         }
 
         assert_eq!(start(home.path(), &db).await, None, "{accounts}");
@@ -191,7 +195,7 @@ async fn a_damaged_check_value_is_not_blamed_on_the_key() {
         let key = new_key(&home.path().join("master.key"));
         assert_eq!(start(home.path(), &db).await, None);
         // With an account, so that SQLite does not store another.
-        add_account(&db.store().await, "one", &key).await;
+        add_account(&db, "one", &key).await;
         let sql = format!("UPDATE meta SET value = '{damaged}' WHERE name = 'master_check'");
         db.execute(&sql, &sql).await;
 
@@ -209,14 +213,29 @@ async fn one_damaged_account_beside_others_does_not_stop_the_start() {
     let key = new_key(&home.path().join("master.key"));
     assert_eq!(start(home.path(), &db).await, None);
     let store = db.store().await;
-    add_account(&store, "one", &key).await;
-    store.add_account("prov", "two", b"damaged").await.unwrap();
+    add_account(&db, "one", &key).await;
+    db.add_account("prov", "two", b"damaged").await;
     let before = stored(&store).await;
 
     assert_eq!(start(home.path(), &db).await, None);
 
     assert!(before.is_some());
     assert_eq!(stored(&store).await, before);
+}
+
+/// An account without a secret says nothing about the key, so it does not
+/// make up for one that the key does not open.
+#[tokio::test]
+async fn an_empty_secret_beside_one_that_does_not_open_keeps_no_check_value() {
+    let (home, db) = home().await;
+    new_key(&home.path().join("master.key"));
+    let store = db.store().await;
+    db.add_account("prov", "bare", b"").await;
+    add_account(&db, "one", &MasterKey::generate()).await;
+
+    assert_eq!(start(home.path(), &db).await, None);
+
+    assert!(stored(&store).await.is_none());
 }
 
 #[derive(Clone, Default)]
@@ -238,7 +257,7 @@ async fn a_key_that_opens_no_account_starts_with_a_warning_and_is_not_kept() {
     let (home, db) = home().await;
     new_key(&home.path().join("master.key"));
     let store = db.store().await;
-    add_account(&store, "one", &MasterKey::generate()).await;
+    add_account(&db, "one", &MasterKey::generate()).await;
     let captured = Captured::default();
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -283,8 +302,8 @@ async fn two_instances_with_different_new_keys() {
     let check = stored(&store).await.unwrap();
     let results = [one, two];
     for ((key, result), path) in keys.iter().zip(&results).zip(&paths) {
-        let expected =
-            (!opens(key, &check)).then(|| format!("{WRONG} (read from {})", path.display()));
+        let expected = (!opens(key, &check))
+            .then(|| format!("{WRONG} (read from {}){IF_LOST}", path.display()));
         assert_eq!(*result, expected);
     }
     assert_eq!(results.iter().filter(|result| result.is_none()).count(), 1);
@@ -319,7 +338,7 @@ async fn an_instance_set_up_meanwhile_by_another_is_noticed() {
 
     let (result, ()) = tokio::join!(start(home.path(), &db), meanwhile);
 
-    let expected = format!("{WRONG} (read from {})", path.display());
+    let expected = format!("{WRONG} (read from {}){IF_LOST}", path.display());
     assert_eq!(result, Some(expected));
     assert!(opens(&other, &stored(&store).await.unwrap()));
 }
@@ -336,7 +355,7 @@ async fn the_first_check_value_is_kept() {
     assert_eq!(second.keep_master_check(b"two").await.unwrap(), b"one");
     second.replace_master_check(b"three").await.unwrap();
     assert_eq!(stored(&first).await.unwrap(), b"three");
-    add_account(&first, "one", &MasterKey::generate()).await;
+    add_account(&db, "one", &MasterKey::generate()).await;
     second.replace_master_check(b"four").await.unwrap();
 
     assert_eq!(stored(&first).await.unwrap(), b"three");

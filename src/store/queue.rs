@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use tokio::sync::{Notify, watch};
 
-use super::ledger::Counted;
+use super::ledger::{Counted, Scope};
 use super::{Backend, LedgerRow, StoreError};
 
 /// The most rows that wait; a row taken beyond it is lost.
@@ -163,12 +163,16 @@ impl Queue {
         self.shared.added.notify_one();
     }
 
-    /// The uid and the counts of each row of this key that is not confirmed as
-    /// stored.
-    pub(super) fn waiting_for(&self, key_id: i64) -> Vec<(String, Counted)> {
+    /// The uid and the counts of each row in any of these scopes that is not
+    /// confirmed as stored, all copied under one lock.
+    pub(super) fn waiting_for(&self, scopes: &[Scope]) -> Vec<(String, Counted)> {
         let waiting = self.shared.waiting();
-        let of_key = waiting.rows.iter().filter(|q| q.row.key_id == key_id);
-        of_key.map(|q| (q.uid.clone(), q.row.counted())).collect()
+        let asked = |row: &LedgerRow| {
+            let holds = |scope: &Scope| scope.holds(row.key_id, row.project_id);
+            scopes.iter().any(holds)
+        };
+        let rows = waiting.rows.iter().filter(|q| asked(&q.row));
+        rows.map(|q| (q.uid.clone(), q.row.counted())).collect()
     }
 
     /// Waits until the rows taken so far are stored; false when `within` ran

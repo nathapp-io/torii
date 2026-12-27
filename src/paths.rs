@@ -12,15 +12,15 @@ const OTHERS: u32 = 0o077;
 pub enum HomeError {
     #[error("home directory {} is not an absolute path; set TORII_HOME to one", .0.display())]
     Relative(PathBuf),
-    #[error("cannot create home directory {}: {source}", path.display())]
+    #[error("cannot create home directory {}: {cause}", path.display())]
     Create {
         path: PathBuf,
-        source: std::io::Error,
+        cause: std::io::Error,
     },
-    #[error("cannot restrict home directory {} to its owner: {source}", path.display())]
+    #[error("cannot restrict home directory {} to its owner: {cause}", path.display())]
     Restrict {
         path: PathBuf,
-        source: std::io::Error,
+        cause: std::io::Error,
     },
 }
 
@@ -55,7 +55,7 @@ impl Home {
     pub fn restrict(&self) -> Result<bool, HomeError> {
         let failed = |source| HomeError::Restrict {
             path: self.dir.clone(),
-            source,
+            cause: source,
         };
         let metadata = std::fs::metadata(&self.dir).map_err(failed)?;
         if metadata.permissions().mode() & OTHERS == 0 {
@@ -75,7 +75,7 @@ impl Home {
             .create(&self.dir)
             .map_err(|source| HomeError::Create {
                 path: self.dir.clone(),
-                source,
+                cause: source,
             })
     }
 

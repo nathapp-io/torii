@@ -44,7 +44,9 @@ async fn fixture() -> Fixture {
 
 impl Fixture {
     fn report(&self, outcome: &Outcome) {
-        self.pool.report(self.one, outcome).unwrap();
+        self.pool
+            .report(self.pool.taken(self.one), outcome)
+            .unwrap();
     }
 
     /// How long `one` still cools.
@@ -230,7 +232,8 @@ async fn confirmed_rejection_cools_in_memory_only() {
 
     f.report(&Outcome::AuthRejected);
     assert_eq!(f.cooling(), None);
-    f.pool.confirm_rejected(&[f.one, f.two]);
+    f.pool
+        .confirm_rejected(&[f.pool.taken(f.one), f.pool.taken(f.two)]);
 
     assert_eq!(f.cooling(), Some(seconds(300)));
     assert_eq!(f.reason(), Some(CoolingReason::Rejected));
@@ -245,7 +248,7 @@ async fn confirmed_rejection_cools_in_memory_only() {
 #[tokio::test]
 async fn rejection_shares_the_quota_backoff_and_ok_resets_it() {
     let f = fixture().await;
-    let confirm = || f.pool.confirm_rejected(&[f.one]);
+    let confirm = || f.pool.confirm_rejected(&[f.pool.taken(f.one)]);
 
     confirm();
     f.clock.advance(seconds(300));
@@ -269,7 +272,7 @@ async fn rejection_of_a_cooling_account_changes_nothing() {
     f.report(&RETRY_NONE);
     f.clock.advance(seconds(10));
 
-    f.pool.confirm_rejected(&[f.one]);
+    f.pool.confirm_rejected(&[f.pool.taken(f.one)]);
 
     assert_eq!(f.cooling(), Some(seconds(290)));
     assert_eq!(f.reason(), Some(CoolingReason::Quota));
@@ -317,10 +320,14 @@ async fn resting_accounts_are_ordered_by_the_soonest_end() {
     let f = fixture().await;
     let three = f.store.add_account("prov", "three", b"3").await.unwrap().id;
     f.report(&retry(Some(seconds(100))));
-    f.pool.report(three, &retry(Some(seconds(50)))).unwrap();
+    f.pool
+        .report(f.pool.taken(three), &retry(Some(seconds(50))))
+        .unwrap();
 
     assert_eq!(f.names().await, ["two", "three", "one"]);
-    f.pool.report(f.two, &retry(Some(seconds(200)))).unwrap();
+    f.pool
+        .report(f.pool.taken(f.two), &retry(Some(seconds(200))))
+        .unwrap();
     assert_eq!(f.names().await, ["three", "one", "two"]);
     f.clock.advance(seconds(100));
     assert_eq!(f.names().await, ["one", "three", "two"]);
@@ -356,7 +363,9 @@ async fn a_bound_account_goes_first_unless_it_is_resting_or_disabled() {
 
     f.pool.bind("prov", &session, three);
     assert_eq!(names().await, ["three", "one", "two"]);
-    f.pool.report(three, &retry(Some(seconds(10)))).unwrap();
+    f.pool
+        .report(f.pool.taken(three), &retry(Some(seconds(10))))
+        .unwrap();
     assert_eq!(names().await, ["one", "two", "three"]);
     f.clock.advance(seconds(10));
     assert_eq!(names().await, ["three", "one", "two"]);
@@ -365,4 +374,21 @@ async fn a_bound_account_goes_first_unless_it_is_resting_or_disabled() {
         .await
         .unwrap();
     assert_eq!(names().await, ["one", "two"]);
+}
+
+/// Only the operator's clearing sets an attempt's report aside; a success does
+/// not, and one from before a clearing ends no rest that began after it.
+#[tokio::test]
+async fn a_report_counts_until_the_account_is_cleared() {
+    let f = fixture().await;
+    let before = f.pool.taken(f.one);
+    f.report(&Outcome::Ok);
+    f.pool.report(before, &RETRY_NONE).unwrap();
+    assert_eq!(f.cooling(), Some(QUOTA_BASE));
+
+    f.pool.clear(f.one);
+    f.report(&RETRY_NONE);
+    f.pool.report(before, &Outcome::Ok).unwrap();
+
+    assert_eq!(f.cooling(), Some(QUOTA_BASE));
 }

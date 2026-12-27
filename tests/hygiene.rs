@@ -1,9 +1,11 @@
-//! What is logged, how bad keys are slowed, the decision route and the default
-//! address.
+//! What is logged or kept, how bad keys are slowed, the decision route and the
+//! default address.
 
 mod common;
 #[path = "hygiene/logs.rs"]
 mod logs;
+#[path = "hygiene/replaced.rs"]
+mod replaced;
 
 use std::net::SocketAddr;
 use std::time::Duration;

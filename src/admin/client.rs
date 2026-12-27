@@ -65,6 +65,11 @@ impl Client {
         self.call(Method::POST, target, Bytes::new(), TIMEOUT).await
     }
 
+    pub async fn delete<T: DeserializeOwned>(&self, target: &str) -> Result<T, ClientError> {
+        self.call(Method::DELETE, target, Bytes::new(), TIMEOUT)
+            .await
+    }
+
     pub async fn send<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -138,11 +143,14 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{CALL_TIME, FLUSH_WAIT, REPORT_TIME, TURN_WAIT};
 
     #[test]
     fn a_report_is_waited_for_longer_than_the_gateway_gives_it() {
-        // What the gateway may take: 1 s for the rows still waiting, the
-        // report's 60 s, and a few calls of 5 s beside it for `status`.
-        assert!(REPORT_TIMEOUT > Duration::from_secs(1 + 60 + 15));
+        // What the gateway may take: the rows still waiting, the report, and
+        // a few calls beside it for `status`.
+        assert!(REPORT_TIMEOUT > FLUSH_WAIT + REPORT_TIME + CALL_TIME * 3);
+        // Before that, a report may wait for its turn.
+        assert!(REPORT_TIMEOUT > TURN_WAIT + FLUSH_WAIT + REPORT_TIME + CALL_TIME);
     }
 }

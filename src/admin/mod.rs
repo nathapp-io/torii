@@ -4,7 +4,9 @@
 mod accounts;
 pub mod client;
 mod keys;
+mod projects;
 mod report;
+mod rules;
 pub mod socket;
 
 use axum::Router;
@@ -12,14 +14,19 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
 use crate::store::{StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
+pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 
 const NAME_MAX_CHARS: usize = 64;
+/// Who asks for the changes made through this API, for the log.
+const BY_CLI: &str = "cli";
+pub(crate) const PROJECT_NAME_RULE: &str =
+    "`name` must be 1 to 64 characters of a-z 0-9 . _ -, the first a letter or digit";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +37,24 @@ pub struct NewKey {
     pub providers: Option<Vec<String>>,
     #[serde(default)]
     pub limits: Vec<String>,
+    /// The `default` project when absent.
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+/// What is absent stays.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyEdit {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub providers: Option<Vec<String>>,
+    /// Lifts the restriction to `providers`.
+    #[serde(default)]
+    pub all_providers: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,9 +64,10 @@ pub struct KeyInfo {
     pub providers: Option<Vec<String>>,
     pub enabled: bool,
     pub limits: Vec<String>,
+    pub project: String,
 }
 
-/// The only reply that carries a key. Deliberately not `Debug`.
+/// The only kind of reply that carries a key. Deliberately not `Debug`.
 #[derive(Serialize, Deserialize)]
 pub struct CreatedKey {
     pub id: i64,
@@ -66,6 +92,13 @@ pub struct Warnings {
 pub struct NewAccount {
     pub provider: String,
     pub name: String,
+    pub secret: String,
+}
+
+/// Deliberately not `Debug`: it holds a secret.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewSecret {
     pub secret: String,
 }
 
@@ -152,13 +185,23 @@ impl From<StoreError> for ApiError {
         let status = match error {
             StoreError::DuplicateLabel
             | StoreError::DuplicateAccount
-            | StoreError::MasterKeyUnknown => StatusCode::CONFLICT,
+            | StoreError::DuplicateProject
+            | StoreError::ProjectInUse
+            | StoreError::DefaultProject
+            | StoreError::MasterKeyUnknown
+            | StoreError::MasterKeyChanged
+            | StoreError::NoSecret => StatusCode::CONFLICT,
             StoreError::ReportTimedOut => {
                 tracing::warn!(%error, "a report ran out of time");
                 StatusCode::GATEWAY_TIMEOUT
             }
-            StoreError::AccountOrder | StoreError::InvalidLimits => StatusCode::BAD_REQUEST,
-            StoreError::NoSuchAccount => StatusCode::NOT_FOUND,
+            StoreError::AccountOrder
+            | StoreError::InvalidLimits
+            | StoreError::ProviderNotInProject(_) => StatusCode::BAD_REQUEST,
+            StoreError::NoSuchAccount | StoreError::NoSuchKey | StoreError::NoSuchProject => {
+                StatusCode::NOT_FOUND
+            }
+            StoreError::ReportsBusy => StatusCode::SERVICE_UNAVAILABLE,
             _ if error.is_unavailable() => {
                 log_unavailable(&error);
                 return ApiError::new(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_MESSAGE);
@@ -206,16 +249,53 @@ fn check_name(field: &str, value: &str) -> Result<(), ApiError> {
     Err(ApiError::invalid(message))
 }
 
+/// Runs a change in a task of its own, so that a caller who leaves does not
+/// leave it half done, or done and not logged.
+async fn finished<T: Send + 'static>(
+    change: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(change).await.unwrap_or_else(|error| {
+        let error = match error.is_panic() {
+            true => StoreError::Panicked,
+            false => StoreError::Cancelled,
+        };
+        Err(error.into())
+    })
+}
+
+/// A project's name: the rule of the others, and a letter or digit first, so
+/// that it can go into a path.
+pub(crate) fn is_project_name(name: &str) -> bool {
+    check_name("name", name).is_ok() && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+}
+
+fn check_project_name(name: &str) -> Result<(), ApiError> {
+    is_project_name(name)
+        .then_some(())
+        .ok_or_else(|| ApiError::invalid(PROJECT_NAME_RULE))
+}
+
 #[cfg(test)]
 mod tests;
 
 pub fn build_admin_app(state: AppState) -> Router {
     Router::new()
         .route("/keys", get(keys::list).post(keys::create))
+        .route("/keys/{id}", patch(keys::edit).delete(keys::delete))
+        .route("/keys/{id}/replace", post(keys::replace))
         .route("/keys/{id}/enable", post(keys::enable))
         .route("/keys/{id}/disable", post(keys::disable))
         .route("/keys/{id}/limits", put(keys::set_limits))
+        .route("/projects", get(projects::list).post(projects::create))
+        .route(
+            "/projects/{name}",
+            patch(projects::edit).delete(projects::delete),
+        )
+        .route("/projects/{name}/limits", put(projects::set_limits))
+        .route("/projects/{name}/enable", post(projects::enable))
+        .route("/projects/{name}/disable", post(projects::disable))
         .route("/accounts", get(accounts::list).post(accounts::add))
+        .route("/accounts/{id}/secret", put(accounts::replace))
         .route("/accounts/{id}/enable", post(accounts::enable))
         .route("/accounts/{id}/disable", post(accounts::disable))
         .route("/providers/{id}/order", put(accounts::order))

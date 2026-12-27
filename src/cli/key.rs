@@ -1,17 +1,20 @@
 //! `torii key`.
 
-use clap::Subcommand;
+use clap::{ArgGroup, Subcommand};
 use hyper::Method;
 
-use super::{CliError, table};
+use super::{CliError, limits_cell, providers_cell, table, warn};
 use crate::admin::client::Client;
-use crate::admin::{CreatedKey, Done, KeyInfo, NewKey, NewLimits, Warnings};
+use crate::admin::{CreatedKey, Done, KeyEdit, KeyInfo, NewKey, NewLimits, Warnings};
 
 #[derive(Subcommand)]
 pub enum KeyCommand {
     /// Create a key and print it once
     Create {
         label: String,
+        /// The project the key belongs to; `default` when absent
+        #[arg(long)]
+        project: Option<String>,
         /// Providers the key may use; all of them when absent
         #[arg(long, value_delimiter = ',')]
         providers: Option<Vec<String>>,
@@ -21,6 +24,28 @@ pub enum KeyCommand {
     },
     /// List the keys
     List,
+    /// Rename a key, move it or change its providers
+    #[command(group(ArgGroup::new("change").required(true).multiple(true)))]
+    Edit {
+        id: i64,
+        #[arg(long, value_name = "NEW", group = "change")]
+        label: Option<String>,
+        #[arg(long, group = "change")]
+        project: Option<String>,
+        #[arg(long, value_delimiter = ',', group = "change")]
+        providers: Option<Vec<String>>,
+        /// Let the key use every provider its project allows
+        #[arg(long, group = "change", conflicts_with = "providers")]
+        all_providers: bool,
+    },
+    /// Give a key a new secret, print it once and drop the old one
+    Replace {
+        id: i64,
+    },
+    /// Delete a key for good
+    Delete {
+        id: i64,
+    },
     Enable {
         id: i64,
     },
@@ -39,21 +64,45 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
     match command {
         KeyCommand::Create {
             label,
+            project,
             providers,
             limits,
         } => {
             let new = NewKey {
                 label,
+                project,
                 providers,
                 limits,
             };
             let created: CreatedKey = client.send(Method::POST, "/keys", &new).await?;
-            // Only the key goes to stdout, so it can be piped.
-            println!("{}", created.key);
-            eprintln!("shown once; store it now");
+            show(&created);
             warn(&created.warnings);
         }
         KeyCommand::List => list(client).await?,
+        KeyCommand::Edit {
+            id,
+            label,
+            project,
+            providers,
+            all_providers,
+        } => {
+            let edit = KeyEdit {
+                label,
+                project,
+                providers,
+                all_providers,
+            };
+            let target = format!("/keys/{id}");
+            client.send::<Done>(Method::PATCH, &target, &edit).await?;
+        }
+        KeyCommand::Replace { id } => {
+            let target = format!("/keys/{id}/replace");
+            show(&client.post::<CreatedKey>(&target).await?);
+            eprintln!("the old key no longer works");
+        }
+        KeyCommand::Delete { id } => {
+            client.delete::<Done>(&format!("/keys/{id}")).await?;
+        }
         KeyCommand::Enable { id } => {
             client.post::<Done>(&format!("/keys/{id}/enable")).await?;
         }
@@ -70,10 +119,10 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
     Ok(())
 }
 
-fn warn(warnings: &[String]) {
-    for warning in warnings {
-        eprintln!("warning: {warning}");
-    }
+/// Only the key goes to stdout, so it can be piped.
+fn show(created: &CreatedKey) {
+    println!("{}", created.key);
+    eprintln!("shown once; store it now");
 }
 
 async fn list(client: &Client) -> Result<(), CliError> {
@@ -81,27 +130,18 @@ async fn list(client: &Client) -> Result<(), CliError> {
     let rows: Vec<_> = keys
         .into_iter()
         .map(|key| {
-            let providers = match key.providers {
-                None => "all".to_string(),
-                Some(list) if list.is_empty() => "none".to_string(),
-                Some(list) => list.join(","),
-            };
-            let limits = match key.limits.is_empty() {
-                true => "-".to_string(),
-                // Spaces, so the cell can be typed back into `key limit`.
-                false => key.limits.join(" "),
-            };
             let enabled = if key.enabled { "yes" } else { "no" };
             [
                 key.id.to_string(),
                 key.label,
                 enabled.to_string(),
-                providers,
-                limits,
+                providers_cell(key.providers),
+                limits_cell(key.limits),
+                key.project,
             ]
         })
         .collect();
-    let header = ["ID", "LABEL", "ENABLED", "PROVIDERS", "LIMITS"];
+    let header = ["ID", "LABEL", "ENABLED", "PROVIDERS", "LIMITS", "PROJECT"];
     print!("{}", table(header, &rows, "there are no keys"));
     Ok(())
 }

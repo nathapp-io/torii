@@ -87,8 +87,9 @@ impl TestGateway {
         };
         let master = MasterKey::load_or_create(&paths.master_key()).unwrap();
         // As a start does, so that accounts can be added through the gateway.
+        // One may be stored already: a restart takes it as it is.
         let check = master.seal(b"torii master key check");
-        store.keep_master_check(&check).await.unwrap();
+        let check = store.keep_master_check(&check).await.unwrap();
         let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let clock = Arc::new(ManualClock::new(start));
         let pool = Arc::new(Pool::new(store.clone(), clock.clone()));
@@ -96,6 +97,7 @@ impl TestGateway {
             config: Arc::new(Config::parse(providers_toml).unwrap()),
             store: store.clone(),
             master: Arc::new(master),
+            master_check: Some(check.into()),
             clock: clock.clone(),
             pool: pool.clone(),
             http: http_client().unwrap(),
@@ -133,13 +135,20 @@ impl TestGateway {
         self.store.create_key(label, None).await.unwrap().1
     }
 
+    /// `key` for a key in a project, which may have a provider list of its own.
+    pub async fn key_in(&self, project: &str, label: &str, providers: Option<&[&str]>) -> String {
+        let providers: Option<Vec<String>> =
+            providers.map(|list| list.iter().map(|name| name.to_string()).collect());
+        let providers = providers.as_deref();
+        let made = self.store.create_key_in(project, label, providers, &[]);
+        made.await.unwrap().1
+    }
+
     pub async fn account(&self, provider: &str, name: &str, secret: &str) {
         let path = self.home.path().join("master.key");
         let master = MasterKey::load_or_create(&path).unwrap();
-        self.store
-            .add_account(provider, name, &master.seal(secret.as_bytes()))
-            .await
-            .unwrap();
+        let sealed = master.seal(secret.as_bytes());
+        self.db.add_account(provider, name, &sealed).await;
     }
 
     pub fn url(&self, path: &str) -> String {

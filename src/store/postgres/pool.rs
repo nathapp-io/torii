@@ -42,6 +42,10 @@ pub(super) struct Limits {
     pub(super) idle_in_transaction: Duration,
 }
 
+/// How long one call may take, and a report.
+pub(crate) const CALL_TIME: Duration = Duration::from_secs(5);
+pub(crate) const REPORT_TIME: Duration = Duration::from_secs(60);
+
 pub(super) const LIMITS: Limits = Limits {
     connections: 10,
     lifetime: Duration::from_secs(5 * 60),
@@ -49,8 +53,8 @@ pub(super) const LIMITS: Limits = Limits {
     idle_before_ping: Duration::from_secs(10),
     ping: Duration::from_secs(1),
     statement: Duration::from_millis(4500),
-    call: Duration::from_secs(5),
-    report: Duration::from_secs(60),
+    call: CALL_TIME,
+    report: REPORT_TIME,
     schema: Duration::from_secs(60),
     idle_in_transaction: Duration::from_secs(5),
 };
@@ -90,9 +94,24 @@ impl Postgres {
         Postgres::connect_within(target, LIMITS).await
     }
 
+    /// `connect`, refused where torii's tables are not there yet.
+    pub(in crate::store) async fn connect_existing(
+        target: PgTarget,
+    ) -> Result<Postgres, StoreError> {
+        Postgres::open(target, LIMITS, false).await
+    }
+
     pub(super) async fn connect_within(
+        target: PgTarget,
+        limits: Limits,
+    ) -> Result<Postgres, StoreError> {
+        Postgres::open(target, limits, true).await
+    }
+
+    pub(super) async fn open(
         PgTarget(options): PgTarget,
         limits: Limits,
+        create: bool,
     ) -> Result<Postgres, StoreError> {
         let retired = Retired::default();
         let (before_use, after_use) = (retired.clone(), retired.clone());
@@ -134,6 +153,16 @@ impl Postgres {
             .connect_lazy_with(session(options, limits));
         let why = Why::new(retired.clone());
         let mut conn = acquire(&pool, &why, limits.connection_wait).await?;
+        if !create {
+            let Ok(present) = timeout(limits.call, schema::present(&mut conn)).await else {
+                // It may be busy or dead: closed, never used again.
+                conn.close_on_drop();
+                return Err(StoreError::Unavailable(Cause::TimedOut));
+            };
+            if !present? {
+                return Err(StoreError::NoTables);
+            }
+        }
         // The steps set no statement limit of their own, and a server that
         // stops answering would otherwise be waited for without end.
         match timeout(limits.schema, schema::migrate(&mut conn)).await {

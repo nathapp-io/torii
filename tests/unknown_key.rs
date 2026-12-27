@@ -1,5 +1,6 @@
 //! A database with accounts and no check value, as one upgraded from before
 //! there was one: a key that opens none of them must not become its key.
+//! And no gateway whose key is not the database's stores a secret.
 
 mod common;
 
@@ -7,21 +8,13 @@ use std::fs::Permissions;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Output, Stdio};
 
-use common::{TestDb, torii_serve};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use common::{ANY_PORT, Served, TestDb, torii_serve};
 use torii::secret::MasterKey;
-
-/// `torii serve`, listening. Killed when dropped.
-struct Served(Child);
-
-impl Drop for Served {
-    fn drop(&mut self) {
-        self.0.kill().ok();
-        self.0.wait().ok();
-    }
-}
+use torii::store::Store;
 
 fn put_key(home: &Path, key: &MasterKey) {
     let path = home.join("master.key");
@@ -29,24 +22,8 @@ fn put_key(home: &Path, key: &MasterKey) {
     std::fs::set_permissions(path, Permissions::from_mode(0o600)).unwrap();
 }
 
-async fn serve(home: &Path, db: &TestDb, address: &str) -> Served {
-    let mut served = Served(
-        torii_serve(home)
-            .envs(db.envs())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let url = format!("http://{address}/healthz");
-    let started = Instant::now();
-    while client.get(&url).send().await.is_err() {
-        let ended = served.0.try_wait().unwrap();
-        assert!(ended.is_none(), "serve ended: {ended:?}");
-        assert!(started.elapsed() < Duration::from_secs(60), "not listening");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    served
+fn serve(home: &Path, db: &TestDb) -> Served {
+    Served::start(torii_serve(home).envs(db.envs()))
 }
 
 fn torii(home: &Path, args: &[&str], stdin: &str) -> Output {
@@ -81,21 +58,16 @@ fn ok(home: &Path, args: &[&str]) -> String {
 async fn a_key_that_opens_no_account_cannot_become_the_databases_key() {
     let home = tempfile::TempDir::new().unwrap();
     let home = home.path();
-    let address = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().to_string()
-    };
-    let config =
-        format!("listen = \"{address}\"\n[providers.prov]\nbase_url = \"https://example.test\"");
+    let config = format!("{ANY_PORT}\n[providers.prov]\nbase_url = \"https://example.test\"");
     std::fs::write(home.join("config.toml"), config).unwrap();
     let (right, wrong) = (MasterKey::generate(), MasterKey::generate());
     let db = TestDb::new(home).await;
     let store = db.store().await;
     let sealed = right.seal(b"sk-old");
-    store.add_account("prov", "old", &sealed).await.unwrap();
+    db.add_account("prov", "old", &sealed).await;
 
     put_key(home, &wrong);
-    let served = serve(home, &db, &address).await;
+    let served = serve(home, &db);
     let (added, said) = add(home, "new");
 
     assert!(!added, "it was added");
@@ -115,7 +87,7 @@ async fn a_key_that_opens_no_account_cannot_become_the_databases_key() {
     drop(served);
 
     put_key(home, &right);
-    let served = serve(home, &db, &address).await;
+    let served = serve(home, &db);
     let (added, said) = add(home, "new");
 
     assert!(added, "{said}");
@@ -134,4 +106,74 @@ async fn a_key_that_opens_no_account_cannot_become_the_databases_key() {
     assert!(!refused.status.success());
     let said = String::from_utf8(refused.stderr).unwrap();
     assert!(said.contains("not the one this database"), "{said}");
+}
+
+fn replace(home: &Path, id: &str) -> (bool, String) {
+    let ran = torii(home, &["account", "replace", id], "sk-new\n");
+    let said = String::from_utf8(ran.stderr).unwrap();
+    (ran.status.success(), said)
+}
+
+/// Puts `key`'s check value where the database's is, as a change of its master
+/// key does.
+async fn take_over(db: &TestDb, key: &MasterKey) {
+    let check = STANDARD.encode(key.seal(b"torii master key check"));
+    let sql = format!(
+        "INSERT INTO meta (name, value) VALUES ('master_check', '{check}')
+         ON CONFLICT (name) DO UPDATE SET value = excluded.value"
+    );
+    db.execute(&sql, &sql).await;
+}
+
+/// Neither `add` nor `replace` stores anything, and each says `why`.
+async fn refused(home: &Path, store: &Store, why: &str) {
+    let secret = store.account_secret(1).await.unwrap();
+    let count = store.list_accounts(None).await.unwrap().len();
+
+    for (done, said) in [add(home, "more"), replace(home, "1")] {
+        assert!(!done, "it was stored");
+        assert!(said.contains(why), "{said}");
+        assert!(!said.contains("sk-"), "{said}");
+    }
+
+    assert_eq!(store.account_secret(1).await.unwrap(), secret);
+    assert_eq!(store.list_accounts(None).await.unwrap().len(), count);
+}
+
+#[tokio::test]
+async fn a_secret_sealed_with_another_key_is_never_stored() {
+    const UNKNOWN: &str = "opens none of the stored accounts";
+    const CHANGED: &str = "the master key of this database was changed while torii was running; \
+                           restart torii with the new key";
+    let home = tempfile::TempDir::new().unwrap();
+    let home = home.path();
+    let config = format!("{ANY_PORT}\n[providers.prov]\nbase_url = \"https://example.test\"");
+    std::fs::write(home.join("config.toml"), config).unwrap();
+    let (right, wrong) = (MasterKey::generate(), MasterKey::generate());
+    let db = TestDb::new(home).await;
+    let store = db.store().await;
+    let sealed = right.seal(b"sk-old");
+    db.add_account("prov", "old", &sealed).await;
+
+    // Started without a check value, which then appears.
+    put_key(home, &wrong);
+    let served = serve(home, &db);
+    refused(home, &store, UNKNOWN).await;
+    take_over(&db, &right).await;
+    refused(home, &store, CHANGED).await;
+    drop(served);
+
+    // Started with the database's key, which then stops being that.
+    put_key(home, &right);
+    let _served = serve(home, &db);
+    let (added, said) = add(home, "new");
+    assert!(added, "{said}");
+    take_over(&db, &wrong).await;
+    refused(home, &store, CHANGED).await;
+    // The same key sealed anew is another stored value too.
+    take_over(&db, &right).await;
+    refused(home, &store, CHANGED).await;
+    let none = "DELETE FROM meta WHERE name = 'master_check'";
+    db.execute(none, none).await;
+    refused(home, &store, CHANGED).await;
 }

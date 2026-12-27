@@ -1,0 +1,183 @@
+//! The SQL of the provider accounts.
+
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+
+use super::{Sqlite, check, duplicate_or};
+use crate::store::accounts::{API_KEY_KIND, check_order};
+use crate::store::master::Under;
+use crate::store::{Account, AccountKind, StoreError};
+
+impl Sqlite {
+    pub(in crate::store) async fn insert_account(
+        &self,
+        provider: &str,
+        name: &str,
+        sealed_secret: &[u8],
+        under: Under,
+    ) -> Result<Account, StoreError> {
+        let (provider, name) = (provider.to_string(), name.to_string());
+        let secret = sealed_secret.to_vec();
+        self.run(move |conn| {
+            // `query_row` discards a failure of an autocommit, so commit explicitly.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            check::allow(&tx, &under)?;
+            let added = tx
+                .query_row(
+                    "INSERT INTO accounts (provider, name, kind, secret, position)
+                     SELECT ?1, ?2, ?3, ?4, COALESCE(MAX(position) + 1, 0)
+                     FROM accounts WHERE provider = ?1
+                     RETURNING id, provider, name, kind, position, enabled, disabled_reason",
+                    params![provider, name, API_KEY_KIND, secret],
+                    account,
+                )
+                .map_err(|error| duplicate_or(error, StoreError::DuplicateAccount))?;
+            tx.commit()?;
+            Ok(added)
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn replace_account_secret(
+        &self,
+        id: i64,
+        sealed_secret: &[u8],
+        under: Under,
+    ) -> Result<(), StoreError> {
+        let secret = sealed_secret.to_vec();
+        self.run(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            check::allow(&tx, &under)?;
+            let changed = tx.execute(
+                "UPDATE accounts SET secret = ?2, enabled = 1, disabled_reason = NULL
+                 WHERE id = ?1",
+                params![id, secret],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::NoSuchAccount);
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn accounts(
+        &self,
+        provider: Option<&str>,
+    ) -> Result<Vec<Account>, StoreError> {
+        let provider = provider.map(str::to_string);
+        self.run(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, provider, name, kind, position, enabled, disabled_reason
+                 FROM accounts WHERE ?1 IS NULL OR provider = ?1
+                 ORDER BY provider, position",
+            )?;
+            let rows = statement.query_map(params![provider], account)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn account_secret(
+        &self,
+        id: i64,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        self.run(move |conn| {
+            let secret = conn
+                .query_row(
+                    "SELECT secret FROM accounts WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(secret)
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn set_account_enabled(
+        &self,
+        id: i64,
+        enabled: bool,
+        reason: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let reason = reason.map(str::to_string);
+        self.run(move |conn| {
+            let changed = conn.execute(
+                "UPDATE accounts SET enabled = ?2, disabled_reason = ?3
+                 WHERE id = ?1 AND (NOT ?2 OR length(secret) > 0)",
+                params![id, enabled, reason],
+            )?;
+            let exists = "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)";
+            if changed == 0 && enabled && conn.query_row(exists, [id], |row| row.get(0))? {
+                return Err(StoreError::NoSecret);
+            }
+            Ok(changed > 0)
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn disable_account_holding(
+        &self,
+        id: i64,
+        sealed: &[u8],
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        let (sealed, reason) = (sealed.to_vec(), reason.to_string());
+        self.run(move |conn| {
+            conn.execute(
+                "UPDATE accounts SET enabled = 0, disabled_reason = ?3
+                 WHERE id = ?1 AND secret = ?2",
+                params![id, sealed, reason],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn set_account_order(
+        &self,
+        provider: &str,
+        names: &[String],
+    ) -> Result<(), StoreError> {
+        let (provider, names) = (provider.to_string(), names.to_vec());
+        self.run(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            check_order(&names, account_names(&tx, &provider)?)?;
+            for (name, position) in names.iter().zip(0_i64..) {
+                tx.execute(
+                    "UPDATE accounts SET position = ?3 WHERE provider = ?1 AND name = ?2",
+                    params![provider, name, position],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+impl FromSql for AccountKind {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        AccountKind::from_name(value.as_str()?).ok_or(FromSqlError::InvalidType)
+    }
+}
+
+pub(super) fn account(row: &Row<'_>) -> rusqlite::Result<Account> {
+    Ok(Account {
+        id: row.get(0)?,
+        provider: row.get(1)?,
+        name: row.get(2)?,
+        kind: row.get(3)?,
+        position: row.get(4)?,
+        enabled: row.get(5)?,
+        disabled_reason: row.get(6)?,
+    })
+}
+
+fn account_names(conn: &Connection, provider: &str) -> rusqlite::Result<Vec<String>> {
+    let mut statement = conn.prepare("SELECT name FROM accounts WHERE provider = ?1")?;
+    let rows = statement.query_map(params![provider], |row| row.get(0))?;
+    rows.collect()
+}

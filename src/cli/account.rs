@@ -7,7 +7,7 @@ use hyper::Method;
 
 use super::{CliError, table};
 use crate::admin::client::Client;
-use crate::admin::{AccountInfo, Done, NewAccount, NewOrder};
+use crate::admin::{AccountInfo, Done, NewAccount, NewOrder, NewSecret};
 
 #[derive(Subcommand)]
 pub enum AccountCommand {
@@ -15,6 +15,10 @@ pub enum AccountCommand {
     Add {
         provider: String,
         name: String,
+    },
+    /// Give an account a new secret, one line on stdin, and enable it
+    Replace {
+        id: i64,
     },
     /// List the accounts
     List,
@@ -43,6 +47,14 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
             };
             let added: AccountInfo = client.send(Method::POST, "/accounts", &new).await?;
             eprintln!("added account {}", added.id);
+        }
+        AccountCommand::Replace { id } => {
+            let new = NewSecret {
+                secret: read_secret()?,
+            };
+            let target = format!("/accounts/{id}/secret");
+            client.send::<Done>(Method::PUT, &target, &new).await?;
+            eprintln!("replaced the secret of account {id}");
         }
         AccountCommand::List => list(client).await?,
         AccountCommand::Enable { id } => {

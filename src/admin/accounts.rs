@@ -5,7 +5,10 @@ use std::time::SystemTime;
 use axum::extract::{Path, State};
 use axum::response::Json;
 
-use super::{AccountInfo, ApiError, Done, Input, NewAccount, NewOrder, check_name, id};
+use super::{
+    AccountInfo, ApiError, BY_CLI, Done, Input, NewAccount, NewOrder, NewSecret, check_name,
+    finished, id,
+};
 use crate::AppState;
 use crate::pool::CoolingReason;
 use crate::store::{Account, StoreError};
@@ -14,22 +17,74 @@ const NO_SUCH_ACCOUNT: &str = "no such account";
 const UNKNOWN_PROVIDER: &str = "`provider` is not configured";
 const BY_OPERATOR: &str = "disabled by operator";
 const UNREADABLE: &str = "stored secret could not be opened";
+const NO_SECRET: &str = "the account has no secret";
 
 pub(super) async fn add(
     State(state): State<AppState>,
     Input(new): Input<NewAccount>,
 ) -> Result<Json<AccountInfo>, ApiError> {
+    add_account(&state, new, BY_CLI).await.map(Json)
+}
+
+pub(crate) async fn add_account(
+    state: &AppState,
+    new: NewAccount,
+    by: &'static str,
+) -> Result<AccountInfo, ApiError> {
     if !state.config.providers.contains_key(&new.provider) {
         return Err(ApiError::not_found(UNKNOWN_PROVIDER));
     }
     check_name("name", &new.name)?;
     check_secret(&new.secret)?;
-    let sealed = state.master.seal(new.secret.as_bytes());
-    let account = state
-        .store
-        .add_account_under_known_key(&new.provider, &new.name, &sealed)
-        .await?;
-    Ok(Json(info(&state, account).await?))
+    let state = state.clone();
+    finished(async move {
+        let sealed = state.master.seal(new.secret.as_bytes());
+        let account = state
+            .store
+            .add_account_under_known_key(
+                &new.provider,
+                &new.name,
+                &sealed,
+                state.master_check.as_deref(),
+            )
+            .await?;
+        tracing::info!(account_id = account.id, by, "account added");
+        Ok(info(&state, account).await?)
+    })
+    .await
+}
+
+pub(super) async fn replace(
+    State(state): State<AppState>,
+    path: Path<String>,
+    Input(new): Input<NewSecret>,
+) -> Result<Json<Done>, ApiError> {
+    replace_secret(&state, id(path, NO_SUCH_ACCOUNT)?, new.secret, BY_CLI).await?;
+    Ok(Json(Done {}))
+}
+
+/// The account is enabled afterwards and its cooldown forgotten: what was held
+/// against it was about the old secret.
+pub(crate) async fn replace_secret(
+    state: &AppState,
+    id: i64,
+    secret: String,
+    by: &'static str,
+) -> Result<(), ApiError> {
+    check_secret(&secret)?;
+    let state = state.clone();
+    finished(async move {
+        let sealed = state.master.seal(secret.as_bytes());
+        let check = state.master_check.as_deref();
+        state
+            .store
+            .replace_account_secret(id, &sealed, check)
+            .await?;
+        state.pool.clear(id);
+        tracing::info!(account_id = id, by, "account secret replaced");
+        Ok(())
+    })
+    .await
 }
 
 /// Visible ASCII, with spaces only inside, so it can be sent as a header value
@@ -49,9 +104,14 @@ fn check_secret(secret: &str) -> Result<(), ApiError> {
 }
 
 /// An account whose secret cannot be opened is `unreadable` whatever else it
-/// is, so that a wrong master key never looks healthy.
+/// is, so that a wrong master key never looks healthy. One without a secret is
+/// `disabled`: there is nothing to open, and no request can use it.
 pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountInfo, StoreError> {
-    let (kind, until, reason) = if !state.secret_opens(account.id).await? {
+    let opens = state.secret_opens(account.id).await?;
+    let (kind, until, reason) = if opens.is_none() {
+        let reason = account.disabled_reason.unwrap_or_else(|| NO_SECRET.into());
+        ("disabled", None, Some(reason))
+    } else if opens == Some(false) {
         ("unreadable", None, Some(UNREADABLE.to_string()))
     } else if !account.enabled {
         ("disabled", None, account.disabled_reason)
@@ -94,44 +154,56 @@ pub(super) async fn list(
     Ok(Json(listed))
 }
 
-/// Also forgets the account's cooldown.
 pub(super) async fn enable(
     State(state): State<AppState>,
     path: Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    let id = id(path, NO_SUCH_ACCOUNT)?;
-    // In a task of its own: a caller who leaves between the two must not
-    // leave the account enabled and still resting.
-    let change = tokio::spawn(async move {
-        let found = state.store.set_account_enabled(id, true, None).await?;
-        if found {
-            state.pool.clear(id);
-        }
-        Ok::<_, StoreError>(found)
-    });
-    let found = change.await.map_err(|error| match error.is_panic() {
-        true => StoreError::Panicked,
-        false => StoreError::Cancelled,
-    })??;
-    if !found {
-        return Err(ApiError::not_found(NO_SUCH_ACCOUNT));
-    }
+    enable_account(&state, id(path, NO_SUCH_ACCOUNT)?, BY_CLI).await?;
     Ok(Json(Done {}))
+}
+
+/// Also forgets the account's cooldown.
+pub(crate) async fn enable_account(
+    state: &AppState,
+    id: i64,
+    by: &'static str,
+) -> Result<(), ApiError> {
+    let (store, pool) = (state.store.clone(), state.pool.clone());
+    // Also so that the account is not left enabled and still resting.
+    finished(async move {
+        if !store.set_account_enabled(id, true, None).await? {
+            return Err(ApiError::not_found(NO_SUCH_ACCOUNT));
+        }
+        pool.clear(id);
+        tracing::info!(account_id = id, by, "account enabled");
+        Ok(())
+    })
+    .await
 }
 
 pub(super) async fn disable(
     State(state): State<AppState>,
     path: Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    let id = id(path, NO_SUCH_ACCOUNT)?;
-    if !state
-        .store
-        .set_account_enabled(id, false, Some(BY_OPERATOR))
-        .await?
-    {
-        return Err(ApiError::not_found(NO_SUCH_ACCOUNT));
-    }
+    disable_account(&state, id(path, NO_SUCH_ACCOUNT)?, BY_CLI).await?;
     Ok(Json(Done {}))
+}
+
+pub(crate) async fn disable_account(
+    state: &AppState,
+    id: i64,
+    by: &'static str,
+) -> Result<(), ApiError> {
+    let store = state.store.clone();
+    finished(async move {
+        let found = store.set_account_enabled(id, false, Some(BY_OPERATOR));
+        if !found.await? {
+            return Err(ApiError::not_found(NO_SUCH_ACCOUNT));
+        }
+        tracing::info!(account_id = id, by, "account disabled");
+        Ok(())
+    })
+    .await
 }
 
 pub(super) async fn order(
@@ -139,11 +211,27 @@ pub(super) async fn order(
     Path(provider): Path<String>,
     Input(new): Input<NewOrder>,
 ) -> Result<Json<Done>, ApiError> {
-    if !state.config.providers.contains_key(&provider) {
+    order_accounts(&state, &provider, &new.names, BY_CLI).await?;
+    Ok(Json(Done {}))
+}
+
+pub(crate) async fn order_accounts(
+    state: &AppState,
+    provider: &str,
+    names: &[String],
+    by: &'static str,
+) -> Result<(), ApiError> {
+    if !state.config.providers.contains_key(provider) {
         return Err(ApiError::not_found(UNKNOWN_PROVIDER));
     }
-    state.store.set_account_order(&provider, &new.names).await?;
-    Ok(Json(Done {}))
+    let store = state.store.clone();
+    let (provider, names) = (provider.to_string(), names.to_vec());
+    finished(async move {
+        store.set_account_order(&provider, &names).await?;
+        tracing::info!(provider = provider.as_str(), by, "account order set");
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]
