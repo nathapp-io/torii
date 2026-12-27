@@ -29,7 +29,8 @@ pub(super) async fn create(
     let rules = rules(&new.limits)?;
     let (key, plain) = state
         .store
-        .create_key_with_limits(&new.label, providers, &rules)?;
+        .create_key_with_limits(&new.label, providers, &rules)
+        .await?;
     Ok(Json(CreatedKey {
         id: key.id,
         key: plain,
@@ -39,8 +40,8 @@ pub(super) async fn create(
 
 pub(super) async fn list(State(state): State<AppState>) -> Result<Json<Vec<KeyInfo>>, ApiError> {
     let mut listed = Vec::new();
-    for key in state.store.list_keys()? {
-        let limits = match state.store.key_limits(key.id) {
+    for key in state.store.list_keys().await? {
+        let limits = match state.store.key_limits(key.id).await {
             Ok(rules) => rules.iter().map(LimitRule::as_argument).collect(),
             // The list must still show the key, so the operator can repair it.
             Err(StoreError::LimitList) => vec!["unreadable".to_string()],
@@ -61,24 +62,25 @@ pub(super) async fn enable(
     State(state): State<AppState>,
     path: Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    set_enabled(&state, path, true)
+    set_enabled(&state, path, true).await
 }
 
 pub(super) async fn disable(
     State(state): State<AppState>,
     path: Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    set_enabled(&state, path, false)
+    set_enabled(&state, path, false).await
 }
 
-fn set_enabled(
+async fn set_enabled(
     state: &AppState,
     path: Path<String>,
     enabled: bool,
 ) -> Result<Json<Done>, ApiError> {
     let found = state
         .store
-        .set_key_enabled(id(path, NO_SUCH_KEY)?, enabled)?;
+        .set_key_enabled(id(path, NO_SUCH_KEY)?, enabled)
+        .await?;
     found
         .then_some(Json(Done {}))
         .ok_or_else(|| ApiError::not_found(NO_SUCH_KEY))
@@ -92,9 +94,9 @@ pub(super) async fn set_limits(
     let id = id(path, NO_SUCH_KEY)?;
     let rules = rules(&new.limits)?;
     let missing = || ApiError::not_found(NO_SUCH_KEY);
-    let keys = state.store.list_keys()?;
+    let keys = state.store.list_keys().await?;
     let key = keys.iter().find(|key| key.id == id).ok_or_else(missing)?;
-    if !state.store.set_key_limits(id, &rules)? {
+    if !state.store.set_key_limits(id, &rules).await? {
         return Err(missing());
     }
     Ok(Json(Warnings {

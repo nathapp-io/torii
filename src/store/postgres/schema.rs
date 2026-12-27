@@ -1,0 +1,126 @@
+//! The PostgreSQL schema, its steps and the mark of which versions can use it.
+
+use sqlx::PgConnection;
+
+use crate::store::StoreError;
+
+/// Held while the steps are applied: "torii" in ASCII, so that it is not taken
+/// for another application's lock.
+pub(super) const SCHEMA_LOCK: i64 = 0x74_6f72_6969;
+
+/// Schema changes in order; entry `n` brings the database to `schema_version`
+/// n+1. Append only: released entries never change. Steps only add, so that an
+/// older version can go on using the database; a step that adds a restriction
+/// an older version would ignore must also raise `oldest_compatible`. A later
+/// index on a table that has rows must be built `CONCURRENTLY`, outside the
+/// transaction the steps run in, and the runner must be extended when the
+/// first one arrives.
+const MIGRATIONS: &[&str] = &[
+    // 1: what the SQLite schema holds after its step 4
+    r#"CREATE TABLE gateway_keys (
+        id        BIGINT  GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        label     TEXT    COLLATE "C" NOT NULL UNIQUE,
+        hash      BYTEA   NOT NULL UNIQUE,
+        providers TEXT,
+        enabled   BOOLEAN NOT NULL DEFAULT TRUE,
+        limits    TEXT
+    );
+    CREATE TABLE accounts (
+        id              BIGINT  GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        provider        TEXT    COLLATE "C" NOT NULL,
+        name            TEXT    COLLATE "C" NOT NULL,
+        kind            TEXT    NOT NULL,
+        secret          BYTEA   NOT NULL,
+        position        BIGINT  NOT NULL,
+        enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+        disabled_reason TEXT,
+        UNIQUE (provider, name)
+    );
+    CREATE TABLE ledger (
+        id                 BIGINT  GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        at                 BIGINT  NOT NULL,
+        key_id             BIGINT  NOT NULL,
+        tag                TEXT,
+        provider           TEXT    COLLATE "C" NOT NULL,
+        account_id         BIGINT,
+        wire               TEXT    NOT NULL,
+        model              TEXT,
+        status             INTEGER NOT NULL,
+        latency_ms         BIGINT  NOT NULL,
+        completed          BOOLEAN NOT NULL,
+        input_tokens       BIGINT,
+        output_tokens      BIGINT,
+        cache_read_tokens  BIGINT,
+        cache_write_tokens BIGINT,
+        cost_usd           DOUBLE PRECISION,
+        uid                TEXT    NOT NULL UNIQUE
+    );
+    -- Holds all that the totals of a key read, so that the check of a limit
+    -- can answer from the index for most rows. It may still have to visit the
+    -- table for the newest ones.
+    CREATE INDEX ledger_by_key ON ledger (key_id, at) INCLUDE (input_tokens,
+        output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, status, wire, uid);
+    CREATE INDEX ledger_by_time ON ledger (at);
+    CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO meta (name, value)
+    VALUES ('schema_version', '1'), ('oldest_compatible', '1');"#,
+];
+
+/// Applies the pending steps, all in one transaction that one process at a
+/// time holds.
+pub(super) async fn migrate(conn: &mut PgConnection) -> Result<(), StoreError> {
+    let mut tx = super::begin(conn).await?;
+    // Steps may run longer than a call's statements, and another process may
+    // hold the lock for as long as its steps take.
+    sqlx::raw_sql("SET LOCAL statement_timeout = 0; SET LOCAL lock_timeout = '30s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SCHEMA_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    // Only in the schema the tables are made in, not anywhere on the path.
+    let marked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_tables
+         WHERE schemaname = current_schema() AND tablename = 'meta')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let version = match marked {
+        true => mark(&mut tx, "schema_version").await?,
+        false => None,
+    }
+    .unwrap_or(0);
+    let Some(pending) = MIGRATIONS.get(version..) else {
+        // A newer version's database: use it as it is, or not at all.
+        let oldest = mark(&mut tx, "oldest_compatible").await?;
+        return if oldest.is_some_and(|oldest| oldest <= MIGRATIONS.len()) {
+            Ok(())
+        } else {
+            Err(StoreError::NewerSchema(
+                i64::try_from(version).unwrap_or(i64::MAX),
+            ))
+        };
+    };
+    for (sql, next) in pending.iter().copied().zip(version + 1..) {
+        sqlx::raw_sql(sql).execute(&mut *tx).await?;
+        sqlx::query("UPDATE meta SET value = $1 WHERE name = 'schema_version'")
+            .bind(next.to_string())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The number `meta` holds under `name`, if it holds one.
+async fn mark(conn: &mut PgConnection, name: &str) -> Result<Option<usize>, StoreError> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE name = $1")
+        .bind(name)
+        .fetch_optional(conn)
+        .await?;
+    Ok(value.and_then(|value| value.parse().ok()))
+}

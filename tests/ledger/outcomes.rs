@@ -7,13 +7,13 @@ use crate::{account_id, client, post, setup};
 #[tokio::test]
 async fn failover_writes_one_row_for_the_answering_account() {
     let (upstream, gateway, key) = setup().await;
-    gateway.account("prov", "two", "sk-two");
+    gateway.account("prov", "two", "sk-two").await;
     upstream.enqueue(Canned::new(429, &[], vec![]));
 
     assert_eq!(post(&gateway, &key, "/p/prov/v1/messages").await, 200);
 
-    let row = only(&gateway);
-    assert_eq!(row.account_id, Some(account_id(&gateway, "two")));
+    let row = only(&gateway).await;
+    assert_eq!(row.account_id, Some(account_id(&gateway, "two").await));
     assert_eq!(row.status, 200);
 }
 
@@ -25,9 +25,9 @@ async fn a_passed_on_upstream_error_writes_a_row() {
 
         assert_eq!(post(&gateway, &key, "/p/prov/v1/messages").await, status);
 
-        let row = only(&gateway);
+        let row = only(&gateway).await;
         assert_eq!(row.status, status);
-        assert_eq!(row.account_id, Some(account_id(&gateway, "one")));
+        assert_eq!(row.account_id, Some(account_id(&gateway, "one").await));
         assert!(row.completed);
     }
 }
@@ -35,14 +35,14 @@ async fn a_passed_on_upstream_error_writes_a_row() {
 #[tokio::test]
 async fn failed_attempts_without_a_reply_write_a_row_with_no_account() {
     let gateway = TestGateway::start("[providers.prov]\nbase_url = \"http://127.0.0.1:1\"\n").await;
-    gateway.account("prov", "one", "sk-one");
-    let key = gateway.key("caller");
+    gateway.account("prov", "one", "sk-one").await;
+    let key = gateway.key("caller").await;
 
     // The second finds the account resting and tries it all the same.
     assert_eq!(post(&gateway, &key, "/p/prov/v1/messages").await, 502);
     assert_eq!(post(&gateway, &key, "/p/prov/v1/messages").await, 502);
 
-    let found = rows(&gateway);
+    let found = rows(&gateway).await;
     let statuses: Vec<u16> = found.iter().map(|row| row.status).collect();
     assert_eq!(statuses, [502, 502]);
     for row in found {
@@ -59,6 +59,7 @@ async fn gateway_refusals_write_no_row() {
     let (_, restricted) = gateway
         .store
         .create_key("restricted", Some(&only_other))
+        .await
         .unwrap();
     let base = &gateway.base;
     let good: &[(&str, &str)] = &[("x-api-key", &key)];
@@ -73,7 +74,7 @@ async fn gateway_refusals_write_no_row() {
     assert_eq!(raw_request(base, query, good).await.0, 400);
     assert_eq!(raw_send(base, "TRACE", path, good).await.0, 405);
 
-    assert!(rows(&gateway).is_empty());
+    assert!(rows(&gateway).await.is_empty());
 }
 
 #[tokio::test]
@@ -94,7 +95,11 @@ async fn a_tag_is_cut_to_64_characters_and_dropped_with_control_characters() {
             .unwrap();
     }
 
-    let tags: Vec<Option<String>> = rows(&gateway).into_iter().map(|row| row.tag).collect();
+    let tags: Vec<Option<String>> = rows(&gateway)
+        .await
+        .into_iter()
+        .map(|row| row.tag)
+        .collect();
 
     assert_eq!(tags, [Some("a".repeat(63) + "é"), None]);
 }
@@ -102,13 +107,18 @@ async fn a_tag_is_cut_to_64_characters_and_dropped_with_control_characters() {
 #[tokio::test]
 async fn a_failed_ledger_write_does_not_affect_the_reply() {
     let (upstream, gateway, key) = setup().await;
-    rusqlite::Connection::open(gateway.home.path().join("gateway.db"))
-        .unwrap()
-        .execute_batch(
+    // A broken constraint on either database: an error about the row.
+    gateway
+        .db
+        .execute(
             "CREATE TRIGGER refuse BEFORE INSERT ON ledger
              BEGIN SELECT RAISE(FAIL, 'refused'); END;",
+            "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE check_violation; END $$;
+             CREATE TRIGGER refuse BEFORE INSERT ON ledger
+             FOR EACH ROW EXECUTE FUNCTION refuse();",
         )
-        .unwrap();
+        .await;
     upstream.enqueue(Canned::new(200, &[], vec![b"ok".to_vec()]));
 
     let reply = client()
@@ -120,5 +130,5 @@ async fn a_failed_ledger_write_does_not_affect_the_reply() {
 
     assert_eq!(reply.status(), 200);
     assert_eq!(reply.text().await.unwrap(), "ok");
-    assert!(rows(&gateway).is_empty());
+    assert!(rows(&gateway).await.is_empty());
 }

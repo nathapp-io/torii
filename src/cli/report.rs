@@ -17,7 +17,7 @@ pub struct UsageArgs {
 }
 
 pub(super) async fn status(client: &Client) -> Result<(), CliError> {
-    let status: Vec<StatusRow> = client.get("/status").await?;
+    let status: Vec<StatusRow> = client.get_report("/status").await?;
     let rows: Vec<_> = status
         .into_iter()
         .map(|row| {
@@ -41,7 +41,7 @@ pub(super) async fn usage(args: UsageArgs, client: &Client) -> Result<(), CliErr
         .append_pair("by", &args.by)
         .append_pair("since", &args.since)
         .finish();
-    let usage: Vec<UsageRow> = client.get(&format!("/usage?{query}")).await?;
+    let usage: Vec<UsageRow> = client.get_report(&format!("/usage?{query}")).await?;
     let rows: Vec<_> = usage
         .into_iter()
         .map(|row| {

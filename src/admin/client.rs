@@ -17,6 +17,9 @@ use tokio::net::UnixStream;
 use super::ErrorBody;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// For the replies that hold a report, which the gateway gives the database
+/// 60 s for, so that it is the gateway that says when that runs out.
+const REPORT_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -49,11 +52,17 @@ impl Client {
     }
 
     pub async fn get<T: DeserializeOwned>(&self, target: &str) -> Result<T, ClientError> {
-        self.call(Method::GET, target, Bytes::new()).await
+        self.call(Method::GET, target, Bytes::new(), TIMEOUT).await
+    }
+
+    /// `get` for a reply that holds a report, which may take far longer.
+    pub async fn get_report<T: DeserializeOwned>(&self, target: &str) -> Result<T, ClientError> {
+        self.call(Method::GET, target, Bytes::new(), REPORT_TIMEOUT)
+            .await
     }
 
     pub async fn post<T: DeserializeOwned>(&self, target: &str) -> Result<T, ClientError> {
-        self.call(Method::POST, target, Bytes::new()).await
+        self.call(Method::POST, target, Bytes::new(), TIMEOUT).await
     }
 
     pub async fn send<T: DeserializeOwned>(
@@ -63,7 +72,7 @@ impl Client {
         body: &impl Serialize,
     ) -> Result<T, ClientError> {
         let body = serde_json::to_vec(body).map_err(|error| self.not_answering(error))?;
-        self.call(method, target, body.into()).await
+        self.call(method, target, body.into(), TIMEOUT).await
     }
 
     fn not_answering(&self, reason: impl ToString) -> ClientError {
@@ -78,8 +87,9 @@ impl Client {
         method: Method,
         target: &str,
         body: Bytes,
+        within: Duration,
     ) -> Result<T, ClientError> {
-        tokio::time::timeout(TIMEOUT, self.exchange(method, target, body))
+        tokio::time::timeout(within, self.exchange(method, target, body))
             .await
             .map_err(|_| self.not_answering("timed out"))?
     }
@@ -122,5 +132,17 @@ impl Client {
         let refused: ErrorBody =
             serde_json::from_slice(&body).map_err(|error| self.not_answering(error))?;
         Err(ClientError::Refused(refused.error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_is_waited_for_longer_than_the_gateway_gives_it() {
+        // What the gateway may take: 1 s for the rows still waiting, the
+        // report's 60 s, and a few calls of 5 s beside it for `status`.
+        assert!(REPORT_TIMEOUT > Duration::from_secs(1 + 60 + 15));
     }
 }

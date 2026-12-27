@@ -1,11 +1,8 @@
-//! Reading the ledger straight from the database file.
+//! Reading the ledger straight from the database.
 
 use std::time::Duration;
 
-use rusqlite::Connection;
-use rusqlite::types::Value;
-
-use crate::common::TestGateway;
+use crate::common::{Cell, TestGateway};
 
 #[derive(Debug)]
 pub struct Row {
@@ -23,50 +20,51 @@ pub struct Row {
     pub cost_usd: Option<f64>,
 }
 
-fn open(gateway: &TestGateway) -> Connection {
-    Connection::open(gateway.home.path().join("gateway.db")).unwrap()
+/// Waits for the gateway to store the rows it has taken.
+async fn stored(gateway: &TestGateway) {
+    assert!(gateway.store.flush(Duration::from_secs(10)).await);
 }
 
-pub fn rows(gateway: &TestGateway) -> Vec<Row> {
-    let conn = open(gateway);
-    let mut statement = conn
-        .prepare(
-            "SELECT at, key_id, tag, provider, account_id, wire, model, status, latency_ms,
-                    completed, input_tokens, output_tokens, cache_read_tokens,
-                    cache_write_tokens, cost_usd
-             FROM ledger ORDER BY id",
-        )
-        .unwrap();
-    let rows = statement.query_map([], |row| {
-        Ok(Row {
-            at: row.get(0)?,
-            key_id: row.get(1)?,
-            tag: row.get(2)?,
-            provider: row.get(3)?,
-            account_id: row.get(4)?,
-            wire: row.get(5)?,
-            model: row.get(6)?,
-            status: row.get(7)?,
-            latency_ms: row.get(8)?,
-            completed: row.get(9)?,
-            tokens: [row.get(10)?, row.get(11)?, row.get(12)?, row.get(13)?],
-            cost_usd: row.get(14)?,
-        })
-    });
-    rows.unwrap().map(Result::unwrap).collect()
+pub async fn rows(gateway: &TestGateway) -> Vec<Row> {
+    stored(gateway).await;
+    let sql = "SELECT at, key_id, tag, provider, account_id, wire, model, status, latency_ms,
+                      completed, input_tokens, output_tokens, cache_read_tokens,
+                      cache_write_tokens, cost_usd
+               FROM ledger ORDER BY id";
+    let rows = gateway.db.rows(sql).await;
+    rows.iter().map(|cells| row(cells)).collect()
+}
+
+fn row(cells: &[Cell]) -> Row {
+    let number = |index: usize| cells[index].int().unwrap();
+    let text = |index: usize| cells[index].text().unwrap();
+    Row {
+        at: number(0),
+        key_id: number(1),
+        tag: cells[2].text(),
+        provider: text(3),
+        account_id: cells[4].int(),
+        wire: text(5),
+        model: cells[6].text(),
+        status: u16::try_from(number(7)).unwrap(),
+        latency_ms: number(8),
+        completed: number(9) != 0,
+        tokens: [10, 11, 12, 13].map(|index: usize| cells[index].int()),
+        cost_usd: cells[14].real(),
+    }
 }
 
 /// The one row there is.
-pub fn only(gateway: &TestGateway) -> Row {
-    let mut found = rows(gateway);
+pub async fn only(gateway: &TestGateway) -> Row {
+    let mut found = rows(gateway).await;
     assert_eq!(found.len(), 1, "{found:?}");
     found.remove(0)
 }
 
 /// Waits up to two seconds for `ready`.
-pub async fn within_two_seconds(ready: impl Fn() -> bool) {
+pub async fn within_two_seconds(ready: impl AsyncFn() -> bool) {
     let poll = async {
-        while !ready() {
+        while !ready().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
@@ -76,29 +74,7 @@ pub async fn within_two_seconds(ready: impl Fn() -> bool) {
 }
 
 /// Every text and blob value of every column of every table.
-pub fn dump(gateway: &TestGateway) -> Vec<Vec<u8>> {
-    let conn = open(gateway);
-    let tables: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    let mut values = Vec::new();
-    for table in tables {
-        let mut statement = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
-        let columns = statement.column_count();
-        let mut found = statement.query([]).unwrap();
-        while let Some(row) = found.next().unwrap() {
-            for column in 0..columns {
-                match row.get(column).unwrap() {
-                    Value::Text(text) => values.push(text.into_bytes()),
-                    Value::Blob(blob) => values.push(blob),
-                    _ => {}
-                }
-            }
-        }
-    }
-    values
+pub async fn dump(gateway: &TestGateway) -> Vec<Vec<u8>> {
+    stored(gateway).await;
+    gateway.db.every_text_and_blob().await
 }

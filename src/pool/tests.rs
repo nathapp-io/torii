@@ -4,6 +4,7 @@ use axum::http::header::{HeaderName, HeaderValue};
 
 use super::*;
 use crate::clock::ManualClock;
+use crate::testdb::TestDb;
 
 const RETRY_NONE: Outcome = Outcome::Quota { retry_after: None };
 
@@ -16,6 +17,8 @@ fn start() -> SystemTime {
 }
 
 struct Fixture {
+    /// Holds the database for as long as the store is used.
+    _db: TestDb,
     pool: Pool,
     store: Store,
     clock: Arc<ManualClock>,
@@ -23,14 +26,16 @@ struct Fixture {
     two: i64,
 }
 
-fn fixture() -> Fixture {
-    let store = Store::open_in_memory().unwrap();
-    let one = store.add_account("prov", "one", b"1").unwrap().id;
-    let two = store.add_account("prov", "two", b"2").unwrap().id;
+async fn fixture() -> Fixture {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let one = store.add_account("prov", "one", b"1").await.unwrap().id;
+    let two = store.add_account("prov", "two", b"2").await.unwrap().id;
     let clock = Arc::new(ManualClock::new(start()));
     Fixture {
         pool: Pool::new(store.clone(), clock.clone()),
         store,
+        _db: db,
         clock,
         one,
         two,
@@ -52,8 +57,8 @@ impl Fixture {
         self.pool.cooling_reason(self.one)
     }
 
-    fn names(&self) -> Vec<String> {
-        let candidates = self.pool.candidates("prov", None).unwrap();
+    async fn names(&self) -> Vec<String> {
+        let candidates = self.pool.candidates("prov", None).await.unwrap();
         candidates.into_iter().map(|account| account.name).collect()
     }
 }
@@ -140,9 +145,9 @@ fn classify_reads_the_retry_headers() {
     }
 }
 
-#[test]
-fn quota_backoff_doubles_to_the_ceiling() {
-    let f = fixture();
+#[tokio::test]
+async fn quota_backoff_doubles_to_the_ceiling() {
+    let f = fixture().await;
     for expected in [300, 600, 1200, 2400, 3600, 3600] {
         f.report(&RETRY_NONE);
         assert_eq!(f.cooling(), Some(seconds(expected)));
@@ -151,9 +156,9 @@ fn quota_backoff_doubles_to_the_ceiling() {
     }
 }
 
-#[test]
-fn ok_resets_the_backoff() {
-    let f = fixture();
+#[tokio::test]
+async fn ok_resets_the_backoff() {
+    let f = fixture().await;
     f.report(&RETRY_NONE);
     f.clock.advance(seconds(300));
 
@@ -163,9 +168,9 @@ fn ok_resets_the_backoff() {
     assert_eq!(f.cooling(), Some(seconds(300)));
 }
 
-#[test]
-fn retry_after_wins_over_backoff() {
-    let f = fixture();
+#[tokio::test]
+async fn retry_after_wins_over_backoff() {
+    let f = fixture().await;
     f.report(&RETRY_NONE);
     f.clock.advance(seconds(300));
 
@@ -177,9 +182,9 @@ fn retry_after_wins_over_backoff() {
     assert_eq!(f.cooling(), Some(seconds(3600)));
 }
 
-#[test]
-fn second_quota_report_while_cooling_is_ignored() {
-    let f = fixture();
+#[tokio::test]
+async fn second_quota_report_while_cooling_is_ignored() {
+    let f = fixture().await;
     f.report(&RETRY_NONE);
     f.clock.advance(seconds(10));
 
@@ -192,9 +197,9 @@ fn second_quota_report_while_cooling_is_ignored() {
     assert_eq!(f.cooling(), Some(seconds(600)));
 }
 
-#[test]
-fn transient_cools_for_30_seconds_and_never_shortens() {
-    let f = fixture();
+#[tokio::test]
+async fn transient_cools_for_30_seconds_and_never_shortens() {
+    let f = fixture().await;
     f.report(&Outcome::Transient);
     assert_eq!(f.cooling(), Some(seconds(30)));
     f.clock.advance(seconds(30));
@@ -205,9 +210,9 @@ fn transient_cools_for_30_seconds_and_never_shortens() {
     assert_eq!(f.cooling(), Some(seconds(300)));
 }
 
-#[test]
-fn other_changes_nothing_and_clear_forgets() {
-    let f = fixture();
+#[tokio::test]
+async fn other_changes_nothing_and_clear_forgets() {
+    let f = fixture().await;
     f.report(&Outcome::Other);
     assert_eq!(f.cooling(), None);
 
@@ -219,9 +224,9 @@ fn other_changes_nothing_and_clear_forgets() {
     assert_eq!(f.cooling(), Some(seconds(300)));
 }
 
-#[test]
-fn confirmed_rejection_cools_in_memory_only() {
-    let f = fixture();
+#[tokio::test]
+async fn confirmed_rejection_cools_in_memory_only() {
+    let f = fixture().await;
 
     f.report(&Outcome::AuthRejected);
     assert_eq!(f.cooling(), None);
@@ -229,17 +234,17 @@ fn confirmed_rejection_cools_in_memory_only() {
 
     assert_eq!(f.cooling(), Some(seconds(300)));
     assert_eq!(f.reason(), Some(CoolingReason::Rejected));
-    assert_eq!(f.names(), ["one", "two"]);
-    let stored = f.store.list_accounts(None).unwrap();
+    assert_eq!(f.names().await, ["one", "two"]);
+    let stored = f.store.list_accounts(None).await.unwrap();
     assert!(stored.iter().all(|account| account.enabled));
     f.clock.advance(seconds(300));
     assert_eq!(f.reason(), None);
-    assert_eq!(f.names(), ["one", "two"]);
+    assert_eq!(f.names().await, ["one", "two"]);
 }
 
-#[test]
-fn rejection_shares_the_quota_backoff_and_ok_resets_it() {
-    let f = fixture();
+#[tokio::test]
+async fn rejection_shares_the_quota_backoff_and_ok_resets_it() {
+    let f = fixture().await;
     let confirm = || f.pool.confirm_rejected(&[f.one]);
 
     confirm();
@@ -258,9 +263,9 @@ fn rejection_shares_the_quota_backoff_and_ok_resets_it() {
     assert_eq!(f.cooling(), Some(seconds(300)));
 }
 
-#[test]
-fn rejection_of_a_cooling_account_changes_nothing() {
-    let f = fixture();
+#[tokio::test]
+async fn rejection_of_a_cooling_account_changes_nothing() {
+    let f = fixture().await;
     f.report(&RETRY_NONE);
     f.clock.advance(seconds(10));
 
@@ -273,9 +278,9 @@ fn rejection_of_a_cooling_account_changes_nothing() {
     assert_eq!(f.cooling(), Some(seconds(600)));
 }
 
-#[test]
-fn the_reason_is_that_of_the_cooldown_that_started() {
-    let f = fixture();
+#[tokio::test]
+async fn the_reason_is_that_of_the_cooldown_that_started() {
+    let f = fixture().await;
     assert_eq!(f.reason(), None);
 
     f.report(&Outcome::Transient);
@@ -287,37 +292,43 @@ fn the_reason_is_that_of_the_cooldown_that_started() {
     assert_eq!(f.reason(), Some(CoolingReason::Quota));
 }
 
-#[test]
-fn candidates_put_resting_accounts_last_and_leave_out_disabled_ones() {
-    let f = fixture();
-    assert_eq!(f.names(), ["one", "two"]);
+#[tokio::test]
+async fn candidates_put_resting_accounts_last_and_leave_out_disabled_ones() {
+    let f = fixture().await;
+    assert_eq!(f.names().await, ["one", "two"]);
 
     f.report(&RETRY_NONE);
-    assert_eq!(f.names(), ["two", "one"]);
-    f.store.set_account_enabled(f.two, false, None).unwrap();
-    assert_eq!(f.names(), ["one"]);
-    f.store.set_account_enabled(f.one, false, None).unwrap();
-    assert!(f.names().is_empty());
-    assert!(f.pool.candidates("absent", None).unwrap().is_empty());
+    assert_eq!(f.names().await, ["two", "one"]);
+    f.store
+        .set_account_enabled(f.two, false, None)
+        .await
+        .unwrap();
+    assert_eq!(f.names().await, ["one"]);
+    f.store
+        .set_account_enabled(f.one, false, None)
+        .await
+        .unwrap();
+    assert!(f.names().await.is_empty());
+    assert!(f.pool.candidates("absent", None).await.unwrap().is_empty());
 }
 
-#[test]
-fn resting_accounts_are_ordered_by_the_soonest_end() {
-    let f = fixture();
-    let three = f.store.add_account("prov", "three", b"3").unwrap().id;
+#[tokio::test]
+async fn resting_accounts_are_ordered_by_the_soonest_end() {
+    let f = fixture().await;
+    let three = f.store.add_account("prov", "three", b"3").await.unwrap().id;
     f.report(&retry(Some(seconds(100))));
     f.pool.report(three, &retry(Some(seconds(50)))).unwrap();
 
-    assert_eq!(f.names(), ["two", "three", "one"]);
+    assert_eq!(f.names().await, ["two", "three", "one"]);
     f.pool.report(f.two, &retry(Some(seconds(200)))).unwrap();
-    assert_eq!(f.names(), ["three", "one", "two"]);
+    assert_eq!(f.names().await, ["three", "one", "two"]);
     f.clock.advance(seconds(100));
-    assert_eq!(f.names(), ["one", "three", "two"]);
+    assert_eq!(f.names().await, ["one", "three", "two"]);
 }
 
-#[test]
-fn ok_ends_a_cooldown() {
-    let f = fixture();
+#[tokio::test]
+async fn ok_ends_a_cooldown() {
+    let f = fixture().await;
     f.report(&RETRY_NONE);
 
     f.report(&Outcome::Ok);
@@ -332,23 +343,26 @@ fn session() -> SessionKey {
     session_key(&headers).unwrap()
 }
 
-#[test]
-fn a_bound_account_goes_first_unless_it_is_resting_or_disabled() {
-    let f = fixture();
-    let three = f.store.add_account("prov", "three", b"3").unwrap().id;
+#[tokio::test]
+async fn a_bound_account_goes_first_unless_it_is_resting_or_disabled() {
+    let f = fixture().await;
+    let three = f.store.add_account("prov", "three", b"3").await.unwrap().id;
     let session = session();
-    let names = || -> Vec<String> {
-        let found = f.pool.candidates("prov", Some(&session)).unwrap();
+    let names = async || -> Vec<String> {
+        let found = f.pool.candidates("prov", Some(&session)).await.unwrap();
         found.into_iter().map(|account| account.name).collect()
     };
-    assert_eq!(names(), ["one", "two", "three"]);
+    assert_eq!(names().await, ["one", "two", "three"]);
 
     f.pool.bind("prov", &session, three);
-    assert_eq!(names(), ["three", "one", "two"]);
+    assert_eq!(names().await, ["three", "one", "two"]);
     f.pool.report(three, &retry(Some(seconds(10)))).unwrap();
-    assert_eq!(names(), ["one", "two", "three"]);
+    assert_eq!(names().await, ["one", "two", "three"]);
     f.clock.advance(seconds(10));
-    assert_eq!(names(), ["three", "one", "two"]);
-    f.store.set_account_enabled(three, false, None).unwrap();
-    assert_eq!(names(), ["one", "two"]);
+    assert_eq!(names().await, ["three", "one", "two"]);
+    f.store
+        .set_account_enabled(three, false, None)
+        .await
+        .unwrap();
+    assert_eq!(names().await, ["one", "two"]);
 }

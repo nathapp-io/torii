@@ -26,9 +26,9 @@ pub(crate) async fn gateway_to(address: impl std::fmt::Display) -> (TestGateway,
 
 async fn with_two_accounts(providers: &str) -> (TestGateway, String) {
     let gateway = TestGateway::start(providers).await;
-    gateway.account("prov", "one", "sk-one");
-    gateway.account("prov", "two", "sk-two");
-    let key = gateway.key("caller");
+    gateway.account("prov", "one", "sk-one").await;
+    gateway.account("prov", "two", "sk-two").await;
+    let key = gateway.key("caller").await;
     (gateway, key)
 }
 
@@ -74,10 +74,11 @@ pub(crate) fn reply(status: u16) -> Canned {
     Canned::new(status, &[], vec![])
 }
 
-pub(crate) fn account(gateway: &TestGateway, name: &str) -> Account {
+pub(crate) async fn account(gateway: &TestGateway, name: &str) -> Account {
     gateway
         .store
         .list_accounts(None)
+        .await
         .unwrap()
         .into_iter()
         .find(|account| account.name == name)
@@ -299,11 +300,11 @@ async fn all_accounts_resting_still_tries_them_soonest_first_and_returns_the_pro
 async fn single_account_provider_always_reaches_upstream_while_resting() {
     let upstream = FakeUpstream::start().await;
     let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
-    gateway.account("prov", "one", "sk-one");
-    let key = gateway.key("caller");
+    gateway.account("prov", "one", "sk-one").await;
+    let key = gateway.key("caller").await;
     upstream.enqueue(reply(429));
     assert_eq!(status(&gateway, &key).await, 429);
-    let id = account(&gateway, "one").id;
+    let id = account(&gateway, "one").await.id;
     assert!(gateway.pool.cooling_until(id).is_some());
 
     assert_eq!(status(&gateway, &key).await, 200);
@@ -317,8 +318,12 @@ async fn single_account_provider_always_reaches_upstream_while_resting() {
 async fn all_accounts_disabled_is_503_no_account() {
     let (upstream, gateway, key) = setup().await;
     for name in ["one", "two"] {
-        let id = account(&gateway, name).id;
-        gateway.store.set_account_enabled(id, false, None).unwrap();
+        let id = account(&gateway, name).await.id;
+        gateway
+            .store
+            .set_account_enabled(id, false, None)
+            .await
+            .unwrap();
     }
 
     let got = call(&gateway, &key).await;

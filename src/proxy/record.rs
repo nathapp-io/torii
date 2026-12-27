@@ -1,5 +1,5 @@
 //! The ledger row of one request, filled in as the request goes along and
-//! written when it is dropped. So it is written once however the request ends,
+//! recorded when it is dropped. So it is written once however the request ends,
 //! also when the caller goes away before there is a reply.
 
 use std::time::SystemTime;
@@ -12,7 +12,7 @@ use super::stream::Finished;
 use crate::AppState;
 use crate::store::{LedgerRow, cost};
 use crate::usage::Usage;
-use crate::wire::Wire;
+use crate::wire::{GatewayErrorKind, Wire};
 
 /// The status recorded when the caller left before there was one.
 const CALLER_GONE: u16 = 499;
@@ -77,6 +77,8 @@ pub(super) struct Recorder {
     wire: Wire,
     completed: bool,
     usage: Usage,
+    /// Whether the request gets a row.
+    counted: bool,
 }
 
 impl Recorder {
@@ -89,6 +91,7 @@ impl Recorder {
             wire,
             completed: false,
             usage: Usage::default(),
+            counted: true,
         }
     }
 
@@ -115,8 +118,13 @@ impl Recorder {
             completed: self.completed,
             cost_usd: cost(&self.usage, price),
             usage: self.usage.clone(),
-            // The provider chose this text, so its length is bounded here.
-            model: model.map(|name| name.chars().take(MODEL_MAX_CHARS).collect()),
+            // The provider chose this text, so its length is bounded here, and
+            // NUL, which PostgreSQL text cannot hold, is taken out. The price
+            // above was looked up by the name as it came.
+            model: model.map(|name| {
+                let kept = name.chars().filter(|&c| c != '\0');
+                kept.take(MODEL_MAX_CHARS).collect()
+            }),
         }
     }
 
@@ -127,9 +135,12 @@ impl Recorder {
         self.log.status = status.as_u16();
     }
 
-    /// The gateway answers itself because no account brought a reply.
-    pub(super) fn refused(mut self, status: StatusCode) {
+    /// The gateway answers itself because no account brought a reply. When the
+    /// store could not be used before any account was tried, the request is
+    /// not counted, so that retries in an outage do not use up a limit.
+    pub(super) fn refused(mut self, kind: GatewayErrorKind, status: StatusCode) {
         self.log.status = status.as_u16();
+        self.counted = kind != GatewayErrorKind::StoreUnavailable || self.log.attempts > 0;
     }
 
     /// The reply body ended.
@@ -141,10 +152,8 @@ impl Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        let row = self.row();
-        // One short insert, so it is done here and not on the blocking pool.
-        if let Err(error) = self.state.store.record(&row) {
-            tracing::error!(%error, "cannot write the ledger");
+        if self.counted {
+            self.state.store.record(self.row());
         }
     }
 }

@@ -47,6 +47,15 @@ Put `~/.torii/bin` on your `PATH` to use the `torii` command.
 
 To run it by hand instead: `cargo run --release -- serve`.
 
+**The script runs torii on SQLite only.** It does not pass the database or
+master key variables to the service, and it rewrites the service file on each
+run, so an edit to that file does not last. For PostgreSQL, or for a key file of
+your own choosing, run `torii serve` under a service manager of your own with
+the variables set.
+
+Before upgrading a working installation, see
+[Going back to an older version](#going-back-to-an-older-version).
+
 The home directory is `~/.torii`, or `$TORII_HOME`, which must be an absolute
 path. Set it to the same value for the install script, the service and the CLI.
 Keep the path short: a Unix socket path has a length limit of about 100 bytes.
@@ -54,8 +63,8 @@ Keep the path short: a Unix socket path has a length limit of about 100 bytes.
 | File | Holds |
 |---|---|
 | `config.toml` | providers and prices, no secrets |
-| `gateway.db` | keys (hashed), accounts (secrets sealed), ledger |
-| `master.key` | the key that seals account secrets; if it is lost, add the accounts again |
+| `gateway.db` | keys (hashed), accounts (secrets sealed), ledger; not used with PostgreSQL |
+| `master.key` | the key that seals account secrets; keep a copy (see [Master key](#master-key)) |
 | `admin.sock` | the socket the CLI talks to, owner only |
 | `logs/` | service output; not rotated |
 
@@ -63,13 +72,212 @@ Keep the path short: a Unix socket path has a length limit of about 100 bytes.
 
 The CLI talks to the running gateway, so every command except `serve` needs it to
 be running. If the service does not stay up, read `~/.torii/logs/torii.err.log`;
-a bad config or a port in use makes launchd restart it over and over.
+a bad config, a port in use, a database that cannot be opened or a wrong master
+key makes launchd restart it over and over.
+
+## Databases
+
+torii keeps its data in SQLite, in `gateway.db` in the home directory, unless it
+is given a PostgreSQL server. SQLite needs no setup and is enough for one
+machine. Use PostgreSQL when the data should live on a database server, under
+that server's backups and access control. Several torii instances behind a load
+balancer are not supported yet: run one against a database.
+
+Data is not copied from one to the other. A new database starts empty: add the
+accounts and gateway keys again.
+
+`serve` reads these variables; an empty one counts as unset. The other commands
+talk to the running gateway and need none of them.
+
+| Variable | Meaning |
+|---|---|
+| `TORII_DATABASE_URL` | A `postgres://` address. |
+| `TORII_DATABASE_URL_FILE` | A file that holds the address, so that the password is not in the environment. Not together with the one above. |
+| `TORII_DATABASE_ALLOW_PLAINTEXT` | `true` permits an unencrypted connection to another machine. |
+| `TORII_MASTER_KEY_FILE` | The master key file, on either database (see [Master key](#master-key)). |
+
+### Setting up PostgreSQL
+
+PostgreSQL 17 is the tested version. torii makes its own tables, so its role must
+be able to create them; a database that the role owns does that. As a PostgreSQL
+administrator, in `psql`:
+
+```sql
+CREATE ROLE torii LOGIN;
+\password torii
+CREATE DATABASE torii OWNER torii;
+```
+
+`\password` asks for the password, which so stays out of the history.
+
+Then, on the torii machine, from a checkout of this repository. If the launchd
+service is installed, remove it first (see [Uninstall](#uninstall)): both would
+use the same home and port.
+
+```sh
+cargo build --release
+PATH="$PWD/target/release:$PATH"
+mkdir -p ~/.torii && chmod 700 ~/.torii
+
+# Then edit it: it names placeholder providers.
+[ -e ~/.torii/config.toml ] || cp config.example.toml ~/.torii/config.toml
+
+# Makes a key unless there is one. Safe to run again after a failure.
+[ -e ~/.torii/master.key ] || (umask 077
+  torii master-key new > ~/.torii/master.key.new &&
+    mv ~/.torii/master.key.new ~/.torii/master.key ||
+    rm -f ~/.torii/master.key.new)
+
+# An empty file that only you can read, for the address.
+(umask 077; touch ~/.torii/database-url)
+```
+
+Open `~/.torii/database-url` in an editor, so that the password does not reach
+the shell history, and put the address in it on one line:
+
+```text
+postgres://torii:PASSWORD@db.example.test:5432/torii
+```
+
+Then start torii:
+
+```sh
+TORII_DATABASE_URL_FILE=~/.torii/database-url torii serve
+```
+
+The line `listening` in the log says `database="postgresql"`.
+
+In the address, percent-encode characters such as `@ : / # ? %` in the user
+name and password. For a Unix socket, give its directory, percent-encoded, as
+the host: `postgres://torii:PASSWORD@%2Fvar%2Frun%2Fpostgresql/torii`. The
+settings torii accepts are `sslmode`, `sslrootcert`, `sslcert`, `sslkey`,
+`application_name`, `options[search_path]` and `host` (a socket directory); any
+other refuses the start. The `PG*` variables have no say over the host or the
+`sslmode` (`PGHOSTADDR`, when it holds an address, refuses the start). They can
+supply what the address leaves out, such as the password, and `PGSSLROOTCERT`
+counts as a root certificate.
+
+torii uses only a server that accepts writes, not a standby or a read-only one.
+Connection poolers that refuse start-up options do not work.
+
+### TLS
+
+| Server | `sslmode` when the address names none |
+|---|---|
+| this machine (`localhost`, `127.0.0.0/8`, `::1`, a Unix socket) | `prefer` |
+| another machine | `verify-full` |
+
+- `verify-full` checks the certificate and that it names the server.
+- `require` encrypts but does not check who answers.
+- `verify-ca` does not check the name. A root certificate you give is added to
+  the system's trusted roots, not put in their place, so `verify-ca` also
+  accepts any publicly trusted certificate.
+- `disable`, `allow` and `prefer` to another machine need
+  `TORII_DATABASE_ALLOW_PLAINTEXT=true`.
+- A root certificate (`sslrootcert` or `PGSSLROOTCERT`) is always used once
+  given: `require` then means `verify-full`, and `disable`, `allow` and `prefer`
+  are refused. A Unix socket has no TLS, and `sslrootcert` in its address is
+  refused.
+
+For a server whose certificate comes from a private certificate authority, name
+that authority's certificate in the address. The server's certificate must name
+the host as the address writes it:
+
+```text
+postgres://torii:PASSWORD@db.example.test:5432/torii?sslrootcert=/etc/torii/ca.pem
+```
+
+### When the database cannot be reached
+
+torii does not start without its database. Bringing a PostgreSQL schema up to
+date is given 60 s in all, of which at most 30 s waiting for another process that
+is doing it; then the start fails. While torii runs and the database cannot be
+reached or used:
+
+- requests that need it, and CLI commands, are answered 503 (see
+  [Account switching](#account-switching));
+- usage rows wait in memory, up to 10,000, and are stored when the database is
+  back; beyond that new rows are dropped and counted in the log;
+- **rows still waiting when torii stops or restarts are lost**, up to all
+  10,000, and they no longer count toward limits;
+- a shutdown may wait up to 5 seconds for waiting rows to be stored;
+- a change that was answered with the 503 may still have been made, so look
+  (`torii key list`, `torii account list`) before repeating it.
+
+Do not restart torii to get out of a database outage. It does not help: torii
+carries on by itself once the database is back, it cannot start without it, and
+the waiting rows would be lost.
+
+Also in normal running, a usage row is stored moments after its request, so a
+crash can lose the newest ones.
+
+### Database copies
+
+For SQLite, either stop torii and copy `gateway.db`, together with
+`gateway.db-wal` if there is one, or take a copy while it runs:
+
+```sh
+(umask 077; sqlite3 ~/.torii/gateway.db ".backup gateway-copy.db")
+```
+
+The copy holds the key hashes and sealed secrets; the `umask` keeps it readable
+by you only.
+
+A plain copy of `gateway.db` alone can miss the newest rows, which may still be
+in the `-wal` file. For PostgreSQL use the server's own tools.
+
+### Going back to an older version
+
+A version of torii from before PostgreSQL support cannot open a SQLite database
+that this version has opened. Before installing this version over such a one,
+stop torii and copy the database:
+
+```sh
+launchctl bootout gui/$(id -u)/io.torii
+cp ~/.torii/gateway.db ~/gateway.db.before-upgrade
+# Only if it exists:
+cp ~/.torii/gateway.db-wal ~/gateway.db.before-upgrade-wal
+```
+
+To go back, stop torii, remove `gateway.db`, `gateway.db-wal` and
+`gateway.db-shm`, put the copy back as `gateway.db` (and its `-wal` file as
+`gateway.db-wal`), and install the older version.
+
+Everything since the copy was made is lost, and a key or account disabled since
+then is enabled again: disable it once more.
+
+## Master key
+
+Account secrets are sealed with a 32-byte master key. It is read from the file
+named by `TORII_MASTER_KEY_FILE`, or else from `master.key` in the home.
+
+- A file named by the variable must exist; torii never creates it.
+- On SQLite, a missing `master.key` is made at start while there are no
+  accounts. On PostgreSQL torii never makes one.
+- `torii master-key new` prints a new key and stores nothing.
+- The file holds either the 32 bytes themselves or their standard base64, with
+  padding, as that command prints it.
+- It must be a file (a link to one is followed) that others cannot access and
+  that its group can at most read: `600`, `400`, `440` and `640` are accepted.
+
+The database remembers which key it was set up with. With another key torii
+refuses to start, except on a SQLite database without accounts, which takes the
+new one. So keep the same key: **if it is lost once there are accounts (on
+PostgreSQL, at any time), torii will not start on that database again**, and
+nothing resets this. You would start a new database and add the accounts and
+gateway keys anew. Keep a copy of the key, apart from the
+copies of the database.
+
+A database from before it remembered its key may hold accounts that the key at
+hand opens none of. torii then starts, with a warning, and refuses
+`torii account add`: put the right key back and restart.
 
 ## Config reference
 
 At a stop, requests in flight get 3 seconds to finish. Those still running are
 cut and recorded in the ledger as not completed. A second SIGINT or SIGTERM ends
-the wait at once.
+the wait at once. A torii that is still starting, for instance waiting for its
+database, stops at the first signal without finishing the start.
 
 The config is read at start. After changing it, restart the service:
 
@@ -136,6 +344,9 @@ torii status                  # each account, today's requests and tokens (UTC),
 torii usage --by key --since 24h   # key, provider, account, model or tag; <n>h or <n>d
 ```
 
+On PostgreSQL the report behind `torii usage` and `torii status` may take 60 s,
+where other calls to the database get 5 s.
+
 Account names and key labels are 1 to 64 of `a-z 0-9 . _ -`. Changes take effect
 at once. There is no command to delete an account or a key, or to replace an
 account's secret: add a new account and disable the old one.
@@ -145,8 +356,7 @@ header: each stays where it is until that account rests, is disabled, or the
 binding has been idle for an hour.
 
 An account whose stored secret the master key does not open is listed as
-`unreadable`, and `serve` logs how many there are. If `master.key` is missing
-while there are accounts, `serve` refuses to start instead of making a new key.
+`unreadable`, and `serve` logs how many there are.
 
 ## Account switching
 
@@ -172,11 +382,15 @@ reply unchanged.
 torii answers a forwarded request itself only:
 
 - 503, when the provider has no enabled account (or none whose stored secret can
-  be used);
+  be used), or when the database cannot be reached or used and no account has
+  replied yet;
 - 502, when no account produced any reply: the provider was unreachable or timed
   out;
 - 400, when the request body could not be read, and 500, when torii's own store
-  failed.
+  failed in another way.
+
+When an account has already replied and the database then fails before another
+can be tried, the caller gets that reply.
 
 No reply from a provider disables an account. An account is disabled permanently
 only by the operator, or when its stored secret is unusable. Rest periods are
@@ -291,7 +505,8 @@ Monday, from the first of the month.
 - A model without a configured price adds nothing toward cost limits.
 - Every forwarded request counts toward a requests limit, also one that no
   account could answer (502, 503). Requests refused before forwarding (see
-  below) are not counted.
+  below) are not counted, nor is one answered 503 because the database could not
+  be used before any account was tried.
 - A reached limit answers 429 with `retry-after`.
 
 `key create` and `key limit` print two warnings when they apply:
@@ -305,7 +520,8 @@ Monday, from the first of the month.
 
 ## Refused requests
 
-The gateway answers these itself, without calling a provider:
+The gateway answers these itself, without calling a provider (but see the
+database, last):
 
 - methods other than GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS: 405;
 - paths with `..` or `.` segments, encoded slashes or over-encoded characters,
@@ -314,7 +530,10 @@ The gateway answers these itself, without calling a provider:
   400;
 - a missing, unknown or disabled key: 401;
 - a provider the key may not use: 403; an unknown provider: 404;
-- a reached limit: 429.
+- a reached limit: 429;
+- a database that cannot be reached or used, so that a key, a limit or an
+  account cannot be read: 503. This can also follow an account that gave no
+  reply.
 
 After 5 bad keys from one address within 60 seconds, each further one from that
 address waits 1 second for its 401, until 60 seconds pass without one. A valid
@@ -337,11 +556,24 @@ Other lines report account failures and errors, by provider id and account id.
 No path, query string, header, tag, body, gateway key or account secret is
 logged.
 
-The ledger holds one row for each forwarded request: time, key id, tag, provider,
-account id, wire, model (as the reply names it), status, latency, whether the
-reply completed, input, output, cache read and cache write tokens, and cost.
-Unknown counts and costs are left empty, not zero. It never holds bodies, keys or
-secrets.
+The line written when `serve` starts listening names the database, `sqlite` or
+`postgresql`, never its address.
+
+The ledger holds one row for each forwarded request (see [Limits](#limits) for
+what is not counted): time, key id, tag, provider, account id, wire, model (as
+the reply names it), status, latency, whether the reply completed, input,
+output, cache read and cache write tokens, and cost. Unknown counts and costs
+are left empty, not zero. It never holds bodies, keys or secrets.
+
+## Tests
+
+```sh
+cargo test                  # on SQLite
+scripts/test-postgres.sh    # on PostgreSQL; needs Docker
+```
+
+The script starts a PostgreSQL server in a container of its own, runs
+`cargo test` with any arguments you give it, and removes the container.
 
 ## Uninstall
 
@@ -350,4 +582,13 @@ deploy/install-service.sh uninstall
 ```
 
 This stops the service and removes the plist and the installed binary. The home
-directory is left in place. Delete it to remove the keys, accounts and ledger.
+directory is left in place. With SQLite, delete it to remove the keys, accounts
+and ledger.
+
+With PostgreSQL they are in the database on the server, but the home directory
+still holds `master.key`, without which that database is useless. Copy the key
+somewhere safe before you delete the directory:
+
+```sh
+(umask 077; cp ~/.torii/master.key ~/torii-master.key.copy)
+```

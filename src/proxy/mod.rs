@@ -24,7 +24,7 @@ use crate::auth::{KeyHeader, extract_caller_key};
 use crate::config::{ProviderConfig, WireSetting};
 use crate::limits::{self, LimitRule};
 use crate::pool::session_key;
-use crate::store::{GatewayKey, StoreError};
+use crate::store::{FoundKey, GatewayKey, StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
 use crate::usage::UsageTap;
 use crate::wire::{GatewayErrorKind, Wire, detect, gateway_error};
 
@@ -73,6 +73,11 @@ impl Refusal {
 
 impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
+        // Never let through: keys and limits are not skipped or remembered.
+        if error.is_unavailable() {
+            log_unavailable(&error);
+            return Refusal::new(GatewayErrorKind::StoreUnavailable, UNAVAILABLE_MESSAGE);
+        }
         tracing::error!(%error, "store failed");
         Refusal::new(GatewayErrorKind::Internal, "the gateway store failed")
     }
@@ -117,8 +122,8 @@ pub async fn handle(
     // Only a configured id is logged: the caller chose the text in the path.
     let mut log = RequestLog::new(received, found.map(|found| found.id.clone()), wire);
     let admitted = async {
-        let caller = match authenticate(&state, &head.headers) {
-            Ok(caller) => caller,
+        let (found, header) = match authenticate(&state, &head.headers).await {
+            Ok(authenticated) => authenticated,
             Err(refusal) => {
                 // Set first: a caller may leave during the delay.
                 if refusal.kind == GatewayErrorKind::Unauthorized {
@@ -128,18 +133,19 @@ pub async fn handle(
                 return Err(Answer::from(refusal));
             }
         };
-        log.key_id = Some(caller.key.id);
-        let provider = permitted(&state, &caller.key, &provider)?;
+        let FoundKey { key, limits } = found;
+        log.key_id = Some(key.id);
+        let provider = permitted(&state, &key, &provider)?;
         let headers = forwarded_headers(provider, head.headers.clone());
         forwardable(&head.method, head.uri.query(), &headers)?;
         let rest = rest
             .map_err(|_| Refusal::new(GatewayErrorKind::BadRequest, "the path is not allowed"))?;
         // Before the body is read or an account is touched.
-        if let Some(refused) = over_limit(&state, caller.key.id, wire)? {
+        if let Some(refused) = over_limit(&state, key.id, limits, wire).await? {
             return Err(Answer::Ready(refused));
         }
         Ok(Admitted {
-            caller,
+            caller: Caller { key, header },
             provider,
             rest,
             headers,
@@ -185,18 +191,19 @@ async fn slow_down(state: &AppState, peer: SocketAddr, refusal: &Refusal) {
 }
 
 /// An unknown key, a disabled one and a missing one get the same answer.
-fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Caller, Refusal> {
+async fn authenticate(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(FoundKey, KeyHeader), Refusal> {
     let refused = || Refusal::new(GatewayErrorKind::Unauthorized, "invalid gateway key");
     let presented = extract_caller_key(headers).ok_or_else(refused)?;
-    let key = state
+    let found = state
         .store
-        .find_key(&presented.secret)?
-        .filter(|key| key.enabled)
+        .find_key(&presented.secret)
+        .await?
+        .filter(|found| found.key.enabled)
         .ok_or_else(refused)?;
-    Ok(Caller {
-        key,
-        header: presented.header,
-    })
+    Ok((found, presented.header))
 }
 
 /// The allow-list is checked first, so a restricted key cannot probe which
@@ -247,10 +254,15 @@ fn forwardable(method: &Method, query: Option<&str>, headers: &HeaderMap) -> Res
 
 /// The refusal of a key that has reached one of its limits. Nothing is recorded
 /// for it, so it does not count against the key.
-fn over_limit(state: &AppState, key_id: i64, wire: Wire) -> Result<Option<Response>, Refusal> {
-    let rules = state.store.key_limits(key_id)?;
+async fn over_limit(
+    state: &AppState,
+    key_id: i64,
+    limits: Result<Vec<LimitRule>, StoreError>,
+    wire: Wire,
+) -> Result<Option<Response>, Refusal> {
+    let rules = limits?;
     let now = state.clock.now();
-    let reached = limits::check(&state.store, key_id, &rules, now)?;
+    let reached = limits::check(&state.store, key_id, &rules, now).await?;
     Ok(reached.map(|rule| limit_reached(wire, &rule, now)))
 }
 
@@ -318,7 +330,7 @@ async fn relay(
         }
         Err(refusal) => {
             let response = gateway_error(wire, refusal.kind, refusal.message);
-            recorder.refused(response.status());
+            recorder.refused(refusal.kind, response.status());
             response
         }
     }
@@ -342,4 +354,20 @@ fn respond(reply: reqwest::Response, wire: Wire, recorder: Recorder) -> Response
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Cause;
+
+    #[test]
+    fn an_unusable_database_refuses_and_any_other_failure_is_the_gateways() {
+        let unavailable = Refusal::from(StoreError::Unavailable(Cause::TimedOut));
+        let failed = Refusal::from(StoreError::Poisoned);
+
+        assert_eq!(unavailable.kind, GatewayErrorKind::StoreUnavailable);
+        assert_eq!(unavailable.message, UNAVAILABLE_MESSAGE);
+        assert_eq!(failed.kind, GatewayErrorKind::Internal);
+    }
 }

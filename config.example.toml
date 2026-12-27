@@ -1,6 +1,8 @@
 # torii config. Copy to ~/.torii/config.toml (or $TORII_HOME/config.toml).
 # No secrets belong in this file: provider accounts are added with the CLI.
 # README.md describes every setting. Replace the example providers with yours.
+# The database and the master key file are not set here but by environment
+# variables: see "Databases" and "Master key" in README.md.
 
 # Data listener. This is the default; a LAN address is an explicit choice.
 listen = "127.0.0.1:8060"

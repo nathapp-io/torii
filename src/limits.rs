@@ -1,8 +1,7 @@
 //! Request, token and cost ceilings of a gateway key, per UTC calendar window.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -185,19 +184,20 @@ pub fn window_end(window: Window, now: SystemTime) -> SystemTime {
 /// The rule that refuses a request of this key at `now`, if any: of those at or
 /// over their ceiling, the one whose window ends last, so that a caller who
 /// waits for it is not refused again at once.
-pub fn check(
+pub async fn check(
     store: &Store,
     key_id: i64,
     rules: &[LimitRule],
     now: SystemTime,
 ) -> Result<Option<LimitRule>, StoreError> {
-    let mut used: HashMap<Window, Totals> = HashMap::new();
-    for rule in rules {
-        if let Entry::Vacant(unread) = used.entry(rule.window) {
-            let since = window_start(rule.window, now);
-            unread.insert(store.totals_for_key(key_id, since)?);
-        }
-    }
+    let windows: HashSet<Window> = rules.iter().map(|rule| rule.window).collect();
+    let windows: Vec<Window> = windows.into_iter().collect();
+    let since: Vec<SystemTime> = windows
+        .iter()
+        .map(|&window| window_start(window, now))
+        .collect();
+    let totals = store.totals_for_key(key_id, &since).await?;
+    let used: HashMap<Window, Totals> = windows.into_iter().zip(totals).collect();
     let reached = rules
         .iter()
         .filter(|rule| used.get(&rule.window).is_some_and(|t| rule.reached(t)))

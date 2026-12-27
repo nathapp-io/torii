@@ -15,7 +15,7 @@ use crate::AppState;
 use crate::auth::{KeyHeader, apply_credential};
 use crate::config::{AuthStyle, ProviderConfig};
 use crate::pool::{Outcome, SessionKey, classify_at};
-use crate::store::{Account, StoreError};
+use crate::store::{Account, StoreError, log_unrecorded};
 use crate::wire::GatewayErrorKind;
 
 const UNUSABLE_SECRET: &str = "stored secret is not usable as a header value";
@@ -61,12 +61,12 @@ pub(super) fn with_user_agent(provider: &ProviderConfig, mut headers: HeaderMap)
 /// cannot be used. A secret that opens but cannot be sent disables the account.
 /// One that does not open may mean the master key is wrong, which says nothing
 /// about the account, so nothing is stored.
-fn credentialed(
+async fn credentialed(
     state: &AppState,
     outbound: &Outbound<'_>,
     account: &Account,
 ) -> Result<Option<HeaderMap>, Refusal> {
-    let sealed = state.store.account_secret(account.id)?;
+    let sealed = state.store.account_secret(account.id).await?;
     let Ok(secret) = state.master.open(&sealed) else {
         tracing::error!(
             account_id = account.id,
@@ -90,7 +90,8 @@ fn credentialed(
     );
     let disabled = state
         .store
-        .set_account_enabled(account.id, false, Some(UNUSABLE_SECRET));
+        .set_account_enabled(account.id, false, Some(UNUSABLE_SECRET))
+        .await;
     log_failure(disabled.map(drop), &outbound.provider.id);
     Ok(None)
 }
@@ -98,7 +99,7 @@ fn credentialed(
 /// Recording what happened to an account must not cost the caller the reply.
 fn log_failure(recorded: Result<(), StoreError>, provider: &str) {
     if let Err(error) = recorded {
-        tracing::error!(provider, %error, "cannot record the account's state");
+        log_unrecorded(provider, &error);
     }
 }
 
@@ -160,7 +161,8 @@ async fn send(
 
 /// Tries the provider's accounts in order. Returns the first reply that does not
 /// count against its account, else the latest reply there was, with the id of the
-/// account that got it. Nothing has reached the caller at that point.
+/// account that got it, also when the store fails before the next account can be
+/// tried. Nothing has reached the caller at that point.
 pub(super) async fn run(
     state: &AppState,
     outbound: &Outbound<'_>,
@@ -176,12 +178,15 @@ pub(super) async fn run(
     let mut rejected = Vec::new();
 
     let session = outbound.session.as_ref();
-    for account in state.pool.candidates(provider, session)? {
+    for account in state.pool.candidates(provider, session).await? {
         if body.is_spent() {
             break;
         }
-        let Some(headers) = credentialed(state, outbound, &account)? else {
-            continue;
+        let headers = match credentialed(state, outbound, &account).await {
+            Ok(Some(headers)) => headers,
+            Ok(None) => continue,
+            // A reply in hand is not given up because the store then fails.
+            Err(refusal) => return last.ok_or(refusal),
         };
         let request = state
             .http

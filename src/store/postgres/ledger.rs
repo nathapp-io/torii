@@ -1,0 +1,166 @@
+//! The SQL of the usage ledger.
+
+use sqlx::postgres::PgRow;
+use sqlx::{AssertSqlSafe, Postgres as Db, QueryBuilder, Row};
+
+use super::errors::cancelled;
+use super::{Postgres, begin};
+use crate::store::ledger::{integer, millis};
+use crate::store::queue::Queued;
+use crate::store::{GroupBy, ReportRow, StoreError, Totals};
+
+/// The columns `totals` reads. A sum of `BIGINT` cannot overflow.
+const TOTALS: &str = "COUNT(*),
+    (COALESCE(SUM(l.input_tokens), 0) + COALESCE(SUM(l.output_tokens), 0)
+        + COALESCE(SUM(l.cache_read_tokens), 0)
+        + COALESCE(SUM(l.cache_write_tokens), 0))::double precision,
+    COALESCE(SUM(l.cost_usd), 0)::double precision,
+    COUNT(*) FILTER (WHERE l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque'
+        AND COALESCE(l.input_tokens, l.output_tokens,
+                     l.cache_read_tokens, l.cache_write_tokens) IS NULL)";
+
+impl Postgres {
+    /// Stores the rows, all or none, ignoring a uid that is already stored. One
+    /// statement, so that a distant server costs one round trip for them all.
+    pub(in crate::store) async fn insert_rows(&self, rows: &[Queued]) -> Result<(), StoreError> {
+        let rows = rows.to_vec();
+        self.run(move |conn| {
+            Box::pin(async move {
+                insert(&rows).build().execute(conn).await?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    /// `since` holds at least one time, in milliseconds. `except` lists the
+    /// uids to leave out.
+    pub(in crate::store) async fn totals_for_key(
+        &self,
+        key_id: i64,
+        since: Vec<i64>,
+        except: Vec<String>,
+    ) -> Result<Vec<Totals>, StoreError> {
+        // One select for each start, numbered to keep their order.
+        let selects: Vec<String> = (0..since.len())
+            .map(|n| {
+                let start = n + 3;
+                format!(
+                    "SELECT {TOTALS}, {n} AS n FROM ledger l
+                     WHERE l.key_id = $1 AND l.at >= ${start} AND l.uid NOT IN (SELECT unnest($2::text[]))"
+                )
+            })
+            .collect();
+        let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
+        self.run(move |conn| {
+            Box::pin(async move {
+                let query = sqlx::query(AssertSqlSafe(sql)).bind(key_id).bind(except);
+                let query = since.into_iter().fold(query, |query, at| query.bind(at));
+                let rows = query.fetch_all(conn).await?;
+                rows.iter().map(|row| totals(row, 0)).collect()
+            })
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn report(
+        &self,
+        by: GroupBy,
+        since: i64,
+    ) -> Result<Vec<ReportRow>, StoreError> {
+        // Fixed text only: nothing from a caller goes into the statement.
+        let (name, key) = match by {
+            GroupBy::Key => ("COALESCE(k.label, '#' || l.key_id)", "l.key_id, k.label"),
+            GroupBy::Provider => ("l.provider", "l.provider"),
+            GroupBy::Account => (
+                "COALESCE(a.provider || '/' || a.name, '#' || l.account_id, '-')",
+                "l.account_id, a.provider, a.name",
+            ),
+            GroupBy::Model => ("COALESCE(l.model, '-')", "l.model"),
+            GroupBy::Tag => ("COALESCE(l.tag, '-')", "l.tag"),
+        };
+        // Sorted by byte, whatever the database's locale.
+        let sql = format!(
+            "SELECT {name} COLLATE \"C\" AS name, {TOTALS}
+             FROM ledger l
+             LEFT JOIN gateway_keys k ON k.id = l.key_id
+             LEFT JOIN accounts a ON a.id = l.account_id
+             WHERE l.at >= $1
+             GROUP BY {key}
+             ORDER BY name"
+        );
+        let limits = self.limits();
+        let statement = limits.report.as_millis().to_string();
+        // As for other calls, the server gives up on the statement first, and
+        // so the connection stays usable.
+        let within = limits.report + limits.call.saturating_sub(limits.statement);
+        self.run_within(within, StoreError::ReportTimedOut, move |conn| {
+            Box::pin(async move {
+                let mut tx = begin(conn).await?;
+                // For this transaction only: the connection's own limit is
+                // back however the transaction ends.
+                sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+                    .bind(statement)
+                    .execute(&mut *tx)
+                    .await?;
+                let query = sqlx::query(AssertSqlSafe(sql)).bind(since);
+                let rows = query.fetch_all(&mut *tx).await;
+                let rows = rows.map_err(|error| match cancelled(&error) {
+                    true => StoreError::ReportTimedOut,
+                    false => error.into(),
+                })?;
+                tx.commit().await?;
+                rows.iter()
+                    .map(|row| {
+                        Ok(ReportRow {
+                            group: row.try_get(0)?,
+                            totals: totals(row, 1)?,
+                        })
+                    })
+                    .collect()
+            })
+        })
+        .await
+    }
+}
+
+/// The one statement that stores all the rows.
+fn insert(rows: &[Queued]) -> QueryBuilder<Db> {
+    let mut insert = QueryBuilder::<Db>::new(
+        "INSERT INTO ledger (at, key_id, tag, provider, account_id, wire, model, status,
+             latency_ms, completed, input_tokens, output_tokens, cache_read_tokens,
+             cache_write_tokens, cost_usd, uid) ",
+    );
+    insert.push_values(rows, |mut values, Queued { uid, row }| {
+        values
+            .push_bind(millis(row.at))
+            .push_bind(row.key_id)
+            .push_bind(row.tag.as_deref())
+            .push_bind(row.provider.as_str())
+            .push_bind(row.account_id)
+            .push_bind(row.wire.name())
+            .push_bind(row.model.as_deref())
+            .push_bind(i32::from(row.status))
+            .push_bind(integer(row.latency_ms))
+            .push_bind(row.completed)
+            .push_bind(row.usage.input.map(integer))
+            .push_bind(row.usage.output.map(integer))
+            .push_bind(row.usage.cache_read.map(integer))
+            .push_bind(row.usage.cache_write.map(integer))
+            .push_bind(row.cost_usd)
+            .push_bind(uid.as_str());
+    });
+    insert.push(" ON CONFLICT (uid) DO NOTHING");
+    insert
+}
+
+/// Reads the `TOTALS` columns, the first of them at `start`.
+fn totals(row: &PgRow, start: usize) -> Result<Totals, StoreError> {
+    let count = |column| row.try_get::<i64, _>(column).map(i64::unsigned_abs);
+    Ok(Totals {
+        requests: count(start)?,
+        tokens: row.try_get::<f64, _>(start + 1)? as u64,
+        cost_usd: row.try_get(start + 2)?,
+        unknown_usage: count(start + 3)?,
+    })
+}

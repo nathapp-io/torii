@@ -34,8 +34,8 @@ async fn timed(gateway: &TestGateway, peer: &str, key: &str) -> (StatusCode, Dur
 
 #[tokio::test]
 async fn repeated_bad_keys_are_slowed() {
-    let gateway = TestGateway::start("").await;
-    let key = gateway.key("caller");
+    let gateway = TestGateway::start_on_sqlite("").await;
+    let key = gateway.key("caller").await;
     tokio::time::pause();
     let second = Duration::from_secs(1);
 
@@ -72,8 +72,10 @@ async fn decision_route_round_trip() {
         upstream.addr
     );
     let gateway = TestGateway::start(&toml).await;
-    gateway.account("decision", "one", "sk-marker-decision");
-    let key = gateway.key("nax");
+    gateway
+        .account("decision", "one", "sk-marker-decision")
+        .await;
+    let key = gateway.key("nax").await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let route = "/t/nax-command-safety/v1/systemone";
     let sent = r#"{"command":  "ls"}"#;
@@ -124,4 +126,48 @@ async fn binds_loopback_by_default() {
     let bound = listener.local_addr().unwrap();
     assert_eq!(bound.ip().to_string(), "127.0.0.1");
     assert_ne!(bound.port(), 8060);
+}
+
+/// An address that leads nowhere: the error and the log say why and nothing of
+/// where.
+#[test]
+fn a_database_that_cannot_be_reached_is_not_named() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let port = closed.port().to_string();
+    let cases = [
+        (
+            "postgres://zz-user:zz-password@zz-host.invalid:6543/zz-database".to_string(),
+            "name lookup failed",
+        ),
+        (
+            format!("postgres://zz-user:zz-password@{closed}/zz-database"),
+            "connection refused",
+        ),
+        (
+            "postgres://zz-user:zz-password@zz-host.invalid/zz-database?zz-setting=zz-value"
+                .to_string(),
+            "a setting torii does not know",
+        ),
+    ];
+
+    for (url, cause) in cases {
+        let home = tempfile::TempDir::new().unwrap();
+        let config = home.path().join("config.toml");
+        std::fs::write(config, "listen = \"127.0.0.1:0\"").unwrap();
+        let output = assert_cmd::Command::from_std(common::torii_serve(home.path()))
+            .env("TORII_DATABASE_URL", &url)
+            .timeout(Duration::from_secs(10))
+            .output()
+            .unwrap();
+
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        assert!(text.contains(cause), "{cause}: {text}");
+        for hidden in ["zz-", "6543", "127.0.0.1", port.as_str()] {
+            assert!(!text.contains(hidden), "{hidden}: {text}");
+        }
+    }
 }

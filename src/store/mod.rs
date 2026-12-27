@@ -1,87 +1,86 @@
-//! SQLite store for gateway keys, provider accounts and the usage ledger.
+//! The store for gateway keys, provider accounts and the usage ledger. The
+//! rules are here and beside it; the SQL is in the backend.
 
 mod accounts;
 mod keys;
 mod ledger;
+mod master;
+mod outage;
+mod postgres;
+mod queue;
+mod sqlite;
 
-use std::fs::OpenOptions;
-use std::io::ErrorKind;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
-
-use rusqlite::{Connection, TransactionBehavior};
+use std::sync::Arc;
 
 pub use accounts::{Account, AccountKind};
-pub use keys::GatewayKey;
+pub use keys::{FoundKey, GatewayKey};
 pub use ledger::{GroupBy, LedgerRow, ReportRow, Totals, cost};
+pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unrecorded};
+pub use postgres::{PgTarget, TargetError};
 
-const DB_FILE_MODE: u32 = 0o600;
-
-/// Schema changes in order; entry `n` brings the database to `user_version` n+1.
-/// Append only: released entries never change.
-const MIGRATIONS: &[&str] = &[
-    // 1: gateway keys and provider accounts
-    "CREATE TABLE gateway_keys (
-        id        INTEGER PRIMARY KEY AUTOINCREMENT,
-        label     TEXT    NOT NULL UNIQUE,
-        hash      BLOB    NOT NULL UNIQUE,
-        providers TEXT,
-        enabled   INTEGER NOT NULL DEFAULT 1
-    );
-    CREATE TABLE accounts (
-        id              INTEGER PRIMARY KEY AUTOINCREMENT,
-        provider        TEXT    NOT NULL,
-        name            TEXT    NOT NULL,
-        kind            TEXT    NOT NULL,
-        secret          BLOB    NOT NULL,
-        position        INTEGER NOT NULL,
-        enabled         INTEGER NOT NULL DEFAULT 1,
-        disabled_reason TEXT,
-        UNIQUE (provider, name)
-    );",
-    // 2: the usage ledger
-    "CREATE TABLE ledger (
-        id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-        at                 INTEGER NOT NULL,
-        key_id             INTEGER NOT NULL,
-        tag                TEXT,
-        provider           TEXT    NOT NULL,
-        account_id         INTEGER,
-        wire               TEXT    NOT NULL,
-        model              TEXT,
-        status             INTEGER NOT NULL,
-        latency_ms         INTEGER NOT NULL,
-        completed          INTEGER NOT NULL,
-        input_tokens       INTEGER,
-        output_tokens      INTEGER,
-        cache_read_tokens  INTEGER,
-        cache_write_tokens INTEGER,
-        cost_usd           REAL
-    );
-    CREATE INDEX ledger_by_key ON ledger (key_id, at);
-    CREATE INDEX ledger_by_time ON ledger (at);",
-    // 3: each key's limit rules, as JSON; NULL when it has none. The limit
-    // check reads the ledger through `ledger_by_key` (key_id, at) of step 2.
-    "ALTER TABLE gateway_keys ADD COLUMN limits TEXT;",
-];
+/// Why the database cannot be reached: words of our own, which name no host,
+/// user or database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Cause {
+    #[error("connection refused")]
+    ConnectionRefused,
+    #[error("name lookup failed")]
+    NameLookup,
+    #[error("TLS failed")]
+    Tls,
+    #[error("timed out")]
+    TimedOut,
+    #[error("sign-in refused")]
+    SignInRefused,
+    #[error("the server does not accept writes")]
+    NoWrites,
+    #[error("the server is shutting down or starting")]
+    ShuttingDown,
+    #[error("no connection free")]
+    NoConnection,
+    #[error("other")]
+    Other,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("cannot create the database file: {0}")]
     Create(#[source] std::io::Error),
     #[error("database error: {0}")]
-    Database(#[from] rusqlite::Error),
+    Sqlite(#[from] rusqlite::Error),
+    /// Not a source: its words are shown only as `shown` allows.
+    #[error("database error: {}", postgres::shown(.0))]
+    Postgres(Arc<sqlx::Error>),
+    #[error("the database cannot be reached: {0}")]
+    Unavailable(Cause),
     #[error("the database lock is poisoned by an earlier panic")]
     Poisoned,
+    #[error("the database call was cancelled")]
+    Cancelled,
+    /// The same call would fail the same way again.
+    #[error("the database call failed unexpectedly")]
+    Panicked,
     #[error("database schema version {0} is not supported by this build")]
     NewerSchema(i64),
+    #[error("bringing the database schema up to date took too long")]
+    SchemaTimedOut,
+    #[error(
+        "the report did not finish in the time it is given; for `torii usage`, a shorter --since \
+         may help"
+    )]
+    ReportTimedOut,
     #[error("a key with that label already exists")]
     DuplicateLabel,
     #[error("that provider already has an account with that name")]
     DuplicateAccount,
     #[error("no such account")]
     NoSuchAccount,
+    #[error(
+        "the master key opens none of the stored accounts, so none can be added: restore the key \
+         they were added with and restart torii"
+    )]
+    MasterKeyUnknown,
     #[error("the new order must name each of the provider's accounts exactly once")]
     AccountOrder,
     #[error("stored provider list is not valid")]
@@ -92,158 +91,116 @@ pub enum StoreError {
     InvalidLimits,
 }
 
+impl StoreError {
+    /// Whether the same call may work later: true for everything but an error
+    /// about the row that was given or a panic over it, so that no outage,
+    /// known or not, costs a row.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            StoreError::Sqlite(error) => !sqlite::is_about_the_row(error),
+            StoreError::Postgres(error) => !postgres::is_about_the_row(error),
+            StoreError::Panicked => false,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
-    conn: Arc<Mutex<Connection>>,
+    backend: Arc<Backend>,
+    /// Usage rows not yet stored. Its writer ends with the last clone.
+    queue: Arc<queue::Queue>,
+}
+
+/// Where the data is kept.
+enum Backend {
+    Sqlite(sqlite::Sqlite),
+    Postgres(postgres::Postgres),
 }
 
 impl Store {
     /// Opens the database at `path`, first creating it readable by its owner
     /// only. SQLite gives its journal files the same mode.
-    pub fn open(path: &Path) -> Result<Store, StoreError> {
-        create_private(path).map_err(StoreError::Create)?;
-        Store::prepare(Connection::open(path)?)
+    pub async fn open(path: &Path) -> Result<Store, StoreError> {
+        let db = sqlite::Sqlite::open(path).await?;
+        Ok(Store::over(Backend::Sqlite(db)))
     }
 
-    pub fn open_in_memory() -> Result<Store, StoreError> {
-        Store::prepare(Connection::open_in_memory()?)
+    pub async fn open_in_memory() -> Result<Store, StoreError> {
+        let db = sqlite::Sqlite::open_in_memory().await?;
+        Ok(Store::over(Backend::Sqlite(db)))
     }
 
-    fn prepare(mut conn: Connection) -> Result<Store, StoreError> {
-        // An in-memory database ignores this and stays in `memory` mode.
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
-        migrate(&mut conn)?;
-        Ok(Store {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+    /// Opens the database on a PostgreSQL server, first bringing its schema up
+    /// to date.
+    pub async fn connect(target: PgTarget) -> Result<Store, StoreError> {
+        let db = postgres::Postgres::connect(target).await?;
+        Ok(Store::over(Backend::Postgres(db)))
     }
 
-    fn conn(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
-        self.conn.lock().map_err(|_| StoreError::Poisoned)
+    fn over(backend: Backend) -> Store {
+        let backend = Arc::new(backend);
+        Store {
+            queue: Arc::new(queue::Queue::over(backend.clone())),
+            backend,
+        }
     }
-}
-
-fn create_private(path: &Path) -> std::io::Result<()> {
-    let created = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(DB_FILE_MODE)
-        .open(path);
-    match created {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
-    // Immediate, so two processes opening at once cannot both apply a step.
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let pending = usize::try_from(version)
-        .ok()
-        .and_then(|applied| MIGRATIONS.get(applied..))
-        .ok_or(StoreError::NewerSchema(version))?;
-    for (sql, next) in pending.iter().zip(version + 1..) {
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", next)?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-/// Whether `error` is a UNIQUE constraint violation.
-fn is_unique_violation(error: &rusqlite::Error) -> bool {
-    error
-        .sqlite_error()
-        .is_some_and(|e| e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use tempfile::TempDir;
+    use rusqlite::{Connection, ffi};
 
-    fn pragma<T: rusqlite::types::FromSql>(store: &Store, name: &str) -> T {
-        let conn = store.conn().unwrap();
-        conn.pragma_query_value(None, name, |row| row.get(0))
-            .unwrap()
+    use super::StoreError;
+
+    fn code(code: i32) -> StoreError {
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None))
     }
 
     #[test]
-    fn migrations_are_idempotent() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("gateway.db");
-
-        let first = Store::open(&path).unwrap();
-        let (key, _) = first.create_key("kept", None).unwrap();
-        let version: i64 = pragma(&first, "user_version");
-        drop(first);
-        let second = Store::open(&path).unwrap();
-
-        assert_eq!(version, MIGRATIONS.len() as i64);
-        assert_eq!(pragma::<i64>(&second, "user_version"), version);
-        assert_eq!(second.list_keys().unwrap(), vec![key]);
-    }
-
-    #[test]
-    fn database_files_are_readable_by_the_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = TempDir::new().unwrap();
-        let store = Store::open(&tmp.path().join("gateway.db")).unwrap();
-        store.create_key("a", None).unwrap();
-
-        for name in ["gateway.db", "gateway.db-wal"] {
-            let metadata = std::fs::metadata(tmp.path().join(name)).unwrap();
-            assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "{name}");
+    fn only_an_error_about_the_row_itself_is_not_temporary() {
+        let of_the_row = [
+            code(ffi::SQLITE_CONSTRAINT),
+            code(ffi::SQLITE_CONSTRAINT_NOTNULL),
+            code(ffi::SQLITE_CONSTRAINT_TRIGGER),
+            code(ffi::SQLITE_MISMATCH),
+            code(ffi::SQLITE_TOOBIG),
+            StoreError::Sqlite(rusqlite::Error::ToSqlConversionFailure("bad".into())),
+            StoreError::Sqlite(rusqlite::Error::IntegralValueOutOfRange(0, 1)),
+        ];
+        for error in of_the_row {
+            assert!(!error.is_temporary(), "{error:?}");
+        }
+        let outages = [
+            ffi::SQLITE_BUSY,
+            ffi::SQLITE_LOCKED,
+            ffi::SQLITE_FULL,
+            ffi::SQLITE_IOERR,
+            ffi::SQLITE_READONLY,
+            ffi::SQLITE_CANTOPEN,
+            ffi::SQLITE_NOMEM,
+            ffi::SQLITE_CORRUPT,
+            ffi::SQLITE_ERROR,
+        ];
+        let others = [StoreError::Cancelled, StoreError::Poisoned];
+        for error in outages.map(code).into_iter().chain(others) {
+            assert!(error.is_temporary(), "{error:?}");
         }
     }
 
     #[test]
-    fn a_database_that_cannot_be_created_is_an_error() {
-        let tmp = TempDir::new().unwrap();
+    fn a_refusing_trigger_is_a_constraint_of_the_row() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t (a);
+             CREATE TRIGGER refuse BEFORE INSERT ON t BEGIN SELECT RAISE(FAIL, 'no'); END;",
+        )
+        .unwrap();
 
-        let result = Store::open(&tmp.path().join("absent/gateway.db"));
+        let error = conn.execute("INSERT INTO t VALUES (1)", []).unwrap_err();
 
-        assert!(matches!(result, Err(StoreError::Create(_))));
-    }
-
-    #[test]
-    fn file_store_uses_wal() {
-        let tmp = TempDir::new().unwrap();
-        let store = Store::open(&tmp.path().join("gateway.db")).unwrap();
-
-        assert_eq!(pragma::<String>(&store, "journal_mode"), "wal");
-    }
-
-    #[test]
-    fn a_database_from_a_newer_version_is_refused() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("gateway.db");
-        let store = Store::open(&path).unwrap();
-        store
-            .conn()
-            .unwrap()
-            .pragma_update(None, "user_version", 99)
-            .unwrap();
-        drop(store);
-
-        let result = Store::open(&path);
-
-        assert!(matches!(result, Err(StoreError::NewerSchema(99))));
-    }
-
-    #[test]
-    fn poisoned_lock_is_an_error_not_a_panic() {
-        let store = Store::open_in_memory().unwrap();
-        let clone = store.clone();
-        let panicked = std::thread::spawn(move || {
-            let _guard = clone.conn().unwrap();
-            panic!("poison the lock");
-        })
-        .join();
-
-        assert!(panicked.is_err());
-        assert!(matches!(store.list_keys(), Err(StoreError::Poisoned)));
+        let code = error.sqlite_error().unwrap().extended_code.get();
+        assert_eq!(code, ffi::SQLITE_CONSTRAINT_TRIGGER);
+        assert!(!StoreError::Sqlite(error).is_temporary());
     }
 }

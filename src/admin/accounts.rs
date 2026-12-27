@@ -25,8 +25,11 @@ pub(super) async fn add(
     check_name("name", &new.name)?;
     check_secret(&new.secret)?;
     let sealed = state.master.seal(new.secret.as_bytes());
-    let account = state.store.add_account(&new.provider, &new.name, &sealed)?;
-    Ok(Json(info(&state, account)?))
+    let account = state
+        .store
+        .add_account_under_known_key(&new.provider, &new.name, &sealed)
+        .await?;
+    Ok(Json(info(&state, account).await?))
 }
 
 /// Visible ASCII, with spaces only inside, so it can be sent as a header value
@@ -47,8 +50,8 @@ fn check_secret(secret: &str) -> Result<(), ApiError> {
 
 /// An account whose secret cannot be opened is `unreadable` whatever else it
 /// is, so that a wrong master key never looks healthy.
-pub(super) fn info(state: &AppState, account: Account) -> Result<AccountInfo, StoreError> {
-    let (kind, until, reason) = if !state.secret_opens(account.id)? {
+pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountInfo, StoreError> {
+    let (kind, until, reason) = if !state.secret_opens(account.id).await? {
         ("unreadable", None, Some(UNREADABLE.to_string()))
     } else if !account.enabled {
         ("disabled", None, account.disabled_reason)
@@ -84,9 +87,11 @@ fn rfc3339(time: SystemTime) -> String {
 pub(super) async fn list(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AccountInfo>>, ApiError> {
-    let accounts = state.store.list_accounts(None)?;
-    let listed = accounts.into_iter().map(|account| info(&state, account));
-    Ok(Json(listed.collect::<Result<_, _>>()?))
+    let mut listed = Vec::new();
+    for account in state.store.list_accounts(None).await? {
+        listed.push(info(&state, account).await?);
+    }
+    Ok(Json(listed))
 }
 
 /// Also forgets the account's cooldown.
@@ -95,10 +100,22 @@ pub(super) async fn enable(
     path: Path<String>,
 ) -> Result<Json<Done>, ApiError> {
     let id = id(path, NO_SUCH_ACCOUNT)?;
-    if !state.store.set_account_enabled(id, true, None)? {
+    // In a task of its own: a caller who leaves between the two must not
+    // leave the account enabled and still resting.
+    let change = tokio::spawn(async move {
+        let found = state.store.set_account_enabled(id, true, None).await?;
+        if found {
+            state.pool.clear(id);
+        }
+        Ok::<_, StoreError>(found)
+    });
+    let found = change.await.map_err(|error| match error.is_panic() {
+        true => StoreError::Panicked,
+        false => StoreError::Cancelled,
+    })??;
+    if !found {
         return Err(ApiError::not_found(NO_SUCH_ACCOUNT));
     }
-    state.pool.clear(id);
     Ok(Json(Done {}))
 }
 
@@ -109,7 +126,8 @@ pub(super) async fn disable(
     let id = id(path, NO_SUCH_ACCOUNT)?;
     if !state
         .store
-        .set_account_enabled(id, false, Some(BY_OPERATOR))?
+        .set_account_enabled(id, false, Some(BY_OPERATOR))
+        .await?
     {
         return Err(ApiError::not_found(NO_SUCH_ACCOUNT));
     }
@@ -124,6 +142,9 @@ pub(super) async fn order(
     if !state.config.providers.contains_key(&provider) {
         return Err(ApiError::not_found(UNKNOWN_PROVIDER));
     }
-    state.store.set_account_order(&provider, &new.names)?;
+    state.store.set_account_order(&provider, &new.names).await?;
     Ok(Json(Done {}))
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,23 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
+use crate::store::queue::{Queued, Sink};
+use crate::store::sqlite::TOTALS;
+use crate::testdb::TestDb;
+use rusqlite::{Connection, TransactionBehavior};
+
+/// Long enough for every row to be stored.
+const SOON: Duration = Duration::from_secs(10);
+
+async fn stored(store: &Store) {
+    assert!(store.flush(SOON).await);
+}
+
+/// The total from one start time.
+async fn total(store: &Store, key_id: i64, since: SystemTime) -> Totals {
+    let mut totals = store.totals_for_key(key_id, &[since]).await.unwrap();
+    totals.remove(0)
+}
 
 const PRICE: Price = Price {
     input: 1.0,
@@ -60,10 +77,11 @@ fn cost_is_none_without_price_or_without_usage() {
     assert_eq!(cost(&partial, Some(&PRICE)), Some(4.0));
 }
 
-#[test]
-fn totals_and_unknown_count() {
-    let store = Store::open_in_memory().unwrap();
-    assert_eq!(store.totals_for_key(1, at(0)).unwrap(), Totals::default());
+#[tokio::test]
+async fn totals_and_unknown_count() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    assert_eq!(total(&store, 1, at(0)).await, Totals::default());
     let known = LedgerRow {
         usage: tokens(1, 2, 3, 4),
         cost_usd: Some(0.5),
@@ -94,10 +112,14 @@ fn totals_and_unknown_count() {
         .iter()
         .chain(&failed)
     {
-        store.record(one).unwrap();
+        store.record(one.clone());
     }
 
-    let got = store.totals_for_key(1, at(0)).unwrap();
+    // The same from the queue as from the database.
+    let queued = total(&store, 1, at(0)).await;
+    stored(&store).await;
+    let got = total(&store, 1, at(0)).await;
+    assert_eq!(queued, got);
 
     let expected = Totals {
         requests: 10,
@@ -108,27 +130,51 @@ fn totals_and_unknown_count() {
     assert_eq!(got, expected);
 }
 
-#[test]
-fn a_count_too_large_for_the_database_does_not_break_the_totals() {
-    let store = Store::open_in_memory().unwrap();
+#[tokio::test]
+async fn totals_are_given_for_each_start_in_order() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    for seconds in [100, 200, 300] {
+        store.record(row(1, seconds));
+    }
+
+    let starts = [at(250), at(0), at(150)];
+    let queued = store.totals_for_key(1, &starts).await.unwrap();
+    stored(&store).await;
+    let totals = store.totals_for_key(1, &starts).await.unwrap();
+    assert_eq!(queued, totals);
+
+    let requests: Vec<u64> = totals.iter().map(|t| t.requests).collect();
+    assert_eq!(requests, [1, 3, 2]);
+    assert!(store.totals_for_key(1, &[]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_count_too_large_for_the_database_does_not_break_the_totals() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
     let huge = LedgerRow {
         usage: tokens(u64::MAX, u64::MAX, 0, 0),
         ..row(1, 100)
     };
-    store.record(&huge).unwrap();
-    store.record(&huge).unwrap();
+    store.record(huge.clone());
+    store.record(huge);
 
-    let got = store.totals_for_key(1, at(0)).unwrap();
+    let queued = total(&store, 1, at(0)).await;
+    stored(&store).await;
+    let got = total(&store, 1, at(0)).await;
+    assert_eq!(queued, got);
 
     assert_eq!(got.tokens, u64::MAX);
 }
 
-#[test]
-fn report_groups_by_each_dimension_and_respects_since() {
-    let store = Store::open_in_memory().unwrap();
-    let (alice, _) = store.create_key("alice", None).unwrap();
-    let (bob, _) = store.create_key("bob", None).unwrap();
-    let account = store.add_account("prov", "one", b"sealed").unwrap();
+#[tokio::test]
+async fn report_groups_by_each_dimension_and_respects_since() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let (alice, _) = store.create_key("alice", None).await.unwrap();
+    let (bob, _) = store.create_key("bob", None).await.unwrap();
+    let account = store.add_account("prov", "one", b"sealed").await.unwrap();
     let full = |key: i64, seconds| LedgerRow {
         account_id: Some(account.id),
         model: Some("m".to_string()),
@@ -146,11 +192,11 @@ fn report_groups_by_each_dimension_and_respects_since() {
     };
     // Before `since`, so in no group.
     for one in [full(alice.id, 99), full(alice.id, 100), other, gone] {
-        store.record(&one).unwrap();
+        store.record(one);
     }
 
-    let groups = |by| -> Vec<(String, u64)> {
-        let rows = store.report(by, at(100)).unwrap();
+    let groups = async |by| -> Vec<(String, u64)> {
+        let rows = store.report(by, at(100)).await.unwrap();
         rows.into_iter()
             .map(|row| (row.group, row.totals.requests))
             .collect()
@@ -159,22 +205,25 @@ fn report_groups_by_each_dimension_and_respects_since() {
     let pairs = |list: &[(&str, u64)]| -> Vec<(String, u64)> {
         list.iter().map(|(g, n)| (g.to_string(), *n)).collect()
     };
-    assert_eq!(groups(GroupBy::Key), pairs(&[("alice", 1), ("bob", 2)]));
     assert_eq!(
-        groups(GroupBy::Provider),
+        groups(GroupBy::Key).await,
+        pairs(&[("alice", 1), ("bob", 2)])
+    );
+    assert_eq!(
+        groups(GroupBy::Provider).await,
         pairs(&[("other", 1), ("prov", 2)])
     );
     assert_eq!(
-        groups(GroupBy::Account),
+        groups(GroupBy::Account).await,
         pairs(&[("#99", 1), ("-", 1), ("prov/one", 1)])
     );
-    assert_eq!(groups(GroupBy::Model), pairs(&[("-", 2), ("m", 1)]));
-    assert_eq!(groups(GroupBy::Tag), pairs(&[("-", 2), ("t", 1)]));
+    assert_eq!(groups(GroupBy::Model).await, pairs(&[("-", 2), ("m", 1)]));
+    assert_eq!(groups(GroupBy::Tag).await, pairs(&[("-", 2), ("t", 1)]));
 }
 
-#[test]
-fn totals_for_a_key_use_the_key_and_time_index() {
-    let store = Store::open_in_memory().unwrap();
+#[tokio::test]
+async fn sqlite_totals_for_a_key_use_the_key_and_time_index() {
+    let store = Store::open_in_memory().await.unwrap();
     let conn = store.conn().unwrap();
     let sql = format!(
         "EXPLAIN QUERY PLAN SELECT {TOTALS} FROM ledger l WHERE l.key_id = 1 AND l.at >= 0"
@@ -183,4 +232,131 @@ fn totals_for_a_key_use_the_key_and_time_index() {
     let plan: String = conn.query_row(&sql, [], |row| row.get(3)).unwrap();
 
     assert!(plan.contains("USING INDEX ledger_by_key"), "{plan}");
+}
+
+/// The rows of the ledger, read past the queue.
+fn count(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM ledger", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_row_that_a_sqlite_lock_holds_back_counts_before_it_is_stored() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let path = tmp.path().join("gateway.db");
+    let store = Store::open(&path).await.unwrap();
+    let mut other = Connection::open(&path).unwrap();
+    let lock = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let started = std::time::Instant::now();
+
+    store.record(row(1, 100));
+    // Time for the writer to meet the lock.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert_eq!(total(&store, 1, at(0)).await.requests, 1);
+    assert_eq!(count(&lock), 0);
+    // A writer that waited for the lock would have held up that read.
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // Other calls still wait for a lock as before, though the insert failed.
+    assert_eq!(busy_wait(&store), 5_000);
+    lock.rollback().unwrap();
+    stored(&store).await;
+    assert_eq!(total(&store, 1, at(0)).await.requests, 1);
+    assert_eq!(count(&other), 1);
+    assert_eq!(busy_wait(&store), 5_000);
+}
+
+fn busy_wait(store: &Store) -> i64 {
+    let conn = store.conn().unwrap();
+    conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_read_only_sqlite_database_keeps_the_rows_until_it_can_be_written() {
+    let store = Store::open_in_memory().await.unwrap();
+    let set = |sql| store.conn().unwrap().execute_batch(sql).unwrap();
+    set("PRAGMA query_only = ON");
+
+    store.record(row(1, 100));
+
+    assert!(!store.flush(Duration::from_millis(500)).await);
+    assert_eq!(count(&store.conn().unwrap()), 0);
+    assert_eq!(total(&store, 1, at(0)).await.requests, 1);
+    set("PRAGMA query_only = OFF");
+    stored(&store).await;
+    assert_eq!(count(&store.conn().unwrap()), 1);
+}
+
+#[tokio::test]
+async fn a_row_stored_under_a_sqlite_lock_and_not_yet_confirmed_counts_once() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let path = tmp.path().join("gateway.db");
+    let store = Store::open(&path).await.unwrap();
+    let mut other = Connection::open(&path).unwrap();
+    let lock = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    store.record(row(1, 100));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let uid = store.queue.waiting_for(1)[0].0.clone();
+
+    // The row reaches the database while it is still in the queue: nothing
+    // awaits between the commit and the copy of the queue.
+    lock.execute(
+        "INSERT INTO ledger (at, key_id, provider, wire, status, latency_ms, completed, uid)
+         VALUES (100000, 1, 'prov', 'anthropic-messages', 200, 5, 1, ?1)",
+        [uid],
+    )
+    .unwrap();
+    lock.commit().unwrap();
+
+    assert_eq!(total(&store, 1, at(0)).await.requests, 1);
+    stored(&store).await;
+    assert_eq!(total(&store, 1, at(0)).await.requests, 1);
+    assert_eq!(count(&other), 1);
+}
+
+#[tokio::test]
+async fn a_report_waits_for_the_rows_just_recorded() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+
+    store.record(row(1, 100));
+    let rows = store.report(GroupBy::Key, at(0)).await.unwrap();
+
+    assert_eq!(rows.len(), 1);
+}
+
+#[tokio::test]
+async fn a_row_left_out_by_uid_leaves_the_others_counted() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let queued = |uid: &str| Queued {
+        uid: uid.to_string(),
+        row: row(1, 100),
+    };
+    let rows = [queued("a"), queued("b")];
+    // Twice, as after a failure that came after the commit.
+    store.backend.insert_rows(&rows).await.unwrap();
+    store.backend.insert_rows(&rows).await.unwrap();
+    // A row from before there were uids, which only SQLite holds.
+    let older = u64::from(!db.is_postgres());
+    if !db.is_postgres() {
+        let insert =
+            "INSERT INTO ledger (at, key_id, provider, wire, status, latency_ms, completed)
+             VALUES (100000, 1, 'prov', 'opaque', 200, 1, 1)";
+        db.execute(insert, insert).await;
+    }
+
+    let except = vec!["a".to_string()];
+    let totals = match &*store.backend {
+        Backend::Sqlite(backend) => backend.totals_for_key(1, vec![0], except).await,
+        Backend::Postgres(backend) => backend.totals_for_key(1, vec![0], except).await,
+    };
+
+    assert_eq!(totals.unwrap()[0].requests, 1 + older);
+    assert_eq!(total(&store, 1, at(0)).await.requests, 2 + older);
 }

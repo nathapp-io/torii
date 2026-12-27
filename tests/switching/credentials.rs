@@ -14,7 +14,7 @@ async fn confirmed_401_cools_the_account_and_never_disables_it() {
 
     assert_eq!(status(&gateway, &key).await, 200);
 
-    let one = account(&gateway, "one");
+    let one = account(&gateway, "one").await;
     assert!(one.enabled);
     assert_eq!(one.disabled_reason, None);
     assert_eq!(
@@ -45,8 +45,8 @@ async fn all_accounts_401_disables_none_and_returns_the_401() {
 
     assert_eq!(got.status(), 401);
     assert_eq!(got.text().await.unwrap(), "second");
-    assert!(account(&gateway, "one").enabled);
-    assert!(account(&gateway, "two").enabled);
+    assert!(account(&gateway, "one").await.enabled);
+    assert!(account(&gateway, "two").await.enabled);
     // Unconfirmed, so it is not cooled either.
     assert_eq!(status(&gateway, &key).await, 200);
     assert_eq!(secrets(&upstream), ["sk-one", "sk-two", "sk-one"]);
@@ -60,7 +60,7 @@ async fn a_401_is_not_confirmed_by_a_later_reply_that_is_not_a_success() {
         upstream.enqueue(reply(later));
 
         assert_eq!(status(&gateway, &key).await, later, "{later}");
-        assert!(account(&gateway, "one").enabled, "{later}");
+        assert!(account(&gateway, "one").await.enabled, "{later}");
     }
 }
 
@@ -68,13 +68,13 @@ async fn a_401_is_not_confirmed_by_a_later_reply_that_is_not_a_success() {
 async fn single_account_401_is_not_disabled() {
     let upstream = FakeUpstream::start().await;
     let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
-    gateway.account("prov", "one", "sk-one");
-    let key = gateway.key("caller");
+    gateway.account("prov", "one", "sk-one").await;
+    let key = gateway.key("caller").await;
     upstream.enqueue(reply(401));
 
     assert_eq!(status(&gateway, &key).await, 401);
 
-    assert!(account(&gateway, "one").enabled);
+    assert!(account(&gateway, "one").await.enabled);
     assert_eq!(status(&gateway, &key).await, 200);
 }
 
@@ -88,26 +88,30 @@ async fn returns_403_unchanged_without_retry_or_state_change() {
     assert_eq!(got.status(), 403);
     assert_eq!(got.headers()["x-n"], "no");
     assert_eq!(got.text().await.unwrap(), "denied");
-    assert!(account(&gateway, "one").enabled);
+    assert!(account(&gateway, "one").await.enabled);
     assert_eq!(status(&gateway, &key).await, 200);
     assert_eq!(secrets(&upstream), ["sk-one", "sk-one"]);
 }
 
 /// Makes every later change to an account fail in the store.
-fn refuse_account_updates(gateway: &TestGateway) {
-    rusqlite::Connection::open(gateway.home.path().join("gateway.db"))
-        .unwrap()
-        .execute_batch(
+async fn refuse_account_updates(gateway: &TestGateway) {
+    gateway
+        .db
+        .execute(
             "CREATE TRIGGER refuse BEFORE UPDATE ON accounts
              BEGIN SELECT RAISE(FAIL, 'refused'); END;",
+            "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE check_violation; END $$;
+             CREATE TRIGGER refuse BEFORE UPDATE ON accounts
+             FOR EACH ROW EXECUTE FUNCTION refuse();",
         )
-        .unwrap();
+        .await;
 }
 
 #[tokio::test]
 async fn a_confirmed_401_does_not_need_a_writable_store() {
     let (upstream, gateway, key) = setup().await;
-    refuse_account_updates(&gateway);
+    refuse_account_updates(&gateway).await;
     upstream.enqueue(reply(401));
 
     assert_eq!(status(&gateway, &key).await, 200);
@@ -118,10 +122,10 @@ async fn a_confirmed_401_does_not_need_a_writable_store() {
 async fn a_failed_disable_of_an_unusable_secret_still_fails_over() {
     let upstream = FakeUpstream::start().await;
     let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
-    gateway.account("prov", "broken", "sk-bad\nvalue");
-    gateway.account("prov", "two", "sk-two");
-    let key = gateway.key("caller");
-    refuse_account_updates(&gateway);
+    gateway.account("prov", "broken", "sk-bad\nvalue").await;
+    gateway.account("prov", "two", "sk-two").await;
+    let key = gateway.key("caller").await;
+    refuse_account_updates(&gateway).await;
 
     assert_eq!(status(&gateway, &key).await, 200);
     assert_eq!(secrets(&upstream), ["sk-two"]);
@@ -131,14 +135,14 @@ async fn a_failed_disable_of_an_unusable_secret_still_fails_over() {
 async fn account_with_unusable_secret_is_disabled_and_next_one_answers() {
     let upstream = FakeUpstream::start().await;
     let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
-    gateway.account("prov", "newline", "sk-bad\nvalue");
-    gateway.account("prov", "two", "sk-two");
-    let key = gateway.key("caller");
+    gateway.account("prov", "newline", "sk-bad\nvalue").await;
+    gateway.account("prov", "two", "sk-two").await;
+    let key = gateway.key("caller").await;
 
     assert_eq!(status(&gateway, &key).await, 200);
 
     assert_eq!(secrets(&upstream), ["sk-two"]);
-    let found = account(&gateway, "newline");
+    let found = account(&gateway, "newline").await;
     assert!(!found.enabled);
     assert_eq!(
         found.disabled_reason.as_deref(),
@@ -150,9 +154,9 @@ async fn account_with_unusable_secret_is_disabled_and_next_one_answers() {
 async fn unopenable_secret_skips_the_account_without_disabling_it() {
     let upstream = FakeUpstream::start().await;
     let gateway = TestGateway::start(&toml(upstream.addr, "")).await;
-    gateway.account("prov", "one", "sk-one");
-    gateway.account("prov", "two", "sk-two");
-    let key = gateway.key("caller");
+    gateway.account("prov", "one", "sk-one").await;
+    gateway.account("prov", "two", "sk-two").await;
+    let key = gateway.key("caller").await;
     // The restarted gateway makes itself a new master key.
     std::fs::remove_file(gateway.home.path().join("master.key")).unwrap();
     let gateway = gateway.restart().await;
@@ -163,7 +167,7 @@ async fn unopenable_secret_skips_the_account_without_disabling_it() {
     assert!(got.text().await.unwrap().contains("gateway_no_account"));
     assert!(upstream.seen().is_empty());
     for name in ["one", "two"] {
-        let found = account(&gateway, name);
+        let found = account(&gateway, name).await;
         assert!(found.enabled, "{name}");
         assert_eq!(found.disabled_reason, None, "{name}");
     }

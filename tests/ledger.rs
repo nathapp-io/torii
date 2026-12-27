@@ -42,8 +42,8 @@ pub(crate) async fn setup() -> (FakeUpstream, TestGateway, String) {
         upstream.addr
     );
     let gateway = TestGateway::start(&toml).await;
-    gateway.account("prov", "one", "sk-marker");
-    let key = gateway.key("caller");
+    gateway.account("prov", "one", "sk-marker").await;
+    let key = gateway.key("caller").await;
     (upstream, gateway, key)
 }
 
@@ -65,8 +65,8 @@ pub(crate) async fn post(gateway: &TestGateway, key: &str, path: &str) -> u16 {
     status
 }
 
-pub(crate) fn account_id(gateway: &TestGateway, name: &str) -> i64 {
-    let accounts = gateway.store.list_accounts(None).unwrap();
+pub(crate) async fn account_id(gateway: &TestGateway, name: &str) -> i64 {
+    let accounts = gateway.store.list_accounts(None).await.unwrap();
     accounts.iter().find(|a| a.name == name).unwrap().id
 }
 
@@ -91,12 +91,12 @@ async fn records_a_streamed_anthropic_request() {
         .unwrap();
     reply.bytes().await.unwrap();
 
-    let row = only(&gateway);
+    let row = only(&gateway).await;
     assert_eq!(row.at, 1_800_000_000_000);
-    assert_eq!(row.key_id, gateway.store.list_keys().unwrap()[0].id);
+    assert_eq!(row.key_id, gateway.store.list_keys().await.unwrap()[0].id);
     assert_eq!(row.tag.as_deref(), Some("feat-x"));
     assert_eq!(row.provider, "prov");
-    assert_eq!(row.account_id, Some(account_id(&gateway, "one")));
+    assert_eq!(row.account_id, Some(account_id(&gateway, "one").await));
     assert_eq!(row.wire, "anthropic-messages");
     assert_eq!(row.model.as_deref(), Some("claude-x"));
     assert_eq!(row.status, 200);
@@ -115,7 +115,7 @@ async fn records_unknown_usage_for_chat_stream_without_usage() {
 
     post(&gateway, &key, "/p/prov/v1/chat/completions").await;
 
-    let row = only(&gateway);
+    let row = only(&gateway).await;
     assert_eq!(row.wire, "openai-chat");
     assert_eq!(row.model.as_deref(), Some("m"));
     assert_eq!(row.tokens, [None; 4]);
@@ -132,7 +132,7 @@ async fn opaque_route_records_request_and_latency_only() {
 
     post(&gateway, &key, "/p/prov/t/x/v1/systemone").await;
 
-    let row = only(&gateway);
+    let row = only(&gateway).await;
     assert_eq!(row.wire, "opaque");
     assert_eq!(row.model, None);
     assert_eq!(row.tokens, [None; 4]);
@@ -167,15 +167,16 @@ async fn caller_disconnect_cancels_upstream_and_still_records() {
         received.extend_from_slice(&part[..read]);
     }
     assert_eq!(upstream.abandoned(), 0);
-    assert!(rows(&gateway).is_empty());
+    assert!(rows(&gateway).await.is_empty());
 
     drop(caller);
 
-    within_two_seconds(|| upstream.abandoned() == 1 && !rows(&gateway).is_empty()).await;
-    let row = only(&gateway);
+    within_two_seconds(async || upstream.abandoned() == 1 && !rows(&gateway).await.is_empty())
+        .await;
+    let row = only(&gateway).await;
     assert!(!row.completed);
     assert_eq!(row.status, 200);
-    assert_eq!(row.account_id, Some(account_id(&gateway, "one")));
+    assert_eq!(row.account_id, Some(account_id(&gateway, "one").await));
     assert_eq!(row.tokens[0], Some(12));
 }
 
@@ -184,12 +185,12 @@ async fn caller_disconnect_before_the_reply_still_records() {
     let (upstream, gateway, key) = setup().await;
     upstream.enqueue_stalled(stream(&[MESSAGE_START]), Duration::from_secs(30));
     let caller = start_request(&gateway, &key).await;
-    within_two_seconds(|| !upstream.seen().is_empty()).await;
+    within_two_seconds(async || !upstream.seen().is_empty()).await;
 
     drop(caller);
 
-    within_two_seconds(|| !rows(&gateway).is_empty()).await;
-    let row = only(&gateway);
+    within_two_seconds(async || !rows(&gateway).await.is_empty()).await;
+    let row = only(&gateway).await;
     assert_eq!(row.status, 499);
     assert_eq!(row.account_id, None);
     assert!(!row.completed);
@@ -222,7 +223,7 @@ async fn ledger_contains_no_body_text_or_secrets() {
     }
     assert_eq!(upstream.seen()[0].values("x-api-key"), ["sk-marker"]);
 
-    let values = dump(&gateway);
+    let values = dump(&gateway).await;
 
     // The scan finds what is there, so its silence below means something.
     for present in ["tag-proof", "claude-x", "anthropic-messages"] {
@@ -248,5 +249,18 @@ async fn a_long_model_name_is_cut_between_characters() {
 
     post(&gateway, &key, "/p/prov/v1/messages").await;
 
-    assert_eq!(only(&gateway).model, Some("é".repeat(128)));
+    assert_eq!(only(&gateway).await.model, Some("é".repeat(128)));
+}
+
+#[tokio::test]
+async fn a_nul_in_a_model_name_is_removed_and_the_usage_kept() {
+    let (upstream, gateway, key) = setup().await;
+    let answer = br#"{"model":"claude\u0000-x","usage":{"input_tokens":4,"output_tokens":6}}"#;
+    upstream.enqueue(Canned::new(200, &[], vec![answer.to_vec()]));
+
+    post(&gateway, &key, "/p/prov/v1/messages").await;
+
+    let row = only(&gateway).await;
+    assert_eq!(row.model.as_deref(), Some("claude-x"));
+    assert_eq!(row.tokens, [Some(4), Some(6), None, None]);
 }

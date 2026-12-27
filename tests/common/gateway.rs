@@ -16,9 +16,13 @@ use torii::secret::MasterKey;
 use torii::store::Store;
 use torii::{AppState, admin, build_app, http_client};
 
+use super::{Link, TestDb};
+
 pub struct TestGateway {
     pub base: String,
     pub store: Store,
+    /// What `store` is opened on.
+    pub db: TestDb,
     pub home: tempfile::TempDir,
     pub clock: Arc<ManualClock>,
     pub pool: Arc<Pool>,
@@ -31,31 +35,67 @@ pub struct TestGateway {
 
 impl TestGateway {
     pub async fn start(providers_toml: &str) -> Self {
-        Self::serve(providers_toml, tempfile::TempDir::new().unwrap()).await
+        let home = tempfile::TempDir::new().unwrap();
+        let db = TestDb::new(home.path()).await;
+        let store = db.store().await;
+        Self::serve(providers_toml, home, db, store).await
+    }
+
+    /// `start` with a store that reaches its server through a link, which the
+    /// test can cut. `None` on SQLite, which has no server.
+    pub async fn start_through_link(providers_toml: &str) -> Option<(Self, Link)> {
+        let home = tempfile::TempDir::new().unwrap();
+        let db = TestDb::new(home.path()).await;
+        let (host, port) = db.server_address()?;
+        let mut server = tokio::net::lookup_host((host, port)).await.unwrap();
+        let link = Link::start(server.next().unwrap()).await;
+        let target = db.target_through(link.address()).unwrap();
+        let store = Store::connect(target).await.unwrap();
+        Some((Self::serve(providers_toml, home, db, store).await, link))
+    }
+
+    /// `start` on SQLite whatever the other tests use, for a test that pauses
+    /// the clock: a paused clock runs ahead while a socket is waited on, past
+    /// the time a database call may take.
+    pub async fn start_on_sqlite(providers_toml: &str) -> Self {
+        let home = tempfile::TempDir::new().unwrap();
+        let db = TestDb::sqlite(home.path());
+        let store = db.store().await;
+        Self::serve(providers_toml, home, db, store).await
     }
 
     /// Stops this gateway and starts a new one over the same home directory, so
     /// only what was stored survives.
     pub async fn restart(self) -> Self {
+        assert!(self.store.flush(Duration::from_secs(10)).await);
         self.server.abort();
         self.operator.abort();
         // Waited for, so the admin socket is free again.
         let _ = self.operator.await;
-        Self::serve(&self.providers_toml, self.home).await
+        let store = self.db.store().await;
+        Self::serve(&self.providers_toml, self.home, self.db, store).await
     }
 
-    async fn serve(providers_toml: &str, home: tempfile::TempDir) -> Self {
+    async fn serve(
+        providers_toml: &str,
+        home: tempfile::TempDir,
+        db: TestDb,
+        store: Store,
+    ) -> Self {
         let paths = Home {
             dir: home.path().to_path_buf(),
         };
-        let store = Store::open(&paths.db()).unwrap();
+        let master = MasterKey::load_or_create(&paths.master_key()).unwrap();
+        // As a start does, so that accounts can be added through the gateway.
+        let check = master.seal(b"torii master key check");
+        store.keep_master_check(&check).await.unwrap();
         let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let clock = Arc::new(ManualClock::new(start));
         let pool = Arc::new(Pool::new(store.clone(), clock.clone()));
         let state = AppState {
             config: Arc::new(Config::parse(providers_toml).unwrap()),
             store: store.clone(),
-            master: Arc::new(MasterKey::load_or_create(&paths.master_key()).unwrap()),
+            master: Arc::new(master),
             clock: clock.clone(),
             pool: pool.clone(),
             http: http_client().unwrap(),
@@ -77,6 +117,7 @@ impl TestGateway {
         TestGateway {
             base,
             store,
+            db,
             home,
             clock,
             pool,
@@ -88,15 +129,16 @@ impl TestGateway {
     }
 
     /// Creates a key that may use every provider and returns its plaintext.
-    pub fn key(&self, label: &str) -> String {
-        self.store.create_key(label, None).unwrap().1
+    pub async fn key(&self, label: &str) -> String {
+        self.store.create_key(label, None).await.unwrap().1
     }
 
-    pub fn account(&self, provider: &str, name: &str, secret: &str) {
+    pub async fn account(&self, provider: &str, name: &str, secret: &str) {
         let path = self.home.path().join("master.key");
         let master = MasterKey::load_or_create(&path).unwrap();
         self.store
             .add_account(provider, name, &master.seal(secret.as_bytes()))
+            .await
             .unwrap();
     }
 

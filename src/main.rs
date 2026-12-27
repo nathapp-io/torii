@@ -1,13 +1,36 @@
 use std::io::IsTerminal;
 use std::process::ExitCode;
+use std::time::Duration;
 
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::oneshot;
+use torii::Setup;
 use torii::cli::{self, Command};
 use torii::paths::Home;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// How long the end of the process waits for a thread that is still in a call,
+/// such as one for a database that a start was given up on.
+const LINGER: Duration = Duration::from_millis(500);
+
+fn main() -> ExitCode {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    let runtime = match runtime {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("torii: cannot start the runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(command_line());
+    runtime.shutdown_timeout(LINGER);
+    code
+}
+
+async fn command_line() -> ExitCode {
     let command = match cli::parse(std::env::args().skip(1).collect()) {
         Ok(command) => command,
         Err(code) => return code,
@@ -15,13 +38,13 @@ async fn main() -> ExitCode {
     if !matches!(command, Command::Serve) {
         return cli::run(command, &Home::resolve()).await;
     }
-    let log = tracing_subscriber::fmt().with_writer(std::io::stderr);
     // Colour codes would be noise in the service's log file.
-    if std::io::stderr().is_terminal() {
-        log.init();
-    } else {
-        log.with_ansi(false).init();
-    }
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .finish()
+        .with(torii::log_filter())
+        .init();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -32,27 +55,38 @@ async fn main() -> ExitCode {
 }
 
 /// The handlers are installed before serving starts, so no signal is missed.
-/// The first signal drains the replies in flight; a second one ends the drain.
+/// The first signal gives up a start, or drains the replies in flight; a second
+/// one ends the drain.
 async fn run() -> anyhow::Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    let (early, abandon) = oneshot::channel();
     let (first, shutdown) = oneshot::channel();
     let (second, hurry) = oneshot::channel();
     tokio::spawn(async move {
-        for told in [first, second] {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-            // Fails only when serving has already ended.
-            let _ = told.send(());
-        }
+        told(&mut terminate, &mut interrupt).await;
+        // A send fails only when nothing waits for it any more.
+        let _ = early.send(());
+        let _ = first.send(());
+        told(&mut terminate, &mut interrupt).await;
+        let _ = second.send(());
     });
+    let abandon = async move {
+        let _ = abandon.await;
+    };
     let shutdown = async move {
         let _ = shutdown.await;
     };
     let hurry = async move {
         let _ = hurry.await;
     };
-    torii::serve_with(Home::resolve(), shutdown, hurry).await
+    torii::serve_with(Setup::from_env()?, abandon, shutdown, hurry).await
+}
+
+/// The next signal to stop.
+async fn told(terminate: &mut Signal, interrupt: &mut Signal) {
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+    }
 }

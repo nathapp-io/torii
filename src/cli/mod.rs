@@ -1,8 +1,9 @@
-//! The command line. Every command but `serve` is one call to the running
-//! gateway; this side never opens the database or the master key.
+//! The command line. Every command but `serve` and `master-key` is one call to
+//! the running gateway; this side never opens the database or a key file.
 
 mod account;
 mod key;
+mod master_key;
 mod report;
 
 use std::process::ExitCode;
@@ -49,6 +50,9 @@ pub enum Command {
     /// Manage provider accounts
     #[command(subcommand)]
     Account(account::AccountCommand),
+    /// Make a master key
+    #[command(subcommand)]
+    MasterKey(master_key::MasterKeyCommand),
     /// Show each account and what it did today
     Status,
     /// Show usage totals
@@ -85,10 +89,16 @@ pub async fn run(command: Command, home: &Home) -> ExitCode {
 }
 
 async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
+    // It needs neither a home nor a gateway.
+    if let Command::MasterKey(command) = command {
+        master_key::run(command);
+        return Ok(());
+    }
     home.check_absolute()?;
     let client = Client::connect_to(&home.admin_sock())?;
     match command {
-        Command::Serve => Ok(()),
+        // Handled by the caller and above.
+        Command::Serve | Command::MasterKey(_) => Ok(()),
         Command::Key(command) => key::run(command, &client).await,
         Command::Account(command) => account::run(command, &client).await,
         Command::Status => report::status(&client).await,

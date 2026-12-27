@@ -100,10 +100,18 @@ async fn session_moves_when_its_account_is_resting_or_disabled() {
     gateway.clock.advance(RESTED);
     assert_eq!(used(&upstream, &gateway, &key, s).await, "sk-two");
 
-    let two = account(&gateway, "two").id;
-    gateway.store.set_account_enabled(two, false, None).unwrap();
+    let two = account(&gateway, "two").await.id;
+    gateway
+        .store
+        .set_account_enabled(two, false, None)
+        .await
+        .unwrap();
     assert_eq!(used(&upstream, &gateway, &key, s).await, "sk-one");
-    gateway.store.set_account_enabled(two, true, None).unwrap();
+    gateway
+        .store
+        .set_account_enabled(two, true, None)
+        .await
+        .unwrap();
     assert_eq!(used(&upstream, &gateway, &key, s).await, "sk-one");
 }
 

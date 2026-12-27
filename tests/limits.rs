@@ -5,7 +5,6 @@ mod common;
 use std::time::Duration;
 
 use common::{Canned, FakeUpstream, TestGateway, raw_send};
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use torii::limits::parse_rule;
 
@@ -47,15 +46,15 @@ async fn setup() -> (FakeUpstream, TestGateway) {
         upstream.addr
     );
     let gateway = TestGateway::start(&toml).await;
-    gateway.account("prov", "one", "sk-marker");
+    gateway.account("prov", "one", "sk-marker").await;
     (upstream, gateway)
 }
 
 /// A new key carrying these rules.
-fn limited(gateway: &TestGateway, label: &str, rules: &[&str]) -> String {
-    let (key, plain) = gateway.store.create_key(label, None).unwrap();
+async fn limited(gateway: &TestGateway, label: &str, rules: &[&str]) -> String {
+    let (key, plain) = gateway.store.create_key(label, None).await.unwrap();
     let rules: Vec<_> = rules.iter().map(|r| parse_rule(r).unwrap()).collect();
-    assert!(gateway.store.set_key_limits(key.id, &rules).unwrap());
+    assert!(gateway.store.set_key_limits(key.id, &rules).await.unwrap());
     plain
 }
 
@@ -90,17 +89,16 @@ fn answers(upstream: &FakeUpstream, body: &str, times: usize) {
     }
 }
 
-fn ledger_rows(gateway: &TestGateway) -> i64 {
-    Connection::open(gateway.home.path().join("gateway.db"))
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM ledger", [], |row| row.get(0))
-        .unwrap()
+async fn ledger_rows(gateway: &TestGateway) -> i64 {
+    assert!(gateway.store.flush(Duration::from_secs(10)).await);
+    let count = gateway.db.rows("SELECT COUNT(*) FROM ledger").await;
+    count[0][0].int().unwrap()
 }
 
 #[tokio::test]
 async fn request_ceiling_refuses_the_next_request() {
     let (upstream, gateway) = setup().await;
-    let key = limited(&gateway, "a", &["day:requests=2"]);
+    let key = limited(&gateway, "a", &["day:requests=2"]).await;
     assert_eq!(status(&gateway, &key).await, 200);
     assert_eq!(status(&gateway, &key).await, 200);
 
@@ -123,7 +121,21 @@ async fn request_ceiling_refuses_the_next_request() {
     assert_eq!(chat.status, 429);
     assert_eq!(chat.json(), expected);
     assert_eq!(upstream.seen().len(), 2);
-    assert_eq!(ledger_rows(&gateway), 2);
+    assert_eq!(ledger_rows(&gateway).await, 2);
+}
+
+#[tokio::test]
+async fn back_to_back_requests_stop_at_the_ceiling() {
+    let (upstream, gateway) = setup().await;
+    for round in 0..20 {
+        let key = limited(&gateway, &format!("k{round}"), &["day:requests=5"]).await;
+        let mut got = Vec::new();
+        for _ in 0..8 {
+            got.push(status(&gateway, &key).await);
+        }
+        assert_eq!(got, [200, 200, 200, 200, 200, 429, 429, 429], "{round}");
+    }
+    assert_eq!(upstream.seen().len(), 100);
 }
 
 #[tokio::test]
@@ -134,7 +146,7 @@ async fn token_and_cost_ceilings_use_the_ledger() {
         ("day:tokens=20", "day tokens 20"),
         ("month:cost=20", "month cost 20"),
     ] {
-        let key = limited(&gateway, rule, &[rule]);
+        let key = limited(&gateway, rule, &[rule]).await;
         assert_eq!(status(&gateway, &key).await, 200, "{rule}");
         assert_eq!(status(&gateway, &key).await, 200, "{rule}");
 
@@ -150,7 +162,7 @@ async fn token_and_cost_ceilings_use_the_ledger() {
 #[tokio::test]
 async fn window_rolls_over() {
     let (upstream, gateway) = setup().await;
-    let key = limited(&gateway, "a", &["day:requests=1"]);
+    let key = limited(&gateway, "a", &["day:requests=1"]).await;
     assert_eq!(status(&gateway, &key).await, 200);
     assert_eq!(status(&gateway, &key).await, 429);
 
@@ -180,7 +192,7 @@ async fn retry_after_runs_to_the_end_of_the_longest_window_reached() {
             "month",
         ),
     ] {
-        let key = limited(&gateway, label, &rules);
+        let key = limited(&gateway, label, &rules).await;
         assert_eq!(status(&gateway, &key).await, 200, "{label}");
 
         let refused = post(&gateway, &key, MESSAGES).await;
@@ -194,7 +206,7 @@ async fn retry_after_runs_to_the_end_of_the_longest_window_reached() {
 #[tokio::test]
 async fn unknown_usage_counts_for_requests_but_not_tokens() {
     let (upstream, gateway) = setup().await;
-    let key = limited(&gateway, "a", &["day:requests=2", "day:tokens=1"]);
+    let key = limited(&gateway, "a", &["day:requests=2", "day:tokens=1"]).await;
     answers(&upstream, "{}", 2);
     assert_eq!(status(&gateway, &key).await, 200);
     assert_eq!(status(&gateway, &key).await, 200);
@@ -207,9 +219,9 @@ async fn unknown_usage_counts_for_requests_but_not_tokens() {
 #[tokio::test]
 async fn limits_of_one_key_do_not_affect_another() {
     let (_upstream, gateway) = setup().await;
-    let first = limited(&gateway, "a", &["day:requests=1"]);
-    let second = limited(&gateway, "b", &["day:requests=1"]);
-    let free = gateway.key("free");
+    let first = limited(&gateway, "a", &["day:requests=1"]).await;
+    let second = limited(&gateway, "b", &["day:requests=1"]).await;
+    let free = gateway.key("free").await;
     assert_eq!(status(&gateway, &first).await, 200);
     assert_eq!(status(&gateway, &first).await, 429);
 
@@ -222,7 +234,7 @@ async fn limits_of_one_key_do_not_affect_another() {
 #[tokio::test]
 async fn a_limit_is_checked_after_the_request_and_before_its_body() {
     let (upstream, gateway) = setup().await;
-    let key = limited(&gateway, "a", &["day:requests=1"]);
+    let key = limited(&gateway, "a", &["day:requests=1"]).await;
     assert_eq!(status(&gateway, &key).await, 200);
     let auth = ("x-api-key", key.as_str());
 
@@ -243,16 +255,43 @@ async fn a_limit_is_checked_after_the_request_and_before_its_body() {
 #[tokio::test]
 async fn an_unreadable_stored_limit_refuses_the_request() {
     let (upstream, gateway) = setup().await;
-    let key = limited(&gateway, "a", &["day:requests=5"]);
-    Connection::open(gateway.home.path().join("gateway.db"))
-        .unwrap()
-        .execute("UPDATE gateway_keys SET limits = 'garbage'", [])
-        .unwrap();
+    let key = limited(&gateway, "a", &["day:requests=5"]).await;
+    let damage = "UPDATE gateway_keys SET limits = 'garbage'";
+    gateway.db.execute(damage, damage).await;
 
     let reply = post(&gateway, &key, MESSAGES).await;
 
     assert_eq!(reply.status, 500);
     assert_eq!(reply.json()["error"]["type"], "gateway_internal");
     assert!(upstream.seen().is_empty());
-    assert_eq!(ledger_rows(&gateway), 0);
+    assert_eq!(ledger_rows(&gateway).await, 0);
+}
+
+#[tokio::test]
+async fn an_unreadable_limit_list_is_reported_after_the_other_refusals() {
+    let (upstream, gateway) = setup().await;
+    let only_other = ["other".to_string()];
+    let (_, narrow) = gateway
+        .store
+        .create_key("narrow", Some(&only_other))
+        .await
+        .unwrap();
+    let key = limited(&gateway, "a", &["day:requests=5"]).await;
+    let off = limited(&gateway, "off", &["day:requests=5"]).await;
+    let damage = "UPDATE gateway_keys SET limits = 'garbage';
+                  UPDATE gateway_keys SET enabled = FALSE WHERE label = 'off';";
+    gateway.db.execute(damage, damage).await;
+    let auth = ("x-api-key", key.as_str());
+
+    let (disabled, _) = raw_send(&gateway.base, "POST", MESSAGES, &[("x-api-key", &off)]).await;
+    let not_allowed = [("x-api-key", narrow.as_str())];
+    let (forbidden, _) = raw_send(&gateway.base, "POST", MESSAGES, &not_allowed).await;
+    let (traced, _) = raw_send(&gateway.base, "TRACE", MESSAGES, &[auth]).await;
+    let (unreadable, _) = raw_send(&gateway.base, "GET", MESSAGES, &[auth]).await;
+
+    assert_eq!(
+        (disabled, forbidden, traced, unreadable),
+        (401, 403, 405, 500)
+    );
+    assert!(upstream.seen().is_empty());
 }

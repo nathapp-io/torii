@@ -8,8 +8,8 @@ async fn gateway() -> (FakeUpstream, TestGateway, String) {
     let upstream = FakeUpstream::start().await;
     let toml = format!("[providers.prov]\nbase_url = \"http://{}\"", upstream.addr);
     let gateway = TestGateway::start(&toml).await;
-    gateway.account("prov", "one", "sk-real");
-    let key = gateway.key("caller");
+    gateway.account("prov", "one", "sk-real").await;
+    let key = gateway.key("caller").await;
     (upstream, gateway, key)
 }
 

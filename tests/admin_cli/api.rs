@@ -87,8 +87,8 @@ async fn bad_requests_get_a_json_error_and_change_nothing() {
         assert!(message.contains(named), "{target} {body}: {message}");
         assert!(!reply.contains(secret), "{reply}");
     }
-    assert!(gateway.store.list_keys().unwrap().is_empty());
-    assert!(gateway.store.list_accounts(None).unwrap().is_empty());
+    assert!(gateway.store.list_keys().await.unwrap().is_empty());
+    assert!(gateway.store.list_accounts(None).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -129,5 +129,5 @@ async fn the_data_listener_does_not_serve_the_admin_api() {
         .await
         .unwrap();
     assert_eq!(create.status(), 404);
-    assert!(gateway.store.list_keys().unwrap().is_empty());
+    assert!(gateway.store.list_keys().await.unwrap().is_empty());
 }

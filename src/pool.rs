@@ -141,12 +141,12 @@ impl Pool {
     /// first. Resting is a preference, so that a caller always gets a reply from
     /// the provider while it has an enabled account. The account `session` is
     /// bound to goes first, unless it is cooling.
-    pub fn candidates(
+    pub async fn candidates(
         &self,
         provider: &str,
         session: Option<&SessionKey>,
     ) -> Result<Vec<Account>, StoreError> {
-        let mut accounts = self.store.list_accounts(Some(provider))?;
+        let mut accounts = self.store.list_accounts(Some(provider)).await?;
         accounts.retain(|account| account.enabled);
         // `None`, not cooling, sorts first and the sort keeps position order.
         // Cached, so each account's time is read once while the clock runs.

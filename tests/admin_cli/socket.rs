@@ -1,13 +1,15 @@
 //! The socket file: who may use it, and what happens when it is absent or old.
 
+use std::io::ErrorKind;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use torii::paths::Home;
-use torii::serve;
+use torii::{Setup, serve};
 
+use super::common::{TestDb, give_key, setup};
 use super::support::*;
 
 const COMMANDS: [&[&str]; 12] = [
@@ -44,7 +46,7 @@ async fn cli_without_running_gateway_exits_1_with_message() {
 #[tokio::test]
 async fn a_socket_nothing_answers_on_is_reported_differently() {
     let tmp = tempfile::TempDir::new().unwrap();
-    drop(UnixListener::bind(tmp.path().join("admin.sock")).unwrap());
+    stale_socket(&tmp.path().join("admin.sock"));
 
     let ran = run_in(tmp.path(), &["status"], b"").await;
 
@@ -96,6 +98,19 @@ fn home() -> (tempfile::TempDir, PathBuf) {
     (tmp, dir)
 }
 
+/// A socket file nobody listens on. A child that a parallel test is starting
+/// may hold the dropped listener for a moment, so this waits until it is gone.
+fn stale_socket(path: &Path) {
+    drop(UnixListener::bind(path).unwrap());
+    for _ in 0..500 {
+        match UnixStream::connect(path) {
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => return,
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    panic!("something still listens on {}", path.display());
+}
+
 async fn answering(dir: &Path) -> bool {
     for _ in 0..500 {
         if run_in(dir, &["status"], b"").await.code == Some(0) {
@@ -110,8 +125,10 @@ async fn answering(dir: &Path) -> bool {
 async fn admin_socket_is_0600() {
     let (_tmp, dir) = home();
     let socket = dir.join("admin.sock");
+    let db = TestDb::new(&dir).await;
+    give_key(&dir);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve(Home { dir: dir.clone() }, async move {
+    let server = tokio::spawn(serve(setup(&dir, &db), async move {
         stopped.await.ok();
     }));
     assert!(answering(&dir).await);
@@ -127,14 +144,16 @@ async fn admin_socket_is_0600() {
 #[tokio::test]
 async fn a_stale_socket_is_replaced_and_a_live_one_is_not_taken() {
     let (_tmp, dir) = home();
-    drop(UnixListener::bind(dir.join("admin.sock")).unwrap());
+    stale_socket(&dir.join("admin.sock"));
+    let db = TestDb::new(&dir).await;
+    give_key(&dir);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve(Home { dir: dir.clone() }, async move {
+    let server = tokio::spawn(serve(setup(&dir, &db), async move {
         stopped.await.ok();
     }));
     assert!(answering(&dir).await);
 
-    let second = serve(Home { dir: dir.clone() }, async {}).await;
+    let second = serve(setup(&dir, &db), async {}).await;
 
     let error = format!("{:#}", second.unwrap_err());
     assert!(error.contains("already"), "{error}");
@@ -148,7 +167,7 @@ async fn a_listener_that_holds_no_lock_is_not_taken_either() {
     let (_tmp, dir) = home();
     let _live = UnixListener::bind(dir.join("admin.sock")).unwrap();
 
-    let error = serve(Home { dir: dir.clone() }, async {})
+    let error = serve(Setup::at(Home { dir: dir.clone() }), async {})
         .await
         .unwrap_err();
 
@@ -161,7 +180,7 @@ async fn a_file_that_is_not_a_socket_is_left_alone() {
     let (_tmp, dir) = home();
     std::fs::write(dir.join("admin.sock"), "keep").unwrap();
 
-    let error = serve(Home { dir: dir.clone() }, async {})
+    let error = serve(Setup::at(Home { dir: dir.clone() }), async {})
         .await
         .unwrap_err();
 

@@ -27,14 +27,33 @@ async fn key_create_prints_once_and_list_never_shows_it() {
     assert!(list.stdout.starts_with("ID"), "{}", list.stdout);
     assert_eq!(row(&list.stdout, "nax")[..4], ["1", "nax", "yes", "prov"]);
     assert!(!list.stdout.contains("torii_"), "{}", list.stdout);
-    assert_eq!(gateway.store.find_key(key).unwrap().unwrap().label, "nax");
+    assert_eq!(
+        gateway
+            .store
+            .find_key(key)
+            .await
+            .unwrap()
+            .unwrap()
+            .key
+            .label,
+        "nax"
+    );
 
     ok(&gateway, &["key", "disable", "1"]).await;
     assert_eq!(proxy(&gateway, key, "prov").await, 401);
     let list = ok(&gateway, &["key", "list"]).await;
     assert_eq!(row(&list.stdout, "nax")[2], "no");
     ok(&gateway, &["key", "enable", "1"]).await;
-    assert!(gateway.store.find_key(key).unwrap().unwrap().enabled);
+    assert!(
+        gateway
+            .store
+            .find_key(key)
+            .await
+            .unwrap()
+            .unwrap()
+            .key
+            .enabled
+    );
 
     let missing = run_in(gateway.home.path(), &["key", "enable", "99"], b"").await;
     assert_eq!(missing.code, Some(1));
@@ -45,7 +64,7 @@ async fn key_create_prints_once_and_list_never_shows_it() {
 async fn account_add_reads_secret_from_stdin_and_proxying_uses_it() {
     let (upstream, gateway) = setup().await;
     let empty = ok(&gateway, &["account", "list"]).await;
-    let key = gateway.key("caller");
+    let key = gateway.key("caller").await;
 
     let args = ["account", "add", "prov", "one"];
     let added = run_in(gateway.home.path(), &args, b"sk-cli\r\n").await;
@@ -84,7 +103,7 @@ async fn account_add_rejects_unknown_provider_and_empty_secret() {
         assert!(ran.stderr.contains(expected), "{}", ran.stderr);
         assert!(!ran.stderr.contains("marker"), "{}", ran.stderr);
     }
-    assert!(gateway.store.list_accounts(None).unwrap().is_empty());
+    assert!(gateway.store.list_accounts(None).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -104,13 +123,13 @@ async fn a_secret_given_as_an_argument_is_refused_and_not_echoed() {
         assert!(ran.stderr.contains("stdin"), "{}", ran.stderr);
         assert!(!ran.stderr.contains("marker"), "{}", ran.stderr);
     }
-    assert!(gateway.store.list_accounts(None).unwrap().is_empty());
+    assert!(gateway.store.list_accounts(None).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn order_changes_which_account_answers() {
     let (upstream, gateway) = setup().await;
-    let key = gateway.key("caller");
+    let key = gateway.key("caller").await;
     add_account(&gateway, "prov", "one", "sk-one").await;
     add_account(&gateway, "prov", "two", "sk-two").await;
 
@@ -133,9 +152,9 @@ async fn order_changes_which_account_answers() {
 async fn status_shows_cooling_and_disabled_with_reason() {
     let (upstream, gateway) = setup().await;
     let empty = ok(&gateway, &["status"]).await;
-    let key = gateway.key("caller");
+    let key = gateway.key("caller").await;
     for name in ["one", "two", "three", "four"] {
-        gateway.account("prov", name, "sk-marker");
+        gateway.account("prov", name, "sk-marker").await;
     }
     answer(&upstream, 429, "");
     answer(&upstream, 401, "");
@@ -171,9 +190,9 @@ async fn status_shows_cooling_and_disabled_with_reason() {
 #[tokio::test]
 async fn enable_clears_cooling_and_disabled() {
     let (upstream, gateway) = setup().await;
-    let key = gateway.key("caller");
-    gateway.account("prov", "one", "sk-one");
-    gateway.account("prov", "two", "sk-two");
+    let key = gateway.key("caller").await;
+    gateway.account("prov", "one", "sk-one").await;
+    gateway.account("prov", "two", "sk-two").await;
     answer(&upstream, 429, "");
     proxy(&gateway, &key, "prov").await;
     ok(&gateway, &["account", "disable", "2"]).await;
@@ -199,10 +218,10 @@ async fn enable_clears_cooling_and_disabled() {
 async fn usage_groups_and_since() {
     let (upstream, gateway) = setup().await;
     let empty = ok(&gateway, &["usage"]).await;
-    gateway.account("prov", "one", "sk-marker");
-    gateway.account("other", "one", "sk-marker");
-    let alpha = gateway.key("alpha");
-    let beta = gateway.key("beta");
+    gateway.account("prov", "one", "sk-marker").await;
+    gateway.account("other", "one", "sk-marker").await;
+    let alpha = gateway.key("alpha").await;
+    let beta = gateway.key("beta").await;
     for _ in 0..3 {
         answer(&upstream, 200, WITH_USAGE);
     }
@@ -251,7 +270,7 @@ async fn usage_groups_and_since() {
 #[tokio::test]
 async fn key_limit_set_and_clear_takes_effect_without_restart() {
     let (_upstream, gateway) = setup().await;
-    gateway.account("prov", "one", "sk-marker");
+    gateway.account("prov", "one", "sk-marker").await;
     let args = ["key", "create", "a", "--limit", "day:requests=1"];
     let created = ok(&gateway, &args).await;
     let key = created.stdout.trim_end();
@@ -275,10 +294,10 @@ async fn key_limit_set_and_clear_takes_effect_without_restart() {
         let ran = run_in(gateway.home.path(), &args, b"").await;
         assert_eq!(ran.code, Some(1), "{bad:?}");
     }
-    assert_eq!(gateway.store.key_limits(1).unwrap().len(), 2);
+    assert_eq!(gateway.store.key_limits(1).await.unwrap().len(), 2);
     let args = ["key", "create", "b", "--limit", "nonsense"];
     assert_eq!(run_in(gateway.home.path(), &args, b"").await.code, Some(1));
-    assert_eq!(gateway.store.list_keys().unwrap().len(), 1);
+    assert_eq!(gateway.store.list_keys().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -326,7 +345,7 @@ async fn key_list_prints_limits_as_key_limit_takes_them() {
     ok(&gateway, &["key", "create", "a"]).await;
     let rules = ["day:requests=1", "week:tokens=100", "month:cost=2.5"];
     ok(&gateway, &[&["key", "limit", "1"][..], &rules].concat()).await;
-    let stored = gateway.store.key_limits(1).unwrap();
+    let stored = gateway.store.key_limits(1).await.unwrap();
 
     let list = ok(&gateway, &["key", "list"]).await;
     let printed = row(&list.stdout, "a")[4..].to_vec();
@@ -336,5 +355,5 @@ async fn key_list_prints_limits_as_key_limit_takes_them() {
     ok(&gateway, &args).await;
 
     assert_eq!(printed, rules);
-    assert_eq!(gateway.store.key_limits(1).unwrap(), stored);
+    assert_eq!(gateway.store.key_limits(1).await.unwrap(), stored);
 }

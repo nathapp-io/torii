@@ -33,8 +33,8 @@ async fn rejects_missing_or_unknown_key_with_401() {
 async fn rejects_disabled_key_with_401() {
     let (upstream, gateway, key) = setup("").await;
     let url = gateway.url("/p/prov/models");
-    let id = gateway.store.list_keys().unwrap()[0].id;
-    gateway.store.set_key_enabled(id, false).unwrap();
+    let id = gateway.store.list_keys().await.unwrap()[0].id;
+    gateway.store.set_key_enabled(id, false).await.unwrap();
 
     let disabled = status_and_body(client().get(&url).bearer_auth(&key)).await;
     let unknown = status_and_body(client().get(&url).bearer_auth("torii_nope")).await;
@@ -48,7 +48,11 @@ async fn rejects_disabled_key_with_401() {
 async fn rejects_provider_outside_allow_list_with_403() {
     let (upstream, gateway, _) = setup("").await;
     let allowed = ["other".to_string()];
-    let (_, key) = gateway.store.create_key("narrow", Some(&allowed)).unwrap();
+    let (_, key) = gateway
+        .store
+        .create_key("narrow", Some(&allowed))
+        .await
+        .unwrap();
 
     for path in ["/p/prov/models", "/p/absent/models"] {
         let (status, body) =
@@ -66,10 +70,14 @@ async fn unknown_provider_is_404_and_no_account_is_503() {
          [providers.off]\nbase_url = \"http://127.0.0.1:1\"",
     )
     .await;
-    gateway.account("off", "one", "sk-real");
-    let id = gateway.store.list_accounts(None).unwrap()[0].id;
-    gateway.store.set_account_enabled(id, false, None).unwrap();
-    let key = gateway.key("caller");
+    gateway.account("off", "one", "sk-real").await;
+    let id = gateway.store.list_accounts(None).await.unwrap()[0].id;
+    gateway
+        .store
+        .set_account_enabled(id, false, None)
+        .await
+        .unwrap();
+    let key = gateway.key("caller").await;
     let get = |path: &str| status_and_body(client().get(gateway.url(path)).bearer_auth(&key));
 
     let unknown = get("/p/absent/models").await;
@@ -97,9 +105,13 @@ async fn assert_account_unusable(upstream: &FakeUpstream, gateway: &TestGateway,
 #[tokio::test]
 async fn secret_that_is_not_a_header_value_is_503_and_not_forwarded() {
     let (upstream, gateway, key) = setup("").await;
-    let id = gateway.store.list_accounts(None).unwrap()[0].id;
-    gateway.store.set_account_enabled(id, false, None).unwrap();
-    gateway.account("prov", "broken", "sk-bad\nvalue");
+    let id = gateway.store.list_accounts(None).await.unwrap()[0].id;
+    gateway
+        .store
+        .set_account_enabled(id, false, None)
+        .await
+        .unwrap();
+    gateway.account("prov", "broken", "sk-bad\nvalue").await;
 
     assert_account_unusable(&upstream, &gateway, &key).await;
 }
@@ -107,19 +119,23 @@ async fn secret_that_is_not_a_header_value_is_503_and_not_forwarded() {
 #[tokio::test]
 async fn secret_sealed_under_another_key_is_503_and_not_forwarded() {
     let (upstream, gateway, key) = setup("").await;
-    let id = gateway.store.list_accounts(None).unwrap()[0].id;
-    gateway.store.set_account_enabled(id, false, None).unwrap();
+    let id = gateway.store.list_accounts(None).await.unwrap()[0].id;
+    gateway
+        .store
+        .set_account_enabled(id, false, None)
+        .await
+        .unwrap();
     // `account` creates a new master key, which the running gateway never saw.
     std::fs::remove_file(gateway.home.path().join("master.key")).unwrap();
-    gateway.account("prov", "foreign", "sk-other");
+    gateway.account("prov", "foreign", "sk-other").await;
     assert_account_unusable(&upstream, &gateway, &key).await;
 }
 
 #[tokio::test]
 async fn unreachable_upstream_is_502() {
     let gateway = TestGateway::start("[providers.down]\nbase_url = \"http://127.0.0.1:1\"").await;
-    gateway.account("down", "one", "sk-real");
-    let key = gateway.key("caller");
+    gateway.account("down", "one", "sk-real").await;
+    let key = gateway.key("caller").await;
 
     let request = client()
         .get(gateway.url("/p/down/models?secret=hidden"))

@@ -1,0 +1,146 @@
+//! What only a PostgreSQL store has to get right. Each test does nothing
+//! unless `TORII_TEST_DATABASE_URL` is set.
+
+mod common;
+
+use std::time::{Duration, SystemTime};
+
+use common::{Cell, TestDb};
+use futures_util::future::join_all;
+use torii::limits::{self, parse_rule};
+use torii::store::{GroupBy, LedgerRow, Store, StoreError};
+use torii::usage::Usage;
+use torii::wire::Wire;
+
+/// Names that a locale would sort otherwise than by byte.
+const NAMES: [&str; 5] = ["b", "a.b", "a_b", "a-b", "ab"];
+const BY_BYTE: [&str; 5] = ["a-b", "a.b", "a_b", "ab", "b"];
+
+fn row(key_id: i64, at: SystemTime, tag: Option<&str>) -> LedgerRow {
+    LedgerRow {
+        at,
+        key_id,
+        tag: tag.map(str::to_string),
+        provider: "prov".to_string(),
+        account_id: None,
+        wire: Wire::Opaque,
+        model: None,
+        status: 200,
+        latency_ms: 1,
+        completed: true,
+        usage: Usage::default(),
+        cost_usd: None,
+    }
+}
+
+#[tokio::test]
+async fn eight_stores_opened_at_once_make_one_schema() {
+    let db = TestDb::temporary().await;
+    if !db.is_postgres() {
+        return;
+    }
+
+    let opened = join_all((0..8).map(|_| Store::connect(db.target().unwrap()))).await;
+
+    for store in opened {
+        assert!(store.is_ok(), "{:?}", store.err());
+    }
+    let names = db.rows("SELECT name FROM meta ORDER BY name").await;
+    let one_each = ["oldest_compatible", "schema_version"];
+    assert_eq!(
+        names,
+        one_each.map(|name| vec![Cell::Text(name.to_string())])
+    );
+}
+
+#[tokio::test]
+async fn names_sort_by_byte() {
+    let db = TestDb::temporary().await;
+    if !db.is_postgres() {
+        return;
+    }
+    let store = db.store().await;
+    for name in NAMES {
+        store.add_account("prov", name, b"sealed").await.unwrap();
+        store.add_account(name, "one", b"sealed").await.unwrap();
+        store.record(row(1, SystemTime::now(), Some(name)));
+    }
+
+    for turn in 0..NAMES.len() {
+        let mut order = NAMES.map(str::to_string);
+        order.rotate_left(turn);
+        store.set_account_order("prov", &order).await.unwrap();
+    }
+
+    let accounts = store.list_accounts(None).await.unwrap();
+    let mut providers: Vec<String> = accounts.into_iter().map(|a| a.provider).collect();
+    providers.dedup();
+    assert_eq!(providers, ["a-b", "a.b", "a_b", "ab", "b", "prov"]);
+    let report = store
+        .report(GroupBy::Tag, SystemTime::UNIX_EPOCH)
+        .await
+        .unwrap();
+    let groups: Vec<String> = report.into_iter().map(|row| row.group).collect();
+    assert_eq!(groups, BY_BYTE);
+}
+
+#[tokio::test]
+async fn a_newer_database_opens_while_marked_compatible() {
+    let db = TestDb::temporary().await;
+    if !db.is_postgres() {
+        return;
+    }
+    drop(db.store().await);
+    let mark = async |name: &str, value: &str| {
+        let sql = format!("UPDATE meta SET value = '{value}' WHERE name = '{name}'");
+        db.execute(&sql, &sql).await;
+    };
+    mark("schema_version", "2").await;
+
+    let compatible = Store::connect(db.target().unwrap()).await;
+    mark("oldest_compatible", "2").await;
+    let incompatible = Store::connect(db.target().unwrap()).await;
+
+    assert!(compatible.is_ok(), "{:?}", compatible.err());
+    assert!(matches!(incompatible, Err(StoreError::NewerSchema(2))));
+}
+
+#[tokio::test]
+async fn usage_of_one_store_is_seen_by_another() {
+    let db = TestDb::temporary().await;
+    if !db.is_postgres() {
+        return;
+    }
+    let (first, second) = (db.store().await, db.store().await);
+    let (key, _) = first.create_key("a", None).await.unwrap();
+    let rules = [parse_rule("day:requests=1").unwrap()];
+    let now = SystemTime::now();
+    let before = limits::check(&second, key.id, &rules, now).await.unwrap();
+
+    first.record(row(key.id, now, None));
+    assert!(first.flush(Duration::from_secs(10)).await);
+    let after = limits::check(&second, key.id, &rules, now).await.unwrap();
+
+    assert_eq!(before, None);
+    assert_eq!(after.as_ref(), Some(&rules[0]));
+}
+
+#[tokio::test]
+async fn an_unreachable_server_is_unavailable_and_unnamed() {
+    let db = TestDb::temporary().await;
+    // Refuses connections, and no test can take it: a listener that asks for
+    // any free port is never given one this low.
+    let closed = "127.0.0.1:1".parse().unwrap();
+    let Some(target) = db.target_through(closed) else {
+        return;
+    };
+
+    let error = Store::connect(target).await.err().unwrap();
+
+    assert!(matches!(error, StoreError::Unavailable(_)), "{error:?}");
+    assert!(error.is_temporary());
+    assert_eq!(
+        error.to_string(),
+        "the database cannot be reached: connection refused"
+    );
+}

@@ -60,6 +60,8 @@ pub enum GatewayErrorKind {
     LimitExceeded,
     /// The provider could not be reached or did not answer in time.
     UpstreamUnavailable,
+    /// The gateway's database cannot be reached or used for now.
+    StoreUnavailable,
     /// The gateway's own store failed.
     Internal,
 }
@@ -77,6 +79,9 @@ impl GatewayErrorKind {
             Self::NoAccount => (StatusCode::SERVICE_UNAVAILABLE, "gateway_no_account"),
             Self::LimitExceeded => (StatusCode::TOO_MANY_REQUESTS, "gateway_limit_exceeded"),
             Self::UpstreamUnavailable => (StatusCode::BAD_GATEWAY, "gateway_upstream_unavailable"),
+            Self::StoreUnavailable => {
+                (StatusCode::SERVICE_UNAVAILABLE, "gateway_store_unavailable")
+            }
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "gateway_internal"),
         }
     }
@@ -193,6 +198,7 @@ mod tests {
             (NoAccount, 503, "gateway_no_account"),
             (LimitExceeded, 429, "gateway_limit_exceeded"),
             (UpstreamUnavailable, 502, "gateway_upstream_unavailable"),
+            (StoreUnavailable, 503, "gateway_store_unavailable"),
             (Internal, 500, "gateway_internal"),
         ];
         for (kind, code, name) in cases {

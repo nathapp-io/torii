@@ -157,12 +157,12 @@ async fn slow_oversize_upload_that_finishes_does_not_cool_the_account() {
 #[tokio::test]
 async fn a_send_error_on_an_oversize_body_does_not_cool_the_account() {
     let gateway = TestGateway::start(&toml("127.0.0.1:1", "")).await;
-    gateway.account("prov", "one", "sk-one");
-    let key = gateway.key("caller");
+    gateway.account("prov", "one", "sk-one").await;
+    let key = gateway.key("caller").await;
     let mut stream = start_upload(&gateway, &key, LIMIT + 1).await;
 
     assert_eq!(status_line(&mut stream).await, "HTTP/1.1 502");
-    let id = account(&gateway, "one").id;
+    let id = account(&gateway, "one").await.id;
     assert_eq!(gateway.pool.cooling_until(id), None);
 }
 

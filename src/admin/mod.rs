@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
-use crate::store::StoreError;
+use crate::store::{StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
 
 const NAME_MAX_CHARS: usize = 64;
 
@@ -150,9 +150,19 @@ impl IntoResponse for ApiError {
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> ApiError {
         let status = match error {
-            StoreError::DuplicateLabel | StoreError::DuplicateAccount => StatusCode::CONFLICT,
+            StoreError::DuplicateLabel
+            | StoreError::DuplicateAccount
+            | StoreError::MasterKeyUnknown => StatusCode::CONFLICT,
+            StoreError::ReportTimedOut => {
+                tracing::warn!(%error, "a report ran out of time");
+                StatusCode::GATEWAY_TIMEOUT
+            }
             StoreError::AccountOrder | StoreError::InvalidLimits => StatusCode::BAD_REQUEST,
             StoreError::NoSuchAccount => StatusCode::NOT_FOUND,
+            _ if error.is_unavailable() => {
+                log_unavailable(&error);
+                return ApiError::new(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_MESSAGE);
+            }
             _ => {
                 tracing::error!(%error, "store failed");
                 let message = "the gateway store failed";
@@ -195,6 +205,9 @@ fn check_name(field: &str, value: &str) -> Result<(), ApiError> {
     let message = format!("`{field}` must be 1 to {NAME_MAX_CHARS} characters of a-z 0-9 . _ -");
     Err(ApiError::invalid(message))
 }
+
+#[cfg(test)]
+mod tests;
 
 pub fn build_admin_app(state: AppState) -> Router {
     Router::new()

@@ -24,21 +24,23 @@ pub(super) async fn status(
     let today = window_start(Window::Day, state.clock.now());
     let used: HashMap<String, _> = state
         .store
-        .report(GroupBy::Account, today)?
+        .report(GroupBy::Account, today)
+        .await?
         .into_iter()
         .map(|row| (row.group, row.totals))
         .collect();
     let bound = state.pool.session_counts();
-    let rows = state.store.list_accounts(None)?.into_iter().map(|account| {
+    let mut rows = Vec::new();
+    for account in state.store.list_accounts(None).await? {
         let totals = used.get(&format!("{}/{}", account.provider, account.name));
-        Ok(StatusRow {
+        rows.push(StatusRow {
             requests: totals.map_or(0, |t| t.requests),
             tokens: totals.map_or(0, |t| t.tokens),
             sessions: bound.get(&account.id).copied().unwrap_or(0),
-            account: accounts::info(&state, account)?,
-        })
-    });
-    Ok(Json(rows.collect::<Result<_, crate::store::StoreError>>()?))
+            account: accounts::info(&state, account).await?,
+        });
+    }
+    Ok(Json(rows))
 }
 
 #[derive(Deserialize)]
@@ -70,7 +72,7 @@ pub(super) async fn usage(
     };
     let span = span(query.since.as_deref().unwrap_or(DEFAULT_SINCE))?;
     let since = state.clock.now().checked_sub(span).unwrap_or(UNIX_EPOCH);
-    let rows = state.store.report(by, since)?.into_iter();
+    let rows = state.store.report(by, since).await?.into_iter();
     let rows = rows.map(|row| UsageRow {
         group: row.group,
         requests: row.totals.requests,

@@ -2,6 +2,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::*;
 use crate::store::LedgerRow;
+use crate::testdb::TestDb;
 use crate::usage::Usage;
 use crate::wire::Wire;
 
@@ -153,73 +154,77 @@ fn ledger_row() -> LedgerRow {
 }
 
 /// A store holding one request of key 1 at `WEDNESDAY`: 10 tokens, 1 USD.
-fn one_request() -> Store {
-    let store = Store::open_in_memory().unwrap();
-    store.record(&ledger_row()).unwrap();
-    store
+async fn one_request() -> (TestDb, Store) {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    store.record(ledger_row());
+    (db, store)
 }
 
 /// What `check` reports for these rules just after that request.
-fn hit(rules: &[&str]) -> Option<String> {
+async fn hit(rules: &[&str]) -> Option<String> {
     let rules: Vec<LimitRule> = rules.iter().map(|text| rule(text)).collect();
-    let found = check(&one_request(), 1, &rules, at(WEDNESDAY + 1)).unwrap();
+    let (_db, store) = one_request().await;
+    let found = check(&store, 1, &rules, at(WEDNESDAY + 1)).await.unwrap();
     found.map(|rule| rule.to_string())
 }
 
-#[test]
-fn a_rule_trips_at_its_ceiling() {
+#[tokio::test]
+async fn a_rule_trips_at_its_ceiling() {
     for metric in ["requests=1", "tokens=10", "cost=1", "tokens=9"] {
-        assert!(hit(&[&format!("day:{metric}")]).is_some(), "{metric}");
+        assert!(hit(&[&format!("day:{metric}")]).await.is_some(), "{metric}");
     }
     assert_eq!(
-        hit(&["day:requests=2", "day:tokens=11", "day:cost=1.5"]),
+        hit(&["day:requests=2", "day:tokens=11", "day:cost=1.5"]).await,
         None
     );
-    assert_eq!(hit(&[]), None);
+    assert_eq!(hit(&[]).await, None);
 }
 
-#[test]
-fn an_earlier_window_does_not_count() {
+#[tokio::test]
+async fn an_earlier_window_does_not_count() {
     let rules = [rule("day:requests=1")];
 
     let next_day = at(1_799_884_800);
 
-    assert_eq!(check(&one_request(), 1, &rules, next_day).unwrap(), None);
+    let (_db, store) = one_request().await;
+
+    assert_eq!(check(&store, 1, &rules, next_day).await.unwrap(), None);
 }
 
-#[test]
-fn the_window_that_ends_last_is_reported() {
+#[tokio::test]
+async fn the_window_that_ends_last_is_reported() {
     let rules = ["day:requests=1", "month:requests=1", "week:requests=1"];
 
-    assert_eq!(hit(&rules).as_deref(), Some("month requests 1"));
+    assert_eq!(hit(&rules).await.as_deref(), Some("month requests 1"));
     assert_eq!(
-        hit(&[rules[0], rules[2]]).as_deref(),
+        hit(&[rules[0], rules[2]]).await.as_deref(),
         Some("week requests 1")
     );
 }
 
-#[test]
-fn a_week_can_end_after_its_month() {
+#[tokio::test]
+async fn a_week_can_end_after_its_month() {
     let rules = [rule("month:requests=1"), rule("week:requests=1")];
     // Thursday 2027-12-30: the month ends on 1 January, the week on the 3rd.
     let now = at(1_830_124_800);
-    let store = one_request();
+    let (_db, store) = one_request().await;
     let row = LedgerRow {
         at: now,
         ..ledger_row()
     };
-    store.record(&row).unwrap();
+    store.record(row);
 
     assert_eq!(
-        check(&store, 1, &rules, now).unwrap(),
+        check(&store, 1, &rules, now).await.unwrap(),
         Some(rules[1].clone())
     );
 }
 
-#[test]
-fn a_tie_is_broken_by_metric() {
+#[tokio::test]
+async fn a_tie_is_broken_by_metric() {
     let all = ["day:cost=1", "day:tokens=1", "day:requests=1"];
 
-    assert_eq!(hit(&all).as_deref(), Some("day requests 1"));
-    assert_eq!(hit(&all[..2]).as_deref(), Some("day tokens 1"));
+    assert_eq!(hit(&all).await.as_deref(), Some("day requests 1"));
+    assert_eq!(hit(&all[..2]).await.as_deref(), Some("day tokens 1"));
 }

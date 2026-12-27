@@ -1,0 +1,62 @@
+//! The master key check value in `meta`.
+
+use super::Postgres;
+use crate::store::StoreError;
+use crate::store::master::NAME;
+
+const SELECT: &str = "SELECT value FROM meta WHERE name = $1";
+
+impl Postgres {
+    pub(in crate::store) async fn master_check(&self) -> Result<Option<String>, StoreError> {
+        self.run(|conn| {
+            Box::pin(async move {
+                let found = sqlx::query_scalar(SELECT).bind(NAME);
+                Ok(found.fetch_optional(conn).await?)
+            })
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn keep_master_check(
+        &self,
+        value: String,
+    ) -> Result<String, StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                // Waits for another that is storing one, and then does nothing.
+                sqlx::query(
+                    "INSERT INTO meta (name, value) VALUES ($1, $2)
+                     ON CONFLICT (name) DO NOTHING",
+                )
+                .bind(NAME)
+                .bind(value)
+                .execute(&mut *conn)
+                .await?;
+                // A statement of its own, which sees what the other stored.
+                let stored = sqlx::query_scalar(SELECT).bind(NAME);
+                Ok(stored.fetch_one(conn).await?)
+            })
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn replace_master_check(
+        &self,
+        value: String,
+    ) -> Result<(), StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE meta SET value = $2
+                     WHERE name = $1 AND NOT EXISTS (SELECT 1 FROM accounts)",
+                )
+                .bind(NAME)
+                .bind(value)
+                .execute(conn)
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+    }
+}

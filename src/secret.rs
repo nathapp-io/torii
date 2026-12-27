@@ -5,12 +5,22 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
+const TAG_LEN: usize = 16;
+/// The length of sealed data that holds nothing: anything shorter is damaged.
+pub(crate) const SHORTEST_SEALED: usize = NONCE_LEN + TAG_LEN;
 const KEY_FILE_MODE: u32 = 0o600;
+/// What a key file may not allow. A group may read it, as it does a secret
+/// mounted into a container.
+const REFUSED_ACCESS: u32 = 0o037;
+/// More than a key in either form with any white space around it.
+const LONGEST_FILE: u64 = 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
@@ -20,12 +30,21 @@ pub enum SecretError {
         source: std::io::Error,
     },
     #[error(
-        "master key file {} is accessible by group or others; run chmod 600 on it",
+        "master key file {} is open to others, or its group may change it; run chmod 600 on it",
         path.display()
     )]
     Permissions { path: PathBuf },
-    #[error("master key file {} must hold exactly 32 bytes", path.display())]
+    #[error("master key file {} must hold 32 bytes, raw or as base64", path.display())]
     Length { path: PathBuf },
+    #[error("master key file {} is neither 32 raw bytes nor base64", path.display())]
+    Format { path: PathBuf },
+    #[error("master key file {} is not a regular file", path.display())]
+    NotAFile { path: PathBuf },
+    #[error(
+        "the master key file path given reads as a key, so it is not shown; give \
+         TORII_MASTER_KEY_FILE the path of a file that holds the key"
+    )]
+    KeyAsPath,
     #[error("cannot open sealed secret: wrong master key or damaged data")]
     Unsealable,
 }
@@ -61,26 +80,69 @@ impl MasterKey {
         Ok(MasterKey(key))
     }
 
-    fn load(path: &Path) -> Result<MasterKey, SecretError> {
-        let io_error = |source| SecretError::Io {
-            path: path.to_path_buf(),
-            source,
+    /// Reads the key at `path`: a file of exactly 32 bytes is a raw key, and
+    /// any other holds it as base64.
+    pub fn load(path: &Path) -> Result<MasterKey, SecretError> {
+        // A key pasted where its path belongs must not be repeated.
+        let io_error = |source| match is_key(path) {
+            true => SecretError::KeyAsPath,
+            false => SecretError::Io {
+                path: path.to_path_buf(),
+                source,
+            },
         };
-        let file = File::open(path).map_err(io_error)?;
-        let mode = file.metadata().map_err(io_error)?.permissions().mode();
-        if mode & 0o077 != 0 {
+        // Not to wait for a writer, as opening a pipe would. What was opened
+        // is what is checked, whatever the path names by then.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(io_error)?;
+        let found = file.metadata().map_err(io_error)?;
+        if !found.is_file() {
+            return Err(SecretError::NotAFile {
+                path: path.to_path_buf(),
+            });
+        }
+        if found.permissions().mode() & REFUSED_ACCESS != 0 {
             return Err(SecretError::Permissions {
                 path: path.to_path_buf(),
             });
         }
-        let mut bytes = Vec::with_capacity(KEY_LEN + 1);
-        file.take(KEY_LEN as u64 + 1)
+        let mut bytes = Vec::new();
+        file.take(LONGEST_FILE)
             .read_to_end(&mut bytes)
             .map_err(io_error)?;
-        let key = bytes.try_into().map_err(|_| SecretError::Length {
-            path: path.to_path_buf(),
-        })?;
-        Ok(MasterKey(key))
+        MasterKey::parse(&bytes, path)
+    }
+
+    /// Nothing of `bytes` is repeated in an error.
+    fn parse(bytes: &[u8], path: &Path) -> Result<MasterKey, SecretError> {
+        if let Ok(raw) = bytes.try_into() {
+            return Ok(MasterKey(raw));
+        }
+        let path = path.to_path_buf();
+        let text = bytes.trim_ascii();
+        match STANDARD.decode(text) {
+            Ok(decoded) => decoded
+                .try_into()
+                .map(MasterKey)
+                .map_err(|_| SecretError::Length { path }),
+            // Text that was meant to be base64, rather than raw bytes.
+            Err(_) if !text.is_empty() && text.iter().all(is_text) => {
+                Err(SecretError::Format { path })
+            }
+            Err(_) => Err(SecretError::Length { path }),
+        }
+    }
+
+    pub fn generate() -> MasterKey {
+        MasterKey(rand::random())
+    }
+
+    /// The key as text: standard base64 with padding.
+    pub fn to_base64(&self) -> String {
+        STANDARD.encode(self.0)
     }
 
     /// Returns a random nonce followed by the ciphertext.
@@ -108,80 +170,27 @@ impl MasterKey {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
-
-    fn key_in(dir: &TempDir) -> MasterKey {
-        MasterKey::load_or_create(&dir.path().join("m.key")).unwrap()
-    }
-
-    #[test]
-    fn seal_round_trips_and_differs_each_time() {
-        let tmp = TempDir::new().unwrap();
-        let k = key_in(&tmp);
-
-        let a = k.seal(b"sk-real");
-        let b = k.seal(b"sk-real");
-
-        assert_ne!(a, b);
-        assert_eq!(k.open(&a).unwrap(), b"sk-real");
-        assert_eq!(k.open(&b).unwrap(), b"sk-real");
-    }
-
-    #[test]
-    fn tampered_ciphertext_is_rejected() {
-        let tmp = TempDir::new().unwrap();
-        let k = key_in(&tmp);
-        let sealed = k.seal(b"sk-real");
-
-        for index in [0, sealed.len() - 1] {
-            let mut tampered = sealed.clone();
-            tampered[index] ^= 1;
-            assert!(matches!(k.open(&tampered), Err(SecretError::Unsealable)));
-        }
-        assert!(matches!(k.open(b"short"), Err(SecretError::Unsealable)));
-    }
-
-    #[test]
-    fn key_file_is_0600_and_reused() {
-        let tmp = TempDir::new().unwrap();
-        let sealed = key_in(&tmp).seal(b"sk-real");
-
-        let mode = std::fs::metadata(tmp.path().join("m.key"))
-            .unwrap()
-            .permissions()
-            .mode();
-
-        assert_eq!(mode & 0o777, 0o600);
-        assert_eq!(key_in(&tmp).open(&sealed).unwrap(), b"sk-real");
-    }
-
-    #[test]
-    fn refuses_group_readable_key_file() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("m.key");
-        key_in(&tmp);
-
-        for mode in [0o644, 0o640, 0o604] {
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-            let result = MasterKey::load_or_create(&path);
-            assert!(matches!(result, Err(SecretError::Permissions { .. })));
-        }
-    }
-
-    #[test]
-    fn refuses_key_file_of_the_wrong_length() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("m.key");
-        key_in(&tmp);
-
-        for length in [31, 33] {
-            std::fs::write(&path, vec![7u8; length]).unwrap();
-            let result = MasterKey::load_or_create(&path);
-            assert!(matches!(result, Err(SecretError::Length { .. })));
-        }
-    }
+fn is_text(byte: &u8) -> bool {
+    byte.is_ascii_graphic() || byte.is_ascii_whitespace()
 }
+
+/// Whether the path itself reads as a key in base64, in either alphabet, with
+/// or without its padding, quotes or white space around it.
+fn is_key(path: &Path) -> bool {
+    let mut text = path.as_os_str().as_encoded_bytes().trim_ascii();
+    for quote in *b"\"'" {
+        let inner = text.strip_prefix(&[quote]);
+        if let Some(inner) = inner.and_then(|rest| rest.strip_suffix(&[quote])) {
+            text = inner.trim_ascii();
+        }
+    }
+    while let Some(unpadded) = text.strip_suffix(b"=") {
+        text = unpadded;
+    }
+    [STANDARD_NO_PAD, URL_SAFE_NO_PAD]
+        .iter()
+        .any(|form| form.decode(text).is_ok_and(|key| key.len() == KEY_LEN))
+}
+
+#[cfg(test)]
+mod tests;

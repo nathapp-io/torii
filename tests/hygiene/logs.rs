@@ -108,7 +108,7 @@ fn capture() -> (Captured, impl Sized) {
 #[tokio::test]
 async fn a_caller_that_leaves_during_the_slowdown_is_logged_as_refused() {
     let (captured, _guards) = capture();
-    let gateway = TestGateway::start("").await;
+    let gateway = TestGateway::start_on_sqlite("").await;
     tokio::time::pause();
     let send = || {
         let peer: SocketAddr = "192.0.2.9:1".parse().unwrap();
@@ -147,14 +147,14 @@ async fn logs_contain_no_secret_no_key_no_body() {
          [providers.dead]\nbase_url = \"http://{closed}\"\n"
     );
     let gateway = TestGateway::start(&toml).await;
-    gateway.account("prov", "one", "sk-marker-one");
-    gateway.account("prov", "two", "sk-marker-two");
-    gateway.account("lone", "one", "sk-marker-lone");
-    gateway.account("dead", "one", "sk-marker-dead");
-    let key = gateway.key("caller");
-    let limited = gateway.key("limited");
+    gateway.account("prov", "one", "sk-marker-one").await;
+    gateway.account("prov", "two", "sk-marker-two").await;
+    gateway.account("lone", "one", "sk-marker-lone").await;
+    gateway.account("dead", "one", "sk-marker-dead").await;
+    let key = gateway.key("caller").await;
+    let limited = gateway.key("limited").await;
     let rule = torii::limits::parse_rule("day:requests=1").unwrap();
-    gateway.store.set_key_limits(2, &[rule]).unwrap();
+    gateway.store.set_key_limits(2, &[rule]).await.unwrap();
     let query = "?q=ZZ-QUERY-MARKER";
     let to = |provider: &str| format!("/p/{provider}/v1/messages{query}");
 
@@ -236,8 +236,8 @@ async fn a_failed_upstream_call_logs_its_cause_without_the_url_or_secret() {
     };
     let toml = format!("[providers.dead]\nbase_url = \"http://{closed}\"\n");
     let gateway = TestGateway::start(&toml).await;
-    gateway.account("dead", "one", "sk-marker-dead");
-    let key = gateway.key("caller");
+    gateway.account("dead", "one", "sk-marker-dead").await;
+    let key = gateway.key("caller").await;
 
     assert_eq!(post(&gateway, "/p/dead/v1/messages", &key).await, 502);
 
