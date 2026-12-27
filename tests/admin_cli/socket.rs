@@ -12,7 +12,7 @@ use torii::{Setup, serve};
 use super::common::{ANY_PORT, TestDb, give_key, setup};
 use super::support::*;
 
-const COMMANDS: [&[&str]; 13] = [
+const COMMANDS: [&[&str]; 14] = [
     &["key", "create", "a"],
     &["key", "list"],
     &["key", "enable", "1"],
@@ -26,6 +26,7 @@ const COMMANDS: [&[&str]; 13] = [
     &["account", "order", "prov", "one"],
     &["status"],
     &["usage"],
+    &["reload"],
 ];
 
 #[tokio::test]

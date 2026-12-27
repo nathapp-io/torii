@@ -143,6 +143,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::READ_TIMEOUT;
     use crate::store::{CALL_TIME, FLUSH_WAIT, REPORT_TIME, TURN_WAIT};
 
     #[test]
@@ -152,5 +153,10 @@ mod tests {
         assert!(REPORT_TIMEOUT > FLUSH_WAIT + REPORT_TIME + CALL_TIME * 3);
         // Before that, a report may wait for its turn.
         assert!(REPORT_TIMEOUT > TURN_WAIT + FLUSH_WAIT + REPORT_TIME + CALL_TIME);
+    }
+
+    #[test]
+    fn a_reload_is_waited_for_longer_than_the_gateway_reads_the_file() {
+        assert!(TIMEOUT > READ_TIMEOUT * 2);
     }
 }

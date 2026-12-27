@@ -1,6 +1,8 @@
 # torii config. Copy to ~/.torii/config.toml (or $TORII_HOME/config.toml).
 # No secrets belong in this file: provider accounts are added with the CLI.
 # README.md describes every setting. Replace the example providers with yours.
+# `torii reload` applies a change to a running gateway; a new `listen` needs a
+# restart.
 # The database and the master key file are not set here but by environment
 # variables: see "Databases" and "Master key" in README.md.
 

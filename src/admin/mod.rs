@@ -5,6 +5,7 @@ mod accounts;
 pub mod client;
 mod keys;
 mod projects;
+mod reload;
 mod report;
 mod rules;
 pub mod socket;
@@ -18,7 +19,7 @@ use axum::routing::{get, patch, post, put};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::AppState;
+use crate::Gateway;
 use crate::store::{StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 
@@ -278,7 +279,7 @@ fn check_project_name(name: &str) -> Result<(), ApiError> {
 #[cfg(test)]
 mod tests;
 
-pub fn build_admin_app(state: AppState) -> Router {
+pub fn build_admin_app(gateway: Gateway) -> Router {
     Router::new()
         .route("/keys", get(keys::list).post(keys::create))
         .route("/keys/{id}", patch(keys::edit).delete(keys::delete))
@@ -301,9 +302,10 @@ pub fn build_admin_app(state: AppState) -> Router {
         .route("/providers/{id}/order", put(accounts::order))
         .route("/status", get(report::status))
         .route("/usage", get(report::usage))
+        .route("/reload", post(reload::reload))
         .fallback(|| async { ApiError::not_found("no such route") })
         .method_not_allowed_fallback(|| async {
             ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "that method is not allowed")
         })
-        .with_state(state)
+        .with_state(gateway)
 }

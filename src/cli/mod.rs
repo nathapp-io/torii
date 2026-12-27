@@ -6,6 +6,7 @@ mod account;
 mod key;
 mod master_key;
 mod project;
+mod reload;
 mod report;
 
 use std::process::ExitCode;
@@ -43,6 +44,9 @@ pub enum CliError {
     Provider,
     #[error("{}", PROJECT_NAME_RULE)]
     ProjectName,
+    /// The gateway's own message.
+    #[error("{0}\nthe config in use is unchanged")]
+    NotReloaded(String),
 }
 
 #[derive(Parser)]
@@ -76,6 +80,8 @@ pub enum Command {
     Status,
     /// Show usage totals
     Usage(report::UsageArgs),
+    /// Apply the config file to the running gateway
+    Reload,
 }
 
 /// The command in `args`, or the exit code after saying why there is none.
@@ -135,6 +141,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
         Command::Account(command) => account::run(command, &client).await,
         Command::Status => report::status(&client).await,
         Command::Usage(args) => report::usage(args, &client).await,
+        Command::Reload => reload::run(&client).await,
     }
 }
 

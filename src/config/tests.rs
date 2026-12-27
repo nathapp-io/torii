@@ -283,3 +283,31 @@ fn a_bad_user_agent_is_refused_without_echoing_it() {
     let wrong_type = error_of(&provider("user_agent = 918273"));
     assert!(!wrong_type.contains("918273"), "{wrong_type}");
 }
+
+#[test]
+fn only_a_regular_file_of_at_most_a_megabyte_is_read() {
+    let home = tempfile::TempDir::new().unwrap();
+    let file = home.path().join("config.toml");
+    let shown = |path: &Path| Config::load(path).unwrap_err().to_string();
+    // A comment, so that it parses at any length.
+    let mut text = "#".repeat(1 << 20);
+    std::fs::write(&file, &text).unwrap();
+    Config::load(&file).unwrap();
+    let link = home.path().join("link");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    Config::load(&link).unwrap();
+
+    text.push('#');
+    std::fs::write(&file, &text).unwrap();
+    let expected = format!("config file {} is larger than 1 MB", file.display());
+    assert_eq!(shown(&file), expected);
+
+    // No writer: opening it must not wait for one.
+    let pipe = home.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    for path in [pipe.as_path(), home.path()] {
+        let expected = format!("config file {} is not a regular file", path.display());
+        assert_eq!(shown(path), expected);
+    }
+}

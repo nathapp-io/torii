@@ -63,6 +63,7 @@ impl Gateway {
         let toml = "[providers.prov]\nbase_url = \"https://example.test\"";
         let state = AppState {
             config: Arc::new(Config::parse(toml).unwrap()),
+            arrival: Default::default(),
             master: Arc::new(master),
             master_check: Some(check.into()),
             pool: Arc::new(Pool::new(store.clone(), clock.clone())),

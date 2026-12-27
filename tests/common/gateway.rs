@@ -10,11 +10,12 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use torii::clock::ManualClock;
 use torii::config::Config;
+use torii::live::Live;
 use torii::paths::Home;
 use torii::pool::Pool;
 use torii::secret::MasterKey;
 use torii::store::Store;
-use torii::{AppState, admin, build_app, http_client};
+use torii::{AppState, Gateway, admin, build_app, http_client};
 
 use super::{Link, TestDb};
 
@@ -93,8 +94,13 @@ impl TestGateway {
         let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let clock = Arc::new(ManualClock::new(start));
         let pool = Arc::new(Pool::new(store.clone(), clock.clone()));
+        // The file a reload reads.
+        std::fs::write(paths.config(), providers_toml).unwrap();
+        let config = Config::parse(providers_toml).unwrap();
+        let live = Arc::new(Live::new(config, paths.config()));
         let state = AppState {
-            config: Arc::new(Config::parse(providers_toml).unwrap()),
+            config: live.current(),
+            arrival: Default::default(),
             store: store.clone(),
             master: Arc::new(master),
             master_check: Some(check.into()),
@@ -106,12 +112,13 @@ impl TestGateway {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (admin_listener, socket) = admin::socket::bind(&paths.admin_sock()).unwrap();
-        let admin_app = admin::build_admin_app(state.clone());
+        let gateway = Gateway::new(state, live);
+        let admin_app = admin::build_admin_app(gateway.clone());
         let operator = tokio::spawn(async move {
             let _socket = socket;
             axum::serve(admin_listener, admin_app).await.unwrap()
         });
-        let app = build_app(state);
+        let app = build_app(gateway);
         let service = app
             .clone()
             .into_make_service_with_connect_info::<SocketAddr>();

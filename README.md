@@ -70,8 +70,9 @@ Keep the path short: a Unix socket path has a length limit of about 100 bytes.
 
 `serve` keeps the directory open to its owner only.
 
-The CLI talks to the running gateway, so every command except `serve` needs it to
-be running. If the service does not stay up, read `~/.torii/logs/torii.err.log`;
+The CLI talks to the running gateway, so every command except `serve` and
+`master-key` needs it to be running. `master-key new` runs on its own, and
+`master-key reset` with torii stopped. If the service does not stay up, read `~/.torii/logs/torii.err.log`;
 a bad config, a port in use, a database that cannot be opened or a wrong master
 key makes launchd restart it over and over.
 
@@ -86,8 +87,8 @@ balancer are not supported yet: run one against a database.
 Data is not copied from one to the other. A new database starts empty: add the
 accounts and gateway keys again.
 
-`serve` reads these variables; an empty one counts as unset. The other commands
-talk to the running gateway and need none of them.
+`serve` and `master-key reset` read these variables; an empty one counts as
+unset. The other commands need none of them.
 
 | Variable | Meaning |
 |---|---|
@@ -431,11 +432,54 @@ cut and recorded in the ledger as not completed. A second SIGINT or SIGTERM ends
 the wait at once. A torii that is still starting, for instance waiting for its
 database, stops at the first signal without finishing the start.
 
-The config is read at start. After changing it, restart the service:
+The config is read at start. After changing it, apply it to the running
+gateway:
+
+```sh
+torii reload
+```
+
+It reads the file again and prints what changed, by provider id and setting
+name, or `nothing changed`:
+
+```text
+added: my-provider
+changed: other-provider (base_url, prices)
+removed: old-provider
+```
+
+The whole file is applied or none of it. A file that cannot be used, or one that
+changes `listen`, is refused with the reason, and the config in use stays. The
+file must be a regular file (a link to one is followed) of at most 1 MB, at
+start too.
+
+A request keeps the config that was current when it arrived to its end, prices
+included. No connection is closed, and account rests and sticky sessions stay.
+Once a provider's `base_url` or `auth` has changed, requests that still use the
+old one rest, wake and disable no account and bind no session.
+
+A removed provider gets no new requests (404), and those running end normally.
+Its accounts, and the keys and projects that name it, stay and work again once
+it is back, so look at the `removed` lines for one removed by mistake.
+
+When a provider moves to another address or gets another `auth`, keep this
+order: edit the file, run `torii reload`, and only then `torii account replace`
+with the secret for the new place. Until the reload the old address is in use
+for every request, and requests still waiting at the reload are never sent a
+secret stored after they arrived. Between the reload and the replacement the new
+address is sent the old secret. If that must not happen, or the old address must
+get no new request, disable the provider's accounts first; `account replace`
+enables them again. Requests already under way end as they would have.
+
+A restart is still needed for `listen`, the `TORII_` variables, the master key
+and a new version of torii. The launchd service:
 
 ```sh
 launchctl kickstart -k gui/$(id -u)/io.torii
 ```
+
+A changed `TORII_` variable needs the service to be loaded again by its service
+manager, not only restarted.
 
 ```toml
 listen = "127.0.0.1:8060"        # default
@@ -525,6 +569,10 @@ whose database had its master key changed since it started stores no secret,
 whether added or replaced, until it is restarted with the new key. An account
 without a secret is listed as `disabled` and cannot be enabled until `replace`
 has given it one.
+
+**If the new secret is for a new `base_url` or `auth`, edit the config and run
+`torii reload` before `account replace`**: until then the secret is sent to the
+old address (see [Config reference](#config-reference)).
 
 A reorder does not move conversations already bound to an account by a session
 header: each stays where it is until that account rests, is disabled, or the
@@ -785,8 +833,10 @@ Status 499 means the caller left before there was a reply.
 
 Other lines report account failures and errors, by provider id and account id,
 and each change made with the CLI, by the id of the key, project or account (for
-a new order, the provider). `torii master-key reset` runs in the command, not in
-the gateway, and writes no log line.
+a new order, the provider). A reload of the config is one line too, with the
+number of providers added, changed and removed, or why it was refused.
+`torii master-key reset` runs in the command, not in the gateway, and writes no
+log line.
 No path, query string, header, tag, body, gateway key or account secret is
 logged.
 

@@ -2,6 +2,7 @@
 //! that was used.
 
 mod affinity;
+mod written;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,6 +15,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::store::{Account, Store, StoreError};
 use affinity::{Affinity, MAX_ENTRIES};
 pub use affinity::{SessionKey, session_key};
+use written::Written;
 
 const RETRY_AFTER_MS: &str = "retry-after-ms";
 /// The first cooldown for a quota reply that names none; it then doubles.
@@ -142,6 +144,7 @@ pub struct Pool {
     clock: Arc<dyn Clock>,
     cooling: Mutex<HashMap<i64, Cooling>>,
     affinity: Mutex<Affinity>,
+    written: Mutex<Written>,
 }
 
 impl Pool {
@@ -151,6 +154,7 @@ impl Pool {
             clock,
             cooling: Mutex::new(HashMap::new()),
             affinity: Mutex::new(Affinity::new(MAX_ENTRIES)),
+            written: Mutex::default(),
         }
     }
 
@@ -192,6 +196,33 @@ impl Pool {
     pub fn session_counts(&self) -> HashMap<i64, u64> {
         let now = self.clock.now();
         self.affinity().counts(now)
+    }
+
+    /// How many secrets have been written, for a request to note on arrival.
+    pub fn writes(&self) -> u64 {
+        self.written().count()
+    }
+
+    /// To be called before the account is stored: its secret can be read as
+    /// soon as the write commits.
+    pub fn note_added(&self, provider: &str, name: &str) {
+        self.written().add(provider, name);
+    }
+
+    /// `note_added` for a secret that replaces another.
+    pub fn note_replaced(&self, account_id: i64) {
+        self.written().replace(account_id);
+    }
+
+    /// Whether the account was added, or its secret replaced, since `writes`
+    /// gave `count`.
+    pub fn written_after(&self, account: &Account, count: u64) -> bool {
+        self.written().after(account, count)
+    }
+
+    fn written(&self) -> MutexGuard<'_, Written> {
+        // Nothing that holds it can leave a mark half made.
+        self.written.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// To be asked for before the account's secret is read, so that a secret

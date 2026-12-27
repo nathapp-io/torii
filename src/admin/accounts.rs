@@ -39,6 +39,7 @@ pub(crate) async fn add_account(
     let state = state.clone();
     finished(async move {
         let sealed = state.master.seal(new.secret.as_bytes());
+        state.pool.note_added(&new.provider, &new.name);
         let account = state
             .store
             .add_account_under_known_key(
@@ -76,6 +77,7 @@ pub(crate) async fn replace_secret(
     finished(async move {
         let sealed = state.master.seal(secret.as_bytes());
         let check = state.master_check.as_deref();
+        state.pool.note_replaced(id);
         state
             .store
             .replace_account_secret(id, &sealed, check)

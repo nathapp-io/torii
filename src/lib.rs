@@ -6,6 +6,7 @@ pub mod cli;
 pub mod clock;
 pub mod config;
 pub mod limits;
+pub mod live;
 mod master;
 pub mod paths;
 pub mod pool;
@@ -44,6 +45,8 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 
 use clock::{Clock, SystemClock};
 use config::Config;
+pub use live::Gateway;
+use live::Live;
 use paths::Home;
 use pool::Pool;
 use secret::MasterKey;
@@ -62,6 +65,7 @@ const FLUSH_DEADLINE: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
+    pub arrival: live::Arrival,
     pub store: Store,
     pub master: Arc<MasterKey>,
     /// The database's check value as `master` opened it at start; `None` when
@@ -103,11 +107,11 @@ pub fn http_client() -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
-pub fn build_app(state: AppState) -> Router {
+pub fn build_app(gateway: Gateway) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/p/{provider}/{*rest}", any(proxy::handle))
-        .with_state(state)
+        .with_state(gateway)
 }
 
 /// Serves the gateway from `setup` until `shutdown` resolves, then lets the
@@ -147,7 +151,7 @@ pub async fn serve_with(
     publish::remove_leftovers(&home);
     // Every step of the start may be dropped: a database step is one statement
     // or one transaction, and a key file is made without waiting.
-    let (state, listener, database) = tokio::select! {
+    let (state, live, listener, database) = tokio::select! {
         // First, so that a stop asked for is not put off by a step that is ready.
         biased;
         () = abandon => {
@@ -161,7 +165,9 @@ pub async fn serve_with(
     tracing::info!(%listen, database, "listening");
     let (stop, stopped) = watch::channel(false);
     let (expire, expired) = watch::channel(false);
-    let data_app = build_app(state.clone());
+    let store = state.store.clone();
+    let gateway = Gateway::new(state, live);
+    let data_app = build_app(gateway.clone());
     let data = server::run(
         listener,
         // The handler is told each caller's address, to slow down bad keys.
@@ -169,8 +175,7 @@ pub async fn serve_with(
         stopped.clone(),
         expired.clone(),
     );
-    let store = state.store.clone();
-    let operator_app = admin::build_admin_app(state);
+    let operator_app = admin::build_admin_app(gateway);
     let operator = server::run(
         admin_listener,
         move |_| operator_app.clone(),
@@ -201,13 +206,13 @@ pub async fn serve_with(
 }
 
 /// The steps of a start that may have to wait: the database, the master key and
-/// the listener. Returns also the kind of database.
+/// the listener. Returns also the config in use and the kind of database.
 async fn start(
     home: &Home,
     config: Config,
     database: Option<PgTarget>,
     master_key_file: Option<PathBuf>,
-) -> anyhow::Result<(AppState, TcpListener, &'static str)> {
+) -> anyhow::Result<(AppState, Arc<Live>, TcpListener, &'static str)> {
     let shared = database.is_some();
     let (database, store) = match database {
         Some(target) => ("postgresql", Store::connect(target).await),
@@ -217,8 +222,10 @@ async fn start(
     // Before the listener opens, so a refused instance answers no request.
     let master = master::at_start(home, master_key_file, &store, shared).await?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let live = Arc::new(Live::new(config, home.config()));
     let state = AppState {
-        config: Arc::new(config),
+        config: live.current(),
+        arrival: Default::default(),
         master: Arc::new(master.key),
         master_check: master.check.map(Arc::from),
         pool: Arc::new(Pool::new(store.clone(), clock.clone())),
@@ -231,7 +238,7 @@ async fn start(
     let listener = data_listener(&state.config, None)
         .await
         .with_context(|| format!("cannot listen on {listen}"))?;
-    Ok((state, listener, database))
+    Ok((state, live, listener, database))
 }
 
 /// The listener callers use, on the configured address. A `port` replaces the

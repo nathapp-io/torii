@@ -2,7 +2,10 @@
 //! error messages never echo configured values in case one was put there anyway.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs::OpenOptions;
+use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use axum::http::HeaderValue;
@@ -14,6 +17,8 @@ use crate::wire::Wire;
 const DEFAULT_PORT: u16 = 8060;
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
 const USER_AGENT_MAX_CHARS: usize = 128;
+/// 1 MB, far more than a config needs.
+const MAX_FILE_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -22,6 +27,12 @@ pub enum ConfigError {
         path: PathBuf,
         cause: std::io::Error,
     },
+    #[error("config file {} is not a regular file", path.display())]
+    NotAFile { path: PathBuf },
+    #[error("config file {} is larger than 1 MB", path.display())]
+    TooLarge { path: PathBuf },
+    #[error("reading config file {} took more than 5 seconds", path.display())]
+    Slow { path: PathBuf },
     #[error("invalid config: {0}")]
     Syntax(String),
     #[error("invalid config: `listen` must be an address such as 127.0.0.1:8060")]
@@ -107,11 +118,7 @@ struct RawProvider {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
-        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
-            path: path.to_path_buf(),
-            cause: source,
-        })?;
-        Config::parse(&text)
+        Config::parse(&read_file(path)?)
     }
 
     pub fn parse(text: &str) -> Result<Config, ConfigError> {
@@ -127,6 +134,35 @@ impl Config {
             .collect::<Result<_, ConfigError>>()?;
         Ok(Config { listen, providers })
     }
+}
+
+/// The text of a regular file, or of a link to one, of at most the size a
+/// config may have.
+fn read_file(path: &Path) -> Result<String, ConfigError> {
+    let failed = |cause| ConfigError::Read {
+        path: path.to_path_buf(),
+        cause,
+    };
+    // So that opening a pipe does not wait for its writer. It is then refused.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(failed)?;
+    if !file.metadata().map_err(failed)?.is_file() {
+        let path = path.to_path_buf();
+        return Err(ConfigError::NotAFile { path });
+    }
+    // One byte past the limit at most, also of a file that grows.
+    let mut bytes = Vec::new();
+    let mut limited = file.take(MAX_FILE_BYTES + 1);
+    limited.read_to_end(&mut bytes).map_err(failed)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        let path = path.to_path_buf();
+        return Err(ConfigError::TooLarge { path });
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| failed(std::io::Error::other("the file is not valid UTF-8")))
 }
 
 /// The parser's message and line number, without its quote of the source line.

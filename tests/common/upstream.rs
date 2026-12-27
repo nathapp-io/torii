@@ -67,6 +67,8 @@ struct Script {
     header_delay: Duration,
     /// Waited for before the status line, when there is one.
     release: Option<oneshot::Receiver<()>>,
+    /// Waited for before the second chunk, when there is one.
+    resume: Option<oneshot::Receiver<()>>,
     ending: Ending,
 }
 
@@ -116,9 +118,23 @@ impl FakeUpstream {
             reply: c,
             header_delay: Duration::ZERO,
             release: Some(released),
+            resume: None,
             ending: Ending::End,
         });
         release
+    }
+
+    /// Sends the first chunk, and the rest once the test resumes the reply.
+    pub fn enqueue_paused(&self, c: Canned) -> oneshot::Sender<()> {
+        let (resume, resumed) = oneshot::channel();
+        self.shared.queue.lock().unwrap().push_back(Script {
+            reply: c,
+            header_delay: Duration::ZERO,
+            release: None,
+            resume: Some(resumed),
+            ending: Ending::End,
+        });
+        resume
     }
 
     /// Sends the chunks, then drops the connection without ending the body.
@@ -141,6 +157,7 @@ impl FakeUpstream {
             reply,
             header_delay,
             release: None,
+            resume: None,
             ending,
         });
     }
@@ -192,6 +209,7 @@ async fn scripted(script: Script, abandoned: Arc<AtomicUsize>) -> Response {
         reply,
         header_delay,
         release,
+        mut resume,
         ending,
     } = script;
     tokio::time::sleep(header_delay).await;
@@ -204,12 +222,19 @@ async fn scripted(script: Script, abandoned: Arc<AtomicUsize>) -> Response {
     if ending == Ending::Drop {
         parts.push(None);
     }
-    let body = stream::iter(parts.into_iter().enumerate()).then(move |(index, part)| async move {
-        if index > 0 {
-            tokio::time::sleep(delay).await;
+    let body = stream::iter(parts.into_iter().enumerate()).then(move |(index, part)| {
+        let resume = if index > 0 { resume.take() } else { None };
+        async move {
+            if let Some(resume) = resume {
+                // A test that is over has dropped its end.
+                let _ = resume.await;
+            }
+            if index > 0 {
+                tokio::time::sleep(delay).await;
+            }
+            part.map(Bytes::from)
+                .ok_or_else(|| std::io::Error::other("scripted drop"))
         }
-        part.map(Bytes::from)
-            .ok_or_else(|| std::io::Error::other("scripted drop"))
     });
     let body = if ending == Ending::Hang {
         let guard = Abandoned(abandoned);

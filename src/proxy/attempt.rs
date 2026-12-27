@@ -72,6 +72,11 @@ async fn credentialed(
     if sealed.is_empty() {
         return Ok(None);
     }
+    // Skipped as if it were not there. Asked after the read: an account is
+    // marked before its secret is written, so a new one is not missed.
+    if state.secret_is_for_elsewhere(outbound.provider, account) {
+        return Ok(None);
+    }
     let Ok(secret) = state.master.open(&sealed) else {
         tracing::error!(
             account_id = account.id,
@@ -88,8 +93,9 @@ async fn credentialed(
     if applied {
         return Ok(Some(headers));
     }
-    // Enabled since this request took it: the next one judges it anew.
-    if !state.pool.unchanged(taken) {
+    // Enabled since this request took it, or made ready for a destination no
+    // longer in use: the next one judges it anew.
+    if !state.pool.unchanged(taken) || state.superseded(outbound.provider) {
         return Ok(None);
     }
     tracing::error!(
@@ -109,6 +115,14 @@ async fn credentialed(
 fn log_failure(recorded: Result<(), StoreError>, provider: &str) {
     if let Err(error) = recorded {
         log_unrecorded(provider, &error);
+    }
+}
+
+/// Rests or wakes the account for what came of an attempt. What a destination
+/// no longer in use did says nothing about the one that is.
+fn report(state: &AppState, outbound: &Outbound<'_>, taken: Taken, outcome: &Outcome) {
+    if !state.superseded(outbound.provider) {
+        log_failure(state.pool.report(taken, outcome), &outbound.provider.id);
     }
 }
 
@@ -210,8 +224,8 @@ pub(super) async fn run(
             Ok(reply) => {
                 let now = state.clock.now();
                 let outcome = classify_at(Some(reply.status()), reply.headers(), now);
-                log_failure(state.pool.report(taken, &outcome), provider);
-                if outcome == Outcome::Ok {
+                report(state, outbound, taken, &outcome);
+                if outcome == Outcome::Ok && !state.superseded(outbound.provider) {
                     state.pool.confirm_rejected(&rejected);
                     if let Some(session) = session {
                         state.pool.bind(provider, session, account.id);
@@ -234,8 +248,7 @@ pub(super) async fn run(
             Err(Failure::Caller) => return Err(unreadable()),
             Err(Failure::Unattributed) => unreachable = true,
             Err(Failure::Provider) => {
-                let recorded = state.pool.report(taken, &Outcome::Transient);
-                log_failure(recorded, provider);
+                report(state, outbound, taken, &Outcome::Transient);
                 unreachable = true;
             }
         }
