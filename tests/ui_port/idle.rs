@@ -1,5 +1,5 @@
-//! Anyone on the machine can open connections to the UI port and send nothing.
-//! That must not take the descriptors that forwarding needs.
+//! Anyone on the machine can open connections to either port and send nothing.
+//! That must not take the descriptors that the rest of torii needs.
 
 use std::io;
 use std::net::SocketAddr;
@@ -77,6 +77,51 @@ async fn a_flood_of_idle_connections_leaves_forwarding_and_the_command() {
     assert!(ran.status.success(), "{log}");
     let said = String::from_utf8_lossy(&ran.stdout);
     assert!(said.starts_with("http://"), "{said}");
+}
+
+#[tokio::test]
+async fn a_flood_of_idle_connections_to_the_callers_port_leaves_the_rest() {
+    set_descriptors(1024, true).unwrap();
+    let upstream = FakeUpstream::start().await;
+    let config = provider("prov", &upstream) + &ui(true, "127.0.0.1:0");
+    let home = tempfile::TempDir::new().unwrap();
+    let db = TestDb::new(home.path()).await;
+    give_key(home.path());
+    write_config(home.path(), &format!("{ANY_PORT}\n{config}"));
+    let mut command = torii_serve(home.path());
+    command.envs(db.envs());
+    // SAFETY: between fork and exec it only reads and sets its own limit.
+    unsafe { command.pre_exec(|| set_descriptors(CHILD_DESCRIPTORS, false)) };
+    let starting = STARTING.read().await;
+    let mut process = Served::start(&mut command);
+    drop(starting);
+    let page = ui_address(&process.log_so_far());
+    let address: SocketAddr = process.address.parse().unwrap();
+
+    let connect = || tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(address));
+    let opened = join_all((0..FLOOD).map(|_| connect())).await;
+    let held: Vec<TcpStream> = opened.into_iter().filter_map(|c| c.ok()?.ok()).collect();
+    let flood = held.len();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The page and the command still have descriptors.
+    let limit = Duration::from_secs(20);
+    let served = tokio::time::timeout(limit, kept_alive(page)).await;
+    let mut command = torii(home.path());
+    command.arg("ui");
+    let ran = tokio::time::timeout(limit, starting::run(command)).await;
+    // Callers are served again as soon as the flood goes.
+    drop(held);
+    let status = tokio::time::timeout(limit, forward(home.path(), &process)).await;
+    let log = process.stop();
+
+    assert!(flood > 32, "only {flood} connected");
+    served.expect(&log);
+    assert!(ran.expect(&log).status.success(), "{log}");
+    assert_eq!(status.expect(&log), 200, "{log}");
+    let said = log.matches("every connection is in use").count();
+    assert_eq!(said, 1, "{log}");
+    assert!(log.contains("port=\"callers\" connections=32"), "{log}");
 }
 
 /// A connection that has had its page and is kept open.

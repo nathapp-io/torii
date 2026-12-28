@@ -900,6 +900,30 @@ After 5 bad keys from one address within 60 seconds, each further one from that
 address waits 1 second for its 401, until 60 seconds pass without one. A valid
 key is never delayed. `GET /healthz` needs no key.
 
+### Connections
+
+The port callers use takes a limited number of connections at once: a quarter of
+the file descriptors the process may have open, from 16 to 4096. That is 1024
+under the launchd service, and 256 where the limit is 1024, as it is by default
+on many Linux systems. Further connections, those for `/healthz` too, wait until
+one ends; when more wait than the system queues, connecting fails. The log says
+when all are in use. Raise the process's limit (`ulimit -n`, or `LimitNOFILE=` in
+a systemd unit) to allow more.
+
+A connection is closed when:
+
+- no complete request header arrives for 120 seconds, also between two requests.
+  If a proxy in front of torii keeps connections open, have it close idle ones
+  sooner than that;
+- the caller takes nothing of its reply for 10 minutes.
+
+A request that is being answered, or whose body is still arriving, is not idle.
+
+This keeps connections from taking the descriptors that the database, the web UI
+and the `torii` commands need. It does not keep a caller who wants to from holding
+every place, without a key too: by opening new connections all the time, or with
+a request now and then on each. Only let networks you trust reach the port.
+
 ## What is logged
 
 One line for each request to `/p/<provider>/<rest>`, on stderr, with these
@@ -923,6 +947,9 @@ off or moved, or why it was refused.
 log line.
 No path, query string, header, tag, body, gateway key, account secret, sign-in
 code or cookie is logged.
+
+A port whose connections are all in use is one line, at most once a minute, with
+`callers` or `web UI` and the number.
 
 The line written when `serve` starts listening names the database, `sqlite` or
 `postgresql`, never its address.

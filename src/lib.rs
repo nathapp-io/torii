@@ -57,6 +57,9 @@ pub use setup::{Setup, SetupError};
 use store::{PgTarget, Store, StoreError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Finished connections kept to each provider for the next requests. Each takes
+/// a descriptor, and after a burst there would be one for every request.
+const KEPT_PER_HOST: usize = 16;
 /// How long the requests in flight may take to finish after a shutdown. It is
 /// well inside the `ExitTimeOut` of the launchd service.
 const DRAIN_DEADLINE: Duration = Duration::from_secs(3);
@@ -105,6 +108,7 @@ pub fn http_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
+        .pool_max_idle_per_host(KEPT_PER_HOST)
         // Proxy variables in the environment must not redirect credentials.
         .no_proxy()
         .build()
@@ -182,7 +186,8 @@ pub async fn serve_with(
         move |peer: SocketAddr| data_app.clone().layer(Extension(ConnectInfo(peer))),
         stopped.clone(),
         expired.clone(),
-        None,
+        // Whoever can reach the port can fill it, without a key.
+        Some(server::for_callers(server::descriptor_limit())),
     );
     let page_stopped = stopped.clone();
     let page_expired = expired.clone();
@@ -199,6 +204,7 @@ pub async fn serve_with(
         move |_| operator_app.clone(),
         stopped,
         expired,
+        // Only the operator can open its socket.
         None,
     );
     let signalled = async move {
@@ -273,7 +279,57 @@ pub async fn data_listener(config: &Config, port: Option<u16>) -> std::io::Resul
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use futures_util::future::join_all;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tracing::Level;
+
+    /// Each connection kept takes a descriptor that callers may need.
+    #[tokio::test]
+    async fn a_burst_leaves_few_connections_to_a_provider() {
+        const BURST: usize = 40;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let open = Arc::new(AtomicUsize::new(0));
+        let all_here = Arc::new(tokio::sync::Barrier::new(BURST));
+        let counted = open.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (open, all_here) = (counted.clone(), all_here.clone());
+                tokio::spawn(async move {
+                    open.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.read(&mut [0; 4096]).await;
+                    all_here.wait().await;
+                    let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+                    stream.write_all(reply).await.unwrap();
+                    // Ends when the client closes it.
+                    let _ = stream.read(&mut [0; 1]).await;
+                    open.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        let client = super::http_client().unwrap();
+        for reply in join_all((0..BURST).map(|_| client.get(&url).send())).await {
+            assert_eq!(reply.unwrap().status(), 200);
+        }
+
+        let settled = tokio::time::timeout(Duration::from_secs(10), async {
+            while open.load(Ordering::SeqCst) > super::KEPT_PER_HOST {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        assert!(
+            settled.await.is_ok(),
+            "{} stay open",
+            open.load(Ordering::SeqCst)
+        );
+        // They are kept for the next requests, not closed one and all.
+        assert!(open.load(Ordering::SeqCst) > 0);
+    }
 
     #[test]
     fn the_log_takes_nothing_from_sqlx() {

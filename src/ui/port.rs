@@ -21,8 +21,10 @@ use crate::{DRAIN_DEADLINE, Gateway};
 /// Any user of the machine can connect here, and a connection takes one of the
 /// descriptors that forwarding needs too.
 const BOUNDS: Bounds = Bounds {
+    port: "web UI",
     connections: 32,
     head: Duration::from_secs(10),
+    unread: Duration::from_secs(60),
 };
 
 /// The open port, or why there is none.
