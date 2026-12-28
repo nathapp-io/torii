@@ -2,6 +2,7 @@
 //! that was used.
 
 mod affinity;
+mod shared;
 mod written;
 
 use std::collections::HashMap;
@@ -12,12 +13,16 @@ use axum::http::StatusCode;
 use axum::http::header::{self, HeaderMap};
 
 use crate::clock::{Clock, SystemClock};
-use crate::store::{Account, Store, StoreError};
+use crate::store::{Account, Store, StoreError, log_unbound};
 use affinity::{Affinity, MAX_ENTRIES};
 pub use affinity::{SessionKey, session_key};
+use shared::Shared;
 use written::Written;
 
 const RETRY_AFTER_MS: &str = "retry-after-ms";
+/// How long `torii status` and a stop wait for the bindings this instance is
+/// still writing.
+pub const SETTLE_WAIT: Duration = Duration::from_secs(1);
 /// The first cooldown for a quota reply that names none; it then doubles.
 const QUOTA_BASE: Duration = Duration::from_secs(300);
 /// No cooldown is longer, whatever the provider asks for.
@@ -137,23 +142,30 @@ impl Cooling {
     }
 }
 
-/// Cooling state and session bindings live in memory and are lost on restart. No reply from a
-/// provider disables an account.
+/// Cooling state lives in memory. Session bindings live in the database on
+/// PostgreSQL, where every instance sees them, and in memory on SQLite. No
+/// reply from a provider disables an account.
 pub struct Pool {
     store: Store,
     clock: Arc<dyn Clock>,
     cooling: Mutex<HashMap<i64, Cooling>>,
     affinity: Mutex<Affinity>,
+    /// The bindings on PostgreSQL, which the other instances share.
+    shared: Option<Arc<Shared>>,
     written: Mutex<Written>,
 }
 
 impl Pool {
     pub fn new(store: Store, clock: Arc<dyn Clock>) -> Pool {
+        let shared = store
+            .shared_sessions()
+            .map(|sessions| Arc::new(Shared::new(sessions)));
         Pool {
             store,
             clock,
             cooling: Mutex::new(HashMap::new()),
             affinity: Mutex::new(Affinity::new(MAX_ENTRIES)),
+            shared,
             written: Mutex::default(),
         }
     }
@@ -161,22 +173,18 @@ impl Pool {
     /// The provider's enabled accounts, in the order to try them: those not
     /// cooling in position order, then the cooling ones, the soonest to end
     /// first. Resting is a preference, so that a caller always gets a reply from
-    /// the provider while it has an enabled account. The account `session` is
+    /// the provider while it has an enabled account. The account `bound` is
     /// bound to goes first, unless it is cooling.
     pub async fn candidates(
         &self,
         provider: &str,
-        session: Option<&SessionKey>,
+        bound: Option<i64>,
     ) -> Result<Vec<Account>, StoreError> {
         let mut accounts = self.store.list_accounts(Some(provider)).await?;
         accounts.retain(|account| account.enabled);
         // `None`, not cooling, sorts first and the sort keeps position order.
         // Cached, so each account's time is read once while the clock runs.
         accounts.sort_by_cached_key(|account| self.cooling_until(account.id));
-        let bound = session.and_then(|session| {
-            let now = self.clock.now();
-            self.affinity().get(provider, session, now)
-        });
         let followed = accounts.iter().position(|account| {
             Some(account.id) == bound && self.cooling_until(account.id).is_none()
         });
@@ -186,16 +194,52 @@ impl Pool {
         Ok(accounts)
     }
 
-    /// Remembers that the account answered the session.
-    pub fn bind(&self, provider: &str, session: &SessionKey, account_id: i64) {
+    /// The account the conversation is bound to, if any: on PostgreSQL the one
+    /// this instance is writing, else the row the database holds.
+    pub async fn bound(&self, provider: &str, session: &SessionKey) -> Option<i64> {
         let now = self.clock.now();
-        self.affinity().bind(provider, session, account_id, now);
+        let Some(shared) = &self.shared else {
+            return self.affinity().get(provider, session, now);
+        };
+        match shared.bound(provider, session, now).await {
+            Ok(bound) => bound,
+            // A conversation whose row cannot be read goes on as one with none.
+            Err(error) => {
+                log_unbound(provider, &error);
+                None
+            }
+        }
     }
 
-    /// The number of live sessions bound to each account that has any.
-    pub fn session_counts(&self) -> HashMap<i64, u64> {
+    /// Remembers that the account answered the session, as `read` and the row
+    /// allow. The clock is read now: that time is the one the write is stamped
+    /// with, however late it runs.
+    pub fn bind(&self, provider: &str, session: &SessionKey, read: Option<i64>, account_id: i64) {
         let now = self.clock.now();
-        self.affinity().counts(now)
+        match &self.shared {
+            None => self.affinity().bind(provider, session, account_id, now),
+            Some(shared) => shared.bind(provider, session, read, account_id, now),
+        }
+    }
+
+    /// Waits until every write of a binding this instance has begun has ended;
+    /// false when `within` ran out first. Always true on SQLite, which writes a
+    /// binding as it is made.
+    pub async fn settled(&self, within: Duration) -> bool {
+        match &self.shared {
+            None => true,
+            Some(shared) => shared.settled(within).await,
+        }
+    }
+
+    /// The number of live sessions bound to each account that has any: those of
+    /// every instance on PostgreSQL.
+    pub async fn session_counts(&self) -> Result<HashMap<i64, u64>, StoreError> {
+        let now = self.clock.now();
+        match &self.shared {
+            None => Ok(self.affinity().counts(now)),
+            Some(shared) => shared.counts(now).await,
+        }
     }
 
     /// How many secrets have been written, for a request to note on arrival.

@@ -16,8 +16,9 @@
         <key>TORII_HOME</key>
         <string>__HOME__</string>
     </dict>
-    <!-- Longer than the gateway's own 3 second drain, so that the ledger rows
-         of replies cut short are written before launchd kills the process. -->
+    <!-- Longer than the default stop of 0 + 3 seconds, so that the ledger rows
+         of replies cut short are written before launchd kills the process.
+         Raise this before raising wait_secs + finish_secs in [stop]. -->
     <key>ExitTimeOut</key>
     <integer>10</integer>
     <!-- launchd gives a service 256 descriptors. Each request in flight takes

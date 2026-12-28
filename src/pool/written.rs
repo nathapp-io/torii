@@ -1,7 +1,6 @@
 //! The order in which accounts were given secrets, held against the arrival of
-//! requests. A count, as a clock can be set back. It is kept in memory: what
-//! another instance writes to the same PostgreSQL database is not seen, and
-//! several instances are not supported yet.
+//! requests. A count, as a clock can be set back. It is kept in memory, so what
+//! another instance does to the accounts of the same database is not seen here.
 
 use std::collections::HashMap;
 

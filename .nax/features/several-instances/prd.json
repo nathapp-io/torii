@@ -1,0 +1,992 @@
+{
+  "project": "torii",
+  "feature": "several-instances",
+  "branchName": "feat/several-instances",
+  "createdAt": "2026-12-28T05:00:18.286Z",
+  "updatedAt": "2026-12-28T09:46:07.793Z",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Settings for stopping, proxies and the config file",
+      "description": "no dependencies. The new settings are read, checked, reloaded and reported. The README's config reference and `config.example.toml` describe them.\n\nDesign rules:\n\n**Integration: settings**\n\nThis story changes these shapes. A baseline is stated only to locate the code; it is never the interface to implement.\n\n- **`Config`**, `src/config.rs`. Baseline: `listen`, `ui`, `providers`. Target: also `stop: StopConfig` and `trusted_proxies: TrustedProxies`.\n- **`Changes`**, `src/live.rs`. Baseline: `added`, `changed`, `removed`, `ui`. Target: also `settings: Vec<String>`, with `#[serde(default)]`, holding the names of the changed settings that belong to no provider.\n- **`Setup`**, `src/setup.rs`. Baseline: `home`, `database`, `master_key_file`. Target: also `config_file: Option<PathBuf>`.\n\n`src/config.rs` is close to the limit of 400 lines, so the new types and their parsing go into `src/config/stop.rs` and `src/config/proxies.rs`.\n\n`Pending::commit` in `src/live.rs` puts a config in use only when `Changes` is not empty or `ui` differs, so a changed setting must appear in `Changes::settings`.\n\n**Settings**\n\n```toml\n# Proxies whose X-Forwarded-For is believed. Addresses or networks. Default: none.\ntrusted_proxies = [\"192.0.2.10\", \"198.51.100.0/24\", \"2001:db8::/32\"]\n\n[stop]\nwait_secs = 10      # default 0, at most 3600\nfinish_secs = 3600  # default 3, from 1 to 86400\n```\n\n```rust\npub struct StopConfig { pub wait: Duration, pub finish: Duration }\n```\n\n`TrustedProxies` offers `contains(&self, address: IpAddr) -> bool`. An IPv4 address written as an IPv4-mapped IPv6 address is the same address as the IPv4 one, on both sides of the comparison. A network whose host bits are set, such as `198.51.100.7/24`, is refused.\n\nAn error names the setting and what is allowed, and never repeats the value.\n\nBoth settings are taken over by `torii reload`. `torii reload` prints one line for them, after the lines for providers and before the line for the web UI: `settings: stop, trusted_proxies`, with only the names that changed, in this order.\n\n`TORII_CONFIG_FILE` names the config file for `torii serve` and for later reloads. Without it, or when it is empty, the file is `config.toml` in the home directory, as today. A container can then mount its config read-only outside the home directory.\n\n**Failure Handling**\n\nEach row belongs to the story it names; the others only need to know it.\n\n| Story | What goes wrong | What happens |\n|---|---|---|\n| US-001 | `TORII_CONFIG_FILE` names a file that cannot be read | `torii serve` exits 1 and names the path, as for the file in the home directory |\n| US-001 | A reload finds an invalid `[stop]` or `trusted_proxies` | nothing is applied, as for any invalid config |\n| US-002 | The database is away while torii is Serving | `/readyz` stays 200, requests get torii's 503 |\n| US-003 | `X-Forwarded-For` holds something that is not an address | the peer's address is used |\n| US-004 | The conversation's row cannot be read | the request goes on as if there were none, and the failure is logged as other store failures are |\n| US-004 | The conversation's row cannot be written | the reply is not affected, and the failure is logged as other store failures are |\n| US-004 | `torii status` cannot read the table `sessions` | the command fails with torii's message about its database, as when any other table cannot be read |\n\nFiles to read:\n- `src/config.rs` — how settings are parsed and refused without repeating a value\n- `src/live.rs` — `Changes`, `Pending::commit` and `changes()`, which names every field\n- `src/cli/reload.rs` — the lines `torii reload` prints\n- `src/setup.rs` — how variables are read\n- `tests/reload.rs` — tests of a reload from end to end\n\nFiles to create:\n- `src/config/stop.rs` — `StopConfig` and its limits\n- `src/config/proxies.rs` — `TrustedProxies`",
+      "acceptanceCriteria": [
+        "[unit] `Config::parse` of an empty file gives `stop.wait` of 0 seconds, `stop.finish` of 3 seconds and a `trusted_proxies` that contains no address.",
+        "[unit] `Config::parse` refuses `wait_secs = 3601`, with an error that names `stop.wait_secs` and does not repeat `3601`.",
+        "[unit] `Config::parse` refuses `finish_secs` of 0 and of 86401, with an error that names `stop.finish_secs`.",
+        "[unit] `TrustedProxies::contains` is true for `198.51.100.7` and false for `198.51.101.7` when the list holds `198.51.100.0/24`.",
+        "[unit] `TrustedProxies::contains` is true for the IPv4-mapped address `::ffff:192.0.2.10` when the list holds `192.0.2.10`.",
+        "[unit] `TrustedProxies::contains` is true for `2001:db8::1` when the list holds `2001:db8::/32`.",
+        "[unit] `Config::parse` refuses a `trusted_proxies` entry that is a host name, one with a prefix length of 33 for IPv4, and `198.51.100.7/24`, each with an error that names `trusted_proxies` and does not repeat the entry.",
+        "[integration] `torii reload` after both `[stop]` and `trusted_proxies` changed prints exactly `settings: stop, trusted_proxies` and a line end.",
+        "[integration] After a reload that changed only `[stop]`, `Live::current()` returns the new `stop` values.",
+        "[integration] A reload of a file with `finish_secs = 0` is refused, and `Live::current()` still returns the old `stop` values.",
+        "[integration] `torii serve` with `TORII_CONFIG_FILE` set to a file outside the home directory listens on the address that file names, while the home directory holds no `config.toml`.",
+        "[integration] `torii reload` of that gateway takes over a provider that was added to the file `TORII_CONFIG_FILE` names.",
+        "[integration] `torii serve` with `TORII_CONFIG_FILE` naming a file that does not exist exits 1, and stderr holds that path.",
+        "[unit] `Setup` read with an empty `TORII_CONFIG_FILE` has a `config_file` of `None`."
+      ],
+      "tags": [],
+      "dependencies": [],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "complex",
+        "testStrategy": "test-after",
+        "reasoning": "compiled from the spec: 14 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "complex",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        "src/config.rs",
+        "src/live.rs",
+        "src/cli/reload.rs",
+        "src/setup.rs",
+        "tests/reload.rs"
+      ],
+      "expectedFiles": [
+        "src/config/stop.rs",
+        "src/config/proxies.rs"
+      ],
+      "modifiedFiles": [
+        {
+          "path": "src/live/tests.rs",
+          "reason": "the test that compares a reload with a whole `Changes { added, changed, removed, ui }` no longer compiles once `Changes` has the field `settings`. New invariant: the same literal with `settings` empty, since that reload changes providers only."
+        },
+        {
+          "path": "tests/common/command.rs",
+          "reason": "`VARIABLES` lists what `torii()` removes from a child's environment. New invariant: it also lists `TORII_CONFIG_FILE`, so that the tests' own environment cannot name a config."
+        }
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.52,
+        "answers": {
+          "difficulty": 2.48,
+          "config_or_rename": 0.01,
+          "new_subsystem": 0.99,
+          "security_critical": 0.97,
+          "novel_algorithm": 0.03,
+          "convention_heavy": 0.3
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1698,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000035658,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "9dfac7242402a9361e099b83301d523381dff4c2"
+    },
+    {
+      "id": "US-002",
+      "title": "Ready and leaving",
+      "description": "depends on US-001. `/readyz` and the phases of a stop. The README describes them, and says that the launchd service's `ExitTimeOut` of 10 seconds must be raised before the waits are.\n\nDesign rules:\n\n**Stopping**\n\n`GET /readyz` on the port callers use needs no key and is not logged.\n\n| Phase | Begins | `/readyz` | New connections | Requests |\n|---|---|---|---|---|\n| Serving | once torii listens | 200, body `ready` | taken | served |\n| Leaving | first SIGTERM or SIGINT | 503, body `stopping` | taken | served, and every reply on this port carries `connection: close` |\n| Finishing | `wait_secs` later | none is taken | refused | those in flight go on |\n| Ended | all are done, or `finish_secs` after Finishing began | | | those left are dropped, queued usage is stored as today, exit 0 |\n\n- `wait_secs = 0` goes from Serving to Finishing at once, which with `finish_secs = 3` is today's behaviour.\n- Both values are taken from the config in use when the first signal arrives.\n- A second signal in Leaving or in Finishing drops what is left at once, as a second signal does today.\n- `/readyz` does not look at the database. While the database is away it stays 200, so that callers get torii's own 503 rather than none from a load balancer with no instance left.\n- `/healthz` stays 200 in every phase in which a connection is served.\n- The admin socket and the web UI go on serving during Leaving.\n\n`serve_with` in `src/lib.rs` runs the phases; `server::run` in `src/server.rs` already ends connections gracefully when its `stopped` turns true and drops them when `expired` does. The new code goes into a module of its own, `src/stopping.rs`. The web UI's own time to end its connections stays 3 seconds: `src/ui/port.rs` goes on using `DRAIN_DEADLINE` from `src/lib.rs`, which no longer sets how long replies may take.\n\n**Failure Handling**\n\nEach row belongs to the story it names; the others only need to know it.\n\n| Story | What goes wrong | What happens |\n|---|---|---|\n| US-001 | `TORII_CONFIG_FILE` names a file that cannot be read | `torii serve` exits 1 and names the path, as for the file in the home directory |\n| US-001 | A reload finds an invalid `[stop]` or `trusted_proxies` | nothing is applied, as for any invalid config |\n| US-002 | The database is away while torii is Serving | `/readyz` stays 200, requests get torii's 503 |\n| US-003 | `X-Forwarded-For` holds something that is not an address | the peer's address is used |\n| US-004 | The conversation's row cannot be read | the request goes on as if there were none, and the failure is logged as other store failures are |\n| US-004 | The conversation's row cannot be written | the reply is not affected, and the failure is logged as other store failures are |\n| US-004 | `torii status` cannot read the table `sessions` | the command fails with torii's message about its database, as when any other table cannot be read |\n\nFiles to read:\n- `src/lib.rs` — `serve_with`: the signals, the listeners and the end\n- `src/server.rs` — `run`: graceful end and dropped connections\n- `src/main.rs` — which signal does what\n- `tests/shutdown.rs` — tests of a stop with a reply in flight\n- `tests/common/listening.rs` — `Served`, a real `torii serve` process\n\nFiles to create:\n- `src/stopping.rs` — the phases of a stop and `/readyz`\n- `tests/leaving.rs` — a stop seen from outside",
+      "acceptanceCriteria": [
+        "[integration] With `wait_secs = 2`, a `torii serve` process that got SIGTERM answers `GET /readyz` with 503 and the body `stopping` on a new connection.",
+        "[integration] Before any signal, `GET /readyz` without a key answers 200 with the body `ready`.",
+        "[integration] With `wait_secs = 2`, a request with a valid gateway key sent on a new connection after SIGTERM is forwarded and gets the provider's status.",
+        "[integration] A forwarded reply sent after SIGTERM and before the port closes carries the header `connection: close`.",
+        "[integration] With `wait_secs = 2`, a new connection 3 seconds after SIGTERM is refused, while a reply that began before the signal is still open.",
+        "[integration] With `finish_secs = 6`, a streamed reply that ends 4 seconds after SIGTERM reaches the caller whole.",
+        "[integration] With `finish_secs = 1`, a reply that never ends is dropped and the process exits 0 within 4 seconds of SIGTERM.",
+        "[integration] With `wait_secs = 30`, a second SIGTERM ends the process with exit code 0 within 2 seconds.",
+        "[integration] A `[stop]` table that `torii reload` took over sets the wait of a stop that follows it.",
+        "[integration] `GET /readyz` answers 200 while the PostgreSQL server cannot be reached.",
+        "[integration] `torii status` succeeds while the gateway is in its `wait_secs`.",
+        "[integration] `GET /healthz` answers 200 while the gateway is in its `wait_secs`.",
+        "[integration] A request to `/readyz` that is answered with 200 adds no line to the log of `torii serve`."
+      ],
+      "tags": [],
+      "dependencies": [
+        "US-001"
+      ],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "complex",
+        "testStrategy": "test-after",
+        "reasoning": "compiled from the spec: 13 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "complex",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        "src/lib.rs",
+        "src/server.rs",
+        "src/main.rs",
+        "tests/shutdown.rs",
+        "tests/common/listening.rs"
+      ],
+      "expectedFiles": [
+        "src/stopping.rs",
+        "tests/leaving.rs"
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.62,
+        "answers": {
+          "difficulty": 2.38,
+          "config_or_rename": 0,
+          "new_subsystem": 1,
+          "security_critical": 0.35,
+          "novel_algorithm": 0.1,
+          "convention_heavy": 0.06
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1530,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.00003213,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "e49835c0b1e4119123ce336b076512733533d80d"
+    },
+    {
+      "id": "US-003",
+      "title": "The caller's address behind a proxy",
+      "description": "depends on US-001. The README's section on refused requests describes it.\n\nDesign rules:\n\n**The caller's address**\n\n`handle` in `src/proxy/mod.rs` takes the peer's address from `ConnectInfo` and gives it to `Slowdown::failed`. It gives the caller's address instead, found in this order:\n\n1. The peer is not in `trusted_proxies`: the peer's address. `X-Forwarded-For` is not read.\n2. Otherwise all `X-Forwarded-For` values are joined in the order received and read from the right. Entries in `trusted_proxies` are skipped. The first other entry is the caller.\n3. An entry that is not a bare IP address, reached before a caller was found, ends the search with the peer's address.\n4. Every entry is trusted: the leftmost one. No header, or an empty one: the peer's address.\n\nThe slowdown is the only use of the caller's address. It is not logged, stored or sent anywhere.\n\nThese request headers are never sent to a provider, whether or not `trusted_proxies` is set: `forwarded`, `x-forwarded-for`, `x-forwarded-host`, `x-forwarded-port`, `x-forwarded-proto`, `x-real-ip`, `x-client-ip`, `x-cluster-client-ip`, `true-client-ip`, `cf-connecting-ip`. They are removed in `filter_request_headers` in `src/proxy/forward.rs`.\n\n**Failure Handling**\n\nEach row belongs to the story it names; the others only need to know it.\n\n| Story | What goes wrong | What happens |\n|---|---|---|\n| US-001 | `TORII_CONFIG_FILE` names a file that cannot be read | `torii serve` exits 1 and names the path, as for the file in the home directory |\n| US-001 | A reload finds an invalid `[stop]` or `trusted_proxies` | nothing is applied, as for any invalid config |\n| US-002 | The database is away while torii is Serving | `/readyz` stays 200, requests get torii's 503 |\n| US-003 | `X-Forwarded-For` holds something that is not an address | the peer's address is used |\n| US-004 | The conversation's row cannot be read | the request goes on as if there were none, and the failure is logged as other store failures are |\n| US-004 | The conversation's row cannot be written | the reply is not affected, and the failure is logged as other store failures are |\n| US-004 | `torii status` cannot read the table `sessions` | the command fails with torii's message about its database, as when any other table cannot be read |\n\nFiles to read:\n- `src/proxy/mod.rs` — `handle` and `slow_down`\n- `src/proxy/forward.rs` — `filter_request_headers`\n- `src/proxy/slowdown.rs` — what the address is used for\n- `src/config/proxies.rs` — created by US-001, used here\n- `tests/hygiene.rs` — `repeated_bad_keys_are_slowed`\n\nFiles to create:\n- `src/proxy/caller.rs` — finds the caller's address",
+      "acceptanceCriteria": [
+        "[integration] With the peer in `trusted_proxies`, five bad keys with `X-Forwarded-For: 192.0.2.1` do not delay the 401 for a sixth bad key with `X-Forwarded-For: 192.0.2.2`.",
+        "[integration] With the peer in `trusted_proxies`, the sixth bad key with `X-Forwarded-For: 192.0.2.1` waits at least 1 second for its 401.",
+        "[integration] With an empty `trusted_proxies`, the sixth bad key from one peer waits at least 1 second although each request names another address in `X-Forwarded-For`.",
+        "[unit] For a trusted peer and `X-Forwarded-For: 203.0.113.9, 192.0.2.1, 198.51.100.7` with `198.51.100.0/24` trusted, the caller's address is `192.0.2.1`.",
+        "[unit] Two `X-Forwarded-For` headers, `203.0.113.9` and then `192.0.2.1`, from a trusted peer give the caller's address `192.0.2.1`.",
+        "[unit] For a trusted peer and `X-Forwarded-For: 192.0.2.1, unknown`, the caller's address is the peer's.",
+        "[unit] For a trusted peer and an `X-Forwarded-For` in which every entry is trusted, the caller's address is the leftmost entry.",
+        "[unit] For a trusted peer and no `X-Forwarded-For`, the caller's address is the peer's.",
+        "[integration] With an empty `trusted_proxies`, a request with each of the ten headers that the design lists as never sent reaches the provider with none of them.",
+        "[integration] A forwarded request keeps its `x-request-id` header, which is not among those removed."
+      ],
+      "tags": [],
+      "dependencies": [
+        "US-001"
+      ],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "complex",
+        "testStrategy": "test-after",
+        "reasoning": "compiled from the spec: 10 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "complex",
+        "modelTier": "fast",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "fast",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        "src/proxy/mod.rs",
+        "src/proxy/forward.rs",
+        "src/proxy/slowdown.rs",
+        "src/config/proxies.rs",
+        "tests/hygiene.rs"
+      ],
+      "expectedFiles": [
+        "src/proxy/caller.rs"
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 1,
+        "complexity": "simple",
+        "rung": {
+          "tier": "fast",
+          "agent": "native"
+        },
+        "confidence": 0.71,
+        "answers": {
+          "difficulty": 2.15,
+          "config_or_rename": 0,
+          "new_subsystem": 0.99,
+          "security_critical": 0.94,
+          "novel_algorithm": 0.05,
+          "convention_heavy": 0.05
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1357,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000028497,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "06daee63a22f4a91c3b534803faff5bfc639d6df"
+    },
+    {
+      "id": "US-004",
+      "title": "Conversations keep their account across instances",
+      "description": "no dependencies. The README's section on sticky sessions describes it. Comments that say several instances are not supported, such as the one in `src/pool/written.rs`, are brought up to date.\n\nDesign rules:\n\n**Shared conversations**\n\nOn PostgreSQL the account that answered a conversation is kept in the database, so that every instance asks the same one first. On SQLite it stays in memory, as today.\n\nPostgreSQL step 3, appended to `MIGRATIONS` in `src/store/postgres/schema.rs`. It only adds, so `oldest_compatible` stays 2 and the previous version goes on working beside the new one:\n\n```sql\nCREATE TABLE sessions (\n    provider   TEXT   COLLATE \"C\" NOT NULL,\n    session    BYTEA  NOT NULL,\n    account_id BIGINT NOT NULL,\n    used_at    BIGINT NOT NULL,\n    PRIMARY KEY (provider, session)\n);\nCREATE INDEX sessions_by_use ON sessions (used_at);\n```\n\n`session` is the SHA-256 that `SessionKey` holds; the id itself is never stored. `used_at` is milliseconds since 1970 by the writing instance's `Clock`. A row whose `used_at` is an hour old or more counts as absent.\n\nThe methods of `Pool` in `src/pool.rs` that change:\n\n- **`candidates`**. Baseline: `candidates(provider, session: Option<&SessionKey>)`. Target: `candidates(provider, bound: Option<i64>)`, still async and with the same result.\n- **`bound`**, new: `bound(provider, session: &SessionKey) -> Option<i64>`, async. It gives the account the conversation is bound to. `attempt::run` in `src/proxy/attempt.rs` calls it once for each request that has a session, and hands the result to `candidates` and to `bind`.\n- **`bind`**. Baseline: `bind(provider, session, account_id)`. Target: `bind(provider, session, read: Option<i64>, account_id)`, still not async. `read` is what `bound` gave this request. `bind` reads the `Clock` before it returns, and that time is the one used for `used_at`, for expiry and for the 5 minute rule, however late the write runs.\n- **`session_counts`**. Baseline: `session_counts() -> HashMap<i64, u64>`. Target: async, and it can fail with a `StoreError`.\n- **`settled`**, new: `settled(within: Duration) -> bool`, async. It waits until every write this instance has begun has ended, and says whether that happened in time.\n\n**Reading.** `candidates` puts the bound account first, unless it is resting on this instance or disabled, as today.\n\n**Writing.** After a successful reply, `bind` compares `read` with the row:\n\n| The row now | What is written |\n|---|---|\n| absent or expired | the account that answered |\n| still names the account that was read | the account that answered, if it differs; otherwise only `used_at`, and only when that is 5 minutes old or more |\n| names another account | nothing: another request has moved the conversation since, and that move stands |\n\nThe check and the write are one SQL statement, so that two instances cannot both win.\n\n**The reply does not wait for the write.** It runs in the background. Until it has ended, `bound` on this instance gives the account that is being written. Writes for one conversation run one after the other, in the order of the `bind` calls. `torii status` counts the live rows of every instance, and first calls `settled` with 1 second. `serve_with` calls it with 1 second before it returns, beside the storing of usage, so that the last binding before an upgrade is not lost.\n\nBecause an unchanged binding is written again only after 5 minutes, one on PostgreSQL can end up to 5 minutes earlier than an hour after its last use. On SQLite it ends an hour after it, as today. The README says so.\n\n**Cleaning up.** An instance deletes expired rows with a write of its own, at most once a minute.\n\n**Failure Handling**\n\nEach row belongs to the story it names; the others only need to know it.\n\n| Story | What goes wrong | What happens |\n|---|---|---|\n| US-001 | `TORII_CONFIG_FILE` names a file that cannot be read | `torii serve` exits 1 and names the path, as for the file in the home directory |\n| US-001 | A reload finds an invalid `[stop]` or `trusted_proxies` | nothing is applied, as for any invalid config |\n| US-002 | The database is away while torii is Serving | `/readyz` stays 200, requests get torii's 503 |\n| US-003 | `X-Forwarded-For` holds something that is not an address | the peer's address is used |\n| US-004 | The conversation's row cannot be read | the request goes on as if there were none, and the failure is logged as other store failures are |\n| US-004 | The conversation's row cannot be written | the reply is not affected, and the failure is logged as other store failures are |\n| US-004 | `torii status` cannot read the table `sessions` | the command fails with torii's message about its database, as when any other table cannot be read |\n\nFiles to read:\n- `src/pool.rs` — `candidates`, `bind` and `session_counts`\n- `src/proxy/attempt.rs` — `run`, which asks the pool and binds\n- `src/store/postgres/schema.rs` — the rules for a new step\n- `src/store/postgres/accounts.rs` — how a call to PostgreSQL is written\n- `tests/switching/sticky.rs` — the behaviour that must hold on both databases\n\nFiles to create:\n- `src/store/sessions.rs` — the store's side of the bindings\n- `src/store/postgres/sessions.rs` — their SQL\n- `src/pool/shared.rs` — the bindings on PostgreSQL and the writes under way\n- `tests/two_instances.rs` — two gateways on one database",
+      "acceptanceCriteria": [
+        "[integration] On PostgreSQL, a conversation that gateway A moved to the second account is sent to the second account by gateway B on the same database.",
+        "[integration] On PostgreSQL, a conversation keeps its account after the only gateway is restarted.",
+        "[integration] On PostgreSQL, the bound account that rests on gateway B is skipped by B, and after B's successful reply gateway A sends the conversation to the account B used.",
+        "[unit] On PostgreSQL, `Pool::bind` that read account 1, while the row now names account 2, leaves account 2 in the row.",
+        "[unit] On PostgreSQL, `Pool::bind` over a row whose `used_at` is an hour old writes the account that answered, whatever the row named.",
+        "[unit] On PostgreSQL, two uses of an unchanged binding 1 minute apart leave `used_at` as the first one wrote it.",
+        "[unit] On PostgreSQL, a use of an unchanged binding 5 minutes after the last write sets `used_at` to the time of that use.",
+        "[integration] On PostgreSQL, while another connection holds a lock on the table `sessions` that blocks writes, a request that opens a conversation gets its reply within 2 seconds.",
+        "[integration] On PostgreSQL, with the table `sessions` renamed so that it cannot be read, a request with a session header is still forwarded and gets the provider's status.",
+        "[integration] On PostgreSQL, `torii status` on gateway A counts a conversation that only gateway B has served.",
+        "[unit] On PostgreSQL, a write by an instance that has not cleaned up for a minute deletes a row whose `used_at` is an hour old.",
+        "[integration] On PostgreSQL, a binding made by the last reply before `torii serve` is stopped is in the table `sessions` after the process has ended, also when a lock on that table holds the write back until 500 ms after the signal.",
+        "[unit] On PostgreSQL, two `bind` calls for one conversation, the second reading the account that the first is still writing, leave the second's account in the row.",
+        "[unit] On PostgreSQL, the stored `session` equals the SHA-256 of the session header's value.",
+        "[integration] A database that this version has brought to schema version 3 still has `oldest_compatible` 2."
+      ],
+      "tags": [],
+      "dependencies": [],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "complex",
+        "testStrategy": "test-after",
+        "reasoning": "compiled from the spec: 15 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "complex",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        "src/pool.rs",
+        "src/proxy/attempt.rs",
+        "src/store/postgres/schema.rs",
+        "src/store/postgres/accounts.rs",
+        "tests/switching/sticky.rs"
+      ],
+      "expectedFiles": [
+        "src/store/sessions.rs",
+        "src/store/postgres/sessions.rs",
+        "src/pool/shared.rs",
+        "tests/two_instances.rs"
+      ],
+      "modifiedFiles": [
+        {
+          "path": "src/pool/tests.rs",
+          "reason": "`a_bound_account_goes_first_unless_it_is_resting_or_disabled` gives a session to `candidates` and calls `bind` with three arguments. New invariant: it asks `bound` first and hands the result to `candidates` and to `bind`; the order of accounts it asserts stays the same, on both databases. Other calls pass `None` and compile unchanged."
+        },
+        {
+          "path": "tests/postgres.rs",
+          "reason": "`a_newer_database_opens_while_marked_compatible` marks the schema as version 3 to stand for a newer torii, and 3 is now this version. New invariant: it sets `schema_version` to 4, then `oldest_compatible` to 4, and expects `StoreError::NewerSchema(4)`."
+        }
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.88,
+        "answers": {
+          "difficulty": 2.88,
+          "config_or_rename": 0,
+          "new_subsystem": 1,
+          "security_critical": 0.67,
+          "novel_algorithm": 0.49,
+          "convention_heavy": 0.08
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 2028,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000042588,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "549ae20c3372656540eac003e820e0bfea86765b"
+    },
+    {
+      "id": "US-005",
+      "title": "Web UI beyond loopback",
+      "description": "no dependencies. The README's section on the web UI describes the setting and its risk.\n\nDesign rules:\n\n**Web UI on another address**\n\nA container cannot be reached on its own loopback address. `[ui] allow_non_loopback = true` lets `ui.listen` be on every address, `0.0.0.0` or `[::]`, beside the loopback addresses. The default is `false`, and then such an address is refused as today, with today's message. One particular address that is not loopback is refused in both cases: the page is only served to a `Host` that names loopback, so nobody could use it there.\n\n- **`UiConfig`**, `src/config.rs`. Baseline: `enabled`, `listen`. Target: also `allow_non_loopback: bool`. The type and the function `ui()` may move to `src/config/ui.rs` to keep `src/config.rs` under 400 lines.\n- When the open port is on every address, torii logs one warning each time it opens it: `the web UI listens beyond this machine; only let trusted networks reach it`.\n- The guard in `src/ui/guard.rs` stays as it is: only a `Host` that names loopback is served. The port is meant to be published on the loopback address of the container's host.\n- `torii ui` prints a link to `127.0.0.1` with the port the web UI is open on when the port is on every address, because no other host is served. The `ssh` line names the same address.\n- A reload opens the new port before it closes the old one. On Linux it is therefore refused, with today's message, when it changes only the address and not the port. The README says to change the port too, or to turn the UI off and on.\n\nFiles to read:\n- `src/config.rs` — `ui()`, which refuses other addresses\n- `src/ui/port.rs` — where the port is opened, at start and by a reload\n- `src/cli/ui.rs` — the link that is printed\n- `src/ui/guard.rs` — which `Host` is served\n- `tests/ui_port.rs` — tests of the port from end to end",
+      "acceptanceCriteria": [
+        "[unit] `Config::parse` takes `ui.listen = \"0.0.0.0:8061\"` when `allow_non_loopback = true`.",
+        "[unit] `Config::parse` refuses `ui.listen = \"0.0.0.0:8061\"` when `allow_non_loopback = false`, with today's message.",
+        "[unit] `Config::parse` refuses `ui.listen = \"192.0.2.10:8061\"` when `allow_non_loopback = true`.",
+        "[integration] A gateway whose web UI listens on `0.0.0.0` logs `the web UI listens beyond this machine; only let trusted networks reach it` once at its start.",
+        "[integration] A `torii reload` that moves the web UI from `127.0.0.1` to `0.0.0.0`, each with port 0, logs that warning.",
+        "[integration] A gateway with `allow_non_loopback = true` whose web UI listens on `127.0.0.1` does not log that warning.",
+        "[unit] The link `torii ui` prints for a web UI on `0.0.0.0:8061` begins with `http://127.0.0.1:8061/login?code=`.",
+        "[integration] A web UI that listens on `0.0.0.0` answers 403 to a request whose `Host` is `192.0.2.1:8061`."
+      ],
+      "tags": [],
+      "dependencies": [],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "medium",
+        "testStrategy": "test-after",
+        "reasoning": "compiled from the spec: 8 criteria -> medium (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "medium",
+        "modelTier": "fast",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "fast",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        "src/config.rs",
+        "src/ui/port.rs",
+        "src/cli/ui.rs",
+        "src/ui/guard.rs",
+        "tests/ui_port.rs"
+      ],
+      "modifiedFiles": [
+        {
+          "path": "src/ui/port/tests.rs",
+          "reason": "it builds a `UiConfig { enabled, listen }`, which no longer compiles once the struct has `allow_non_loopback`. New invariant: the same literal with `allow_non_loopback: false`."
+        }
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 1,
+        "complexity": "simple",
+        "rung": {
+          "tier": "fast",
+          "agent": "native"
+        },
+        "confidence": 0.85,
+        "answers": {
+          "difficulty": 2.12,
+          "config_or_rename": 0.01,
+          "new_subsystem": 0.95,
+          "security_critical": 0.97,
+          "novel_algorithm": 0.02,
+          "convention_heavy": 0.46
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1104,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000023184,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "ab4fef6719dc3aab87fd21165b55668efe2705d4"
+    },
+    {
+      "id": "US-006",
+      "title": "Container image",
+      "description": "depends on US-001 and US-005. The README says how to build and run it.\n\nDesign rules:\n\n**The image**\n\n`Dockerfile` at the root of the repository, with a `.dockerignore`:\n\n- The build stage is `rust:1-bookworm` and runs `cargo build --release --locked`. The final stage is `gcr.io/distroless/cc-debian12:nonroot`, which has CA certificates, no shell, and user 65532.\n- `ENTRYPOINT [\"/usr/local/bin/torii\"]` and `CMD [\"serve\"]`, so that `docker exec <container> torii status` works.\n- `TORII_HOME=/var/lib/torii/home`. `/var/lib/torii` belongs to user 65532. torii makes the home directory itself, because it must own the directory to restrict it.\n- Port 8060 is exposed. The image holds no config: one that listens on `0.0.0.0:8060` is mounted and named by `TORII_CONFIG_FILE`.\n\n`scripts/test-image.sh` builds the image, checks it and removes what it made.\n\nFiles to read:\n- `scripts/test-postgres.sh` — the style of a script that starts a container and removes it\n- `config.example.toml` — the settings a config can hold\n- `src/paths.rs` — what torii does to its home directory\n\nFiles to create:\n- `Dockerfile` — the image\n- `.dockerignore` — what the build does not need\n- `scripts/test-image.sh` — builds and checks it",
+      "acceptanceCriteria": [
+        "[cli] `scripts/test-image.sh` exits 0 after a container of the image, with a mounted config named by `TORII_CONFIG_FILE`, answers `GET /healthz` on its published port with 200.",
+        "[cli] `scripts/test-image.sh` fails unless the `torii` process in the container runs as user 65532.",
+        "[cli] `scripts/test-image.sh` fails unless `docker exec` of `torii status` in the container exits 0.",
+        "[cli] `scripts/test-image.sh` fails unless the container starts with a read-only root file system and a writable volume on `/var/lib/torii`.",
+        "[cli] `scripts/test-image.sh` fails unless `docker stop` ends the container with exit code 0.",
+        "[cli] `scripts/test-image.sh` fails unless a request to an `https` provider whose certificate comes from an authority the test made is answered with 502.",
+        "[cli] `scripts/test-image.sh` fails unless the same request is answered with 200 once `SSL_CERT_FILE` names that authority's certificate."
+      ],
+      "tags": [],
+      "dependencies": [
+        "US-001",
+        "US-005"
+      ],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "medium",
+        "testStrategy": "test-after",
+        "reasoning": "compiled from the spec: 7 criteria -> medium (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "medium",
+        "modelTier": "fast",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "fast",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        "scripts/test-postgres.sh",
+        "config.example.toml",
+        "src/paths.rs"
+      ],
+      "expectedFiles": [
+        "Dockerfile",
+        ".dockerignore",
+        "scripts/test-image.sh"
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 1,
+        "complexity": "simple",
+        "rung": {
+          "tier": "fast",
+          "agent": "native"
+        },
+        "confidence": 0.88,
+        "answers": {
+          "difficulty": 1.98,
+          "config_or_rename": 0.01,
+          "new_subsystem": 0.95,
+          "security_critical": 0.82,
+          "novel_algorithm": 0.03,
+          "convention_heavy": 0.2
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 970,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000020370000000000003,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "0951dcb2b2b4eae163edea65894f6ee646b8d52e"
+    },
+    {
+      "id": "US-007",
+      "title": "Example for plain Linux",
+      "description": "depends on US-002, US-003 and US-004. The README has a section on several instances with this example, and its section on databases no longer says that several instances are not supported.\n\nDesign rules:\n\n**Rules for the examples**\n\n- `wait_secs = 10` and `finish_secs = 3600`. The time after which the platform kills a stopping instance is 3700 seconds, which is longer than both and the storing of usage together.\n- The master key and the database address come from files, through `TORII_MASTER_KEY_FILE` and `TORII_DATABASE_URL_FILE`. No example holds a usable secret.\n- The operator adds TLS in front, a PostgreSQL server and backups. The README says so.\n- Each instance protects a new secret from being sent to a provider's old address only against its own reloads. The README therefore says: when a provider's `base_url` or `auth` changes, change the config of every instance and run `torii reload` on each, and only then `torii account replace`.\n- Each example has a test script under `scripts/` that starts it, sends requests, replaces the instances while requests run, and removes all it made, also when it fails. A test script may shorten the waits and add a fake provider. It exits 0 when every check holds, and otherwise 1 after printing the check that failed on stderr. It calls no real provider.\n\n**Rules for the proxy**\n\nThe proxy is HAProxy 3.2, because it asks each instance for `/readyz` itself. Its configuration:\n\n- checks `GET /readyz` every second, takes an instance out after 1 failure and in after 2 successes;\n- never retries a request and never sends it to a second instance, since a provider may have acted on it;\n- passes replies on as they arrive, and allows a silent stream 1 hour;\n- replaces any `X-Forwarded-For` the caller sent with the caller's address;\n- closes idle connections to torii after 60 seconds, sooner than torii's 120.\n\ntorii's `trusted_proxies` in the example names the proxy.\n\n**Replacing instances**\n\n`replace.sh` replaces both instances, the second only after the first:\n\n1. The other instance must answer `/readyz` with 200. If not, nothing is changed and the script fails.\n2. The instance gets the new version and is restarted, which waits until the old one has finished.\n3. Its `/readyz` must answer 200 within `READY_SECS`, by default 60. If not, the instance is put back on the version it had, is restarted, and the script fails without touching the other instance. A restart command that itself fails counts as not ready. After going back, the script waits until the restored instance is ready, `READY_SECS` at most, and then `SETTLE_SECS`, before it ends.\n4. The script then waits `SETTLE_SECS`, by default 5, before it goes on to the other instance. The proxy takes an instance in only after 2 successes one second apart, so without this wait it could be left with none.\n\nAn instance that crashes during the upgrade is restarted by its platform with the version it was on.\n\n**CLI Behavior: replace.sh**\n\n- Exit 0: both instances run the new version. Exit 1: they do not. Exit 2: wrong usage.\n- stdout: one line for each step, such as `a: ready on 0.2.0`. stderr: why it failed, and the usage text.\n- The scripts work with bash 3.2 and the BSD tools of macOS as well as with Linux, because their tests run on both.\n\n**Plain Linux**\n\n`deploy/systemd/` holds `torii@.service`, `torii.toml`, `haproxy.cfg` and `replace.sh`.\n\n- `torii@a` and `torii@b` have a home directory each, `/var/lib/torii-a` and `/var/lib/torii-b`, a config each, `/etc/torii/a.toml` and `/etc/torii/b.toml`, and listen on `127.0.0.1:8071` and `127.0.0.1:8072`. The unit names the config in `TORII_CONFIG_FILE`. They run as a user without rights of its own. They restart when they crash, without a limit on how often (`StartLimitIntervalSec=0`), so that a version that does not start cannot block the way back.\n- Versions are kept as `/opt/torii/versions/<version>/torii`. `/opt/torii/a` and `/opt/torii/b` are links to a version's directory, and the unit starts `/opt/torii/%i/torii`.\n- `replace.sh <version>` moves the links. `TORII_ROOT` replaces `/opt/torii`, so that a test can run the script on a directory of its own.\n\n`scripts/test-systemd.sh` runs the example in one privileged container with systemd as its first process, so that it needs Docker and not a Linux machine.\n\n`scripts/examples/provider.py` is the fake provider of all example tests, and `scripts/examples/steady.py` sends steady requests and one long stream, and exits 1 when any was refused or cut. Both use only Python's standard library, version 3.9 or later.\n\nFiles to read:\n- `src/config/stop.rs` — created by US-001; the settings the example uses\n- `scripts/test-postgres.sh` — the style of a script that starts a container and removes it\n- `deploy/install-service.sh` — the style of an install script here\n- `README.md` — where the example is described\n- `tests/admin_cli.rs` — running the `torii` binary from a test\n\nFiles to create:\n- `deploy/systemd/torii@.service` — the unit of one instance\n- `deploy/systemd/torii.toml` — the config of one instance\n- `deploy/systemd/haproxy.cfg` — the proxy\n- `deploy/systemd/replace.sh` — replaces both instances\n- `scripts/test-systemd.sh` — runs the example\n- `scripts/examples/provider.py` — the fake provider\n- `scripts/examples/steady.py` — steady requests and one stream\n- `tests/examples.rs` — the example configs and `replace.sh`",
+      "acceptanceCriteria": [
+        "[unit] `Config::parse` of `deploy/systemd/torii.toml` gives `stop.wait` of 10 seconds and `stop.finish` of 3600 seconds.",
+        "[integration] `replace.sh 0.2.0`, run on a `TORII_ROOT` with stand-ins for `systemctl` and `curl`, exits 0 and leaves the links `a` and `b` on `versions/0.2.0`.",
+        "[integration] `replace.sh`, when the stand-in says that instance `b` is not ready, exits 1 and leaves both links as they were.",
+        "[integration] `replace.sh`, when instance `a` is not ready within `READY_SECS` on the new version, exits 1 with the link `a` back on the old version.",
+        "[integration] `replace.sh`, when instance `a` is not ready on the new version, does not restart `torii@b`.",
+        "[integration] `replace.sh` lets at least `SETTLE_SECS` pass between the moment `a` is ready and the restart of `b`.",
+        "[integration] `replace.sh` with a version that has no directory under `versions` exits 1 and restarts nothing.",
+        "[integration] `replace.sh` without an argument exits 2 and prints its usage on stderr.",
+        "[cli] `scripts/test-systemd.sh` exits 0 after `replace.sh` replaced both instances while `steady.py` saw every request answered with 200.",
+        "[cli] `scripts/test-systemd.sh` fails unless a stream that began before the replacement, and is longer than the replacement of one instance, arrives whole.",
+        "[cli] `scripts/test-systemd.sh` fails unless, after `replace.sh` with a version that never becomes ready, every request is still answered with 200.",
+        "[cli] `scripts/test-systemd.sh` fails unless an instance whose process is killed is started again on the version it was on.",
+        "[cli] `scripts/test-systemd.sh` fails unless, after 11 bad keys from address A through the proxy, the refusal of a twelfth from A takes at least 1 second.",
+        "[cli] `scripts/test-systemd.sh` fails unless, right after that, the refusal of a bad key from address B through the proxy takes less than 1 second."
+      ],
+      "tags": [],
+      "dependencies": [
+        "US-002",
+        "US-003",
+        "US-004"
+      ],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "complex",
+        "testStrategy": "test-after",
+        "reasoning": "compiled from the spec: 14 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "complex",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        "src/config/stop.rs",
+        "scripts/test-postgres.sh",
+        "deploy/install-service.sh",
+        "README.md",
+        "tests/admin_cli.rs"
+      ],
+      "expectedFiles": [
+        "deploy/systemd/torii@.service",
+        "deploy/systemd/torii.toml",
+        "deploy/systemd/haproxy.cfg",
+        "deploy/systemd/replace.sh",
+        "scripts/test-systemd.sh",
+        "scripts/examples/provider.py",
+        "scripts/examples/steady.py",
+        "tests/examples.rs"
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.63,
+        "answers": {
+          "difficulty": 2.63,
+          "config_or_rename": 0.01,
+          "new_subsystem": 0.98,
+          "security_critical": 0.99,
+          "novel_algorithm": 0.15,
+          "convention_heavy": 0.17
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 2037,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.00004277700000000001,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "9972580175dba8b3e7f886d7c66dae1ae8778e72"
+    },
+    {
+      "id": "US-008",
+      "title": "Example for Docker Compose",
+      "description": "depends on US-004, US-006 and US-007. The README's section on several instances gains this example.\n\nDesign rules:\n\n**Rules for the examples**\n\n- `wait_secs = 10` and `finish_secs = 3600`. The time after which the platform kills a stopping instance is 3700 seconds, which is longer than both and the storing of usage together.\n- The master key and the database address come from files, through `TORII_MASTER_KEY_FILE` and `TORII_DATABASE_URL_FILE`. No example holds a usable secret.\n- The operator adds TLS in front, a PostgreSQL server and backups. The README says so.\n- Each instance protects a new secret from being sent to a provider's old address only against its own reloads. The README therefore says: when a provider's `base_url` or `auth` changes, change the config of every instance and run `torii reload` on each, and only then `torii account replace`.\n- Each example has a test script under `scripts/` that starts it, sends requests, replaces the instances while requests run, and removes all it made, also when it fails. A test script may shorten the waits and add a fake provider. It exits 0 when every check holds, and otherwise 1 after printing the check that failed on stderr. It calls no real provider.\n\n**Rules for the proxy**\n\nThe proxy is HAProxy 3.2, because it asks each instance for `/readyz` itself. Its configuration:\n\n- checks `GET /readyz` every second, takes an instance out after 1 failure and in after 2 successes;\n- never retries a request and never sends it to a second instance, since a provider may have acted on it;\n- passes replies on as they arrive, and allows a silent stream 1 hour;\n- replaces any `X-Forwarded-For` the caller sent with the caller's address;\n- closes idle connections to torii after 60 seconds, sooner than torii's 120.\n\ntorii's `trusted_proxies` in the example names the proxy.\n\n**Replacing instances**\n\n`replace.sh` replaces both instances, the second only after the first:\n\n1. The other instance must answer `/readyz` with 200. If not, nothing is changed and the script fails.\n2. The instance gets the new version and is restarted, which waits until the old one has finished.\n3. Its `/readyz` must answer 200 within `READY_SECS`, by default 60. If not, the instance is put back on the version it had, is restarted, and the script fails without touching the other instance. A restart command that itself fails counts as not ready. After going back, the script waits until the restored instance is ready, `READY_SECS` at most, and then `SETTLE_SECS`, before it ends.\n4. The script then waits `SETTLE_SECS`, by default 5, before it goes on to the other instance. The proxy takes an instance in only after 2 successes one second apart, so without this wait it could be left with none.\n\nAn instance that crashes during the upgrade is restarted by its platform with the version it was on.\n\n**CLI Behavior: replace.sh**\n\n- Exit 0: both instances run the new version. Exit 1: they do not. Exit 2: wrong usage.\n- stdout: one line for each step, such as `a: ready on 0.2.0`. stderr: why it failed, and the usage text.\n- The scripts work with bash 3.2 and the BSD tools of macOS as well as with Linux, because their tests run on both.\n\n**Docker Compose**\n\n`deploy/compose/` holds `compose.yaml`, `example.env`, `torii.toml`, `haproxy.cfg` and `replace.sh`.\n\n- Services: `torii-a`, `torii-b`, `proxy` and `db`. Only the proxy's port is published, on `127.0.0.1:8060`, and the web UI's port of `torii-a`, on `127.0.0.1:8061`.\n- Both torii services name the mounted config in `TORII_CONFIG_FILE`. It listens on `0.0.0.0:8060`, and turns the web UI on with `listen = \"0.0.0.0:8061\"` and `allow_non_loopback = true`.\n- Each service has a fixed address in the network of the example. The proxy looks names up only when it starts, and a service that was made anew could otherwise get another address. `trusted_proxies` holds the proxy's address.\n- `db` speaks no TLS inside this network, so the torii services set `TORII_DATABASE_ALLOW_PLAINTEXT=true`. The README says to use TLS for a database elsewhere.\n- The master key and the database address are files of the host, mounted read-only. User 65532 must own the master key, with mode 0400: torii refuses one that others can read. The README shows the commands, and `scripts/test-compose.sh` sets the owner from a short-lived container, so that it needs no root on the host.\n- `.env` holds `TORII_A_IMAGE` and `TORII_B_IMAGE`. `replace.sh <image>` changes one at a time and recreates that service only.\n- The script asks for `/readyz` from inside the proxy's container.\n\nFiles to read:\n- `deploy/systemd/replace.sh` — created by US-007; the steps to keep the same\n- `deploy/systemd/haproxy.cfg` — created by US-007; the proxy's rules\n- `scripts/examples/provider.py` — created by US-007\n- `scripts/examples/steady.py` — created by US-007\n- `tests/examples.rs` — created by US-007; the tests of an example's config and script\n\nFiles to create:\n- `deploy/compose/compose.yaml` — the services\n- `deploy/compose/example.env` — the images and nothing secret\n- `deploy/compose/torii.toml` — the config of both instances\n- `deploy/compose/haproxy.cfg` — the proxy\n- `deploy/compose/replace.sh` — replaces both instances\n- `scripts/test-compose.sh` — runs the example",
+      "acceptanceCriteria": [
+        "[unit] `Config::parse` of `deploy/compose/torii.toml` gives `stop.wait` of 10 seconds and `stop.finish` of 3600 seconds.",
+        "[cli] `scripts/test-compose.sh` exits 0 after a key made with `docker compose exec torii-a torii key create` was accepted by both instances.",
+        "[cli] `scripts/test-compose.sh` fails unless `replace.sh` replaces both instances while `steady.py` sees every request answered with 200.",
+        "[cli] `scripts/test-compose.sh` fails unless a stream that began before the replacement arrives whole.",
+        "[cli] `scripts/test-compose.sh` fails unless `replace.sh` with an image that never becomes ready exits 1 with `TORII_A_IMAGE` in `.env` back on the old image.",
+        "[cli] `scripts/test-compose.sh` fails unless a key limited to 2 requests a day is refused with 429 by one instance once 2 requests through the other have been stored.",
+        "[cli] `scripts/test-compose.sh` fails unless a conversation that a 429 of the fake provider moved to the second account through one instance is then sent to the second account by the other instance.",
+        "[cli] `scripts/test-compose.sh` fails unless `GET /login` on the published port of the web UI answers 200 from the host.",
+        "[integration] `deploy/compose/replace.sh` without an argument exits 2 and prints its usage on stderr."
+      ],
+      "tags": [],
+      "dependencies": [
+        "US-004",
+        "US-006",
+        "US-007"
+      ],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "medium",
+        "testStrategy": "test-after",
+        "reasoning": "compiled from the spec: 9 criteria -> medium (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "medium",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        "deploy/systemd/replace.sh",
+        "deploy/systemd/haproxy.cfg",
+        "scripts/examples/provider.py",
+        "scripts/examples/steady.py",
+        "tests/examples.rs"
+      ],
+      "expectedFiles": [
+        "deploy/compose/compose.yaml",
+        "deploy/compose/example.env",
+        "deploy/compose/torii.toml",
+        "deploy/compose/haproxy.cfg",
+        "deploy/compose/replace.sh",
+        "scripts/test-compose.sh"
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.55,
+        "answers": {
+          "difficulty": 2.44,
+          "config_or_rename": 0.02,
+          "new_subsystem": 0.98,
+          "security_critical": 0.99,
+          "novel_algorithm": 0.07,
+          "convention_heavy": 0.26
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 2020,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000042420000000000004,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "cf81186c7612dba6413f08b338499e9bd81f4075"
+    },
+    {
+      "id": "US-009",
+      "title": "Example for Kubernetes",
+      "description": "depends on US-006 and US-007. The README's section on several instances gains this example.\n\nDesign rules:\n\n**Rules for the examples**\n\n- `wait_secs = 10` and `finish_secs = 3600`. The time after which the platform kills a stopping instance is 3700 seconds, which is longer than both and the storing of usage together.\n- The master key and the database address come from files, through `TORII_MASTER_KEY_FILE` and `TORII_DATABASE_URL_FILE`. No example holds a usable secret.\n- The operator adds TLS in front, a PostgreSQL server and backups. The README says so.\n- Each instance protects a new secret from being sent to a provider's old address only against its own reloads. The README therefore says: when a provider's `base_url` or `auth` changes, change the config of every instance and run `torii reload` on each, and only then `torii account replace`.\n- Each example has a test script under `scripts/` that starts it, sends requests, replaces the instances while requests run, and removes all it made, also when it fails. A test script may shorten the waits and add a fake provider. It exits 0 when every check holds, and otherwise 1 after printing the check that failed on stderr. It calls no real provider.\n\n**Kubernetes**\n\n`deploy/kubernetes/torii.yaml` holds a ConfigMap, a Deployment, a Service and a PodDisruptionBudget.\n\n- 2 replicas; a rolling update takes none away before a new one is ready (`maxUnavailable: 0`, `maxSurge: 1`). The PodDisruptionBudget keeps 1.\n- Readiness asks `/readyz`, liveness `/healthz`. The ConfigMap is mounted read-only and named by `TORII_CONFIG_FILE`.\n- An `emptyDir` is mounted on `/var/lib/torii`, not on the home directory itself, which torii must make and own. The pod has `fsGroup: 65532`, and the Secret is mounted with `defaultMode: 0440`, because torii refuses a master key that others can read. The root file system is read-only, no privilege can be gained, and all capabilities are dropped.\n- The Secret `torii` with the keys `master-key` and `database-url` is made by the operator. The README shows the command.\n\n`scripts/test-kubernetes.sh` runs the example in a cluster of its own, made with `kind`, with PostgreSQL and the fake provider in it. The script keeps the cluster's access file in a temporary directory of its own and never reads or changes the operator's `~/.kube/config`.\n\nFiles to read:\n- `Dockerfile` — created by US-006\n- `scripts/test-image.sh` — created by US-006\n- `scripts/examples/provider.py` — created by US-007\n- `scripts/examples/steady.py` — created by US-007\n\nFiles to create:\n- `deploy/kubernetes/torii.yaml` — the example\n- `scripts/test-kubernetes.sh` — runs the example",
+      "acceptanceCriteria": [
+        "[cli] `scripts/test-kubernetes.sh` exits 0 after both pods of the example were ready and a request through the Service was answered with 200.",
+        "[cli] `scripts/test-kubernetes.sh` fails unless a rolling update to a second image tag completes while `steady.py` sees every request answered with 200.",
+        "[cli] `scripts/test-kubernetes.sh` fails unless a stream that began before the rolling update arrives whole.",
+        "[cli] `scripts/test-kubernetes.sh` fails unless, after an update to an image that never becomes ready, both old pods still answer.",
+        "[cli] `scripts/test-kubernetes.sh` fails unless a change of the ConfigMap is taken over by `torii reload` in a pod, without a restart.",
+        "[cli] `scripts/test-kubernetes.sh` exits 1 and names `kind` on stderr when `kind` is not installed."
+      ],
+      "tags": [],
+      "dependencies": [
+        "US-006",
+        "US-007"
+      ],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "medium",
+        "testStrategy": "test-after",
+        "reasoning": "compiled from the spec: 6 criteria -> medium (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "medium",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        "Dockerfile",
+        "scripts/test-image.sh",
+        "scripts/examples/provider.py",
+        "scripts/examples/steady.py"
+      ],
+      "expectedFiles": [
+        "deploy/kubernetes/torii.yaml",
+        "scripts/test-kubernetes.sh"
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.64,
+        "answers": {
+          "difficulty": 2.28,
+          "config_or_rename": 0.01,
+          "new_subsystem": 0.95,
+          "security_critical": 1,
+          "novel_algorithm": 0.05,
+          "convention_heavy": 0.19
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1305,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000027405,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "511722d7e2f5b643842d6039aaefd16aa29b7066"
+    },
+    {
+      "id": "US-010",
+      "title": "The examples are tested on GitHub",
+      "description": "depends on US-006, US-007, US-008 and US-009. It only changes CI configuration, which no test loads, so it has no tests of its own.\n\nFiles to read:\n- `.github/workflows/ci.yml` — the jobs there are",
+      "acceptanceCriteria": [
+        "[review] `.github/workflows/ci.yml` has a job `image` that runs `scripts/test-image.sh`.",
+        "[review] `.github/workflows/ci.yml` has a job `systemd` that runs `scripts/test-systemd.sh`.",
+        "[review] `.github/workflows/ci.yml` has a job `compose` that runs `scripts/test-compose.sh`.",
+        "[review] `.github/workflows/ci.yml` has a job `kubernetes` that installs `kind` in a pinned version and runs `scripts/test-kubernetes.sh`.",
+        "[review] Each of the four jobs has a `timeout-minutes` of at most 30."
+      ],
+      "tags": [],
+      "dependencies": [
+        "US-006",
+        "US-007",
+        "US-008",
+        "US-009"
+      ],
+      "status": "passed",
+      "passes": true,
+      "attempts": 0,
+      "escalations": [],
+      "routing": {
+        "complexity": "medium",
+        "testStrategy": "no-test",
+        "reasoning": "compiled from the spec: 5 criteria -> medium (1-4 simple, 5-9 medium, 10+ complex)",
+        "noTestJustification": "it only changes CI configuration, which no test loads.",
+        "initialComplexity": "medium",
+        "modelTier": "fast",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "fast",
+        "tierSource": "classifier"
+      },
+      "contextFiles": [
+        ".github/workflows/ci.yml"
+      ],
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 1,
+        "complexity": "simple",
+        "rung": {
+          "tier": "fast",
+          "agent": "native"
+        },
+        "confidence": 0.92,
+        "answers": {
+          "difficulty": 0.09,
+          "config_or_rename": 0.96,
+          "new_subsystem": 0.27,
+          "security_critical": 0.07,
+          "novel_algorithm": 0.02,
+          "convention_heavy": 0.09
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 673,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000014133,
+        "decidedAt": "2026-12-28T05:08:45.837Z"
+      },
+      "storyGitRef": "928f77c37d2b99661c2eec62479cfc184d783134"
+    }
+  ],
+  "outOfScope": [
+    "TLS in torii: it speaks plain HTTP, and the operator puts TLS in front.",
+    "Publishing the container image to a registry, and releasing binaries.",
+    "Making PostgreSQL or the load balancer survive a failure.",
+    "Handing the listening port from one process to another on one machine.",
+    "Sharing which accounts rest between instances: each instance learns it by itself.",
+    "Protecting a replaced secret from another instance that has not reloaded yet; the README tells the operator the order.",
+    "Sharing web UI sign-in codes and sessions between instances.",
+    "Limiting a key exactly across instances: requests in flight at the same moment can pass a limit, as they can on one instance.",
+    "A cap on the number of rows in the PostgreSQL table `sessions`; rows end an hour after their last use.",
+    "Adding a load balancer or an autoscaler to the Kubernetes example.",
+    "US-003 only: reading the `Forwarded` header, and proxies that add a port to an address in `X-Forwarded-For`.",
+    "US-004 only: moving the bindings held in memory by a SQLite gateway to PostgreSQL.",
+    "US-004 only: two requests that open a new conversation on two instances at the same moment may use two accounts once; the first write stands."
+  ]
+}

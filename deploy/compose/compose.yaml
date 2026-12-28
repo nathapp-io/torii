@@ -1,0 +1,127 @@
+# Two torii instances on one PostgreSQL database behind HAProxy 3.2, the
+# example of several instances. Copy example.env to .env, create the master
+# key and the database address files as README.md describes, and run
+# `docker compose up -d`.
+#
+# Only the proxy's port is published, on the host's loopback address.
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: torii
+      POSTGRES_DB: torii
+      # The database of the example speaks no TLS and asks for no password: it
+      # is reached only on the network of the example. README.md says to use a
+      # server with TLS and a password elsewhere.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    networks:
+      example:
+        ipv4_address: 10.87.0.10
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "torii", "-d", "torii"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+
+  torii-a:
+    image: ${TORII_A_IMAGE:?copy example.env to .env}
+    restart: unless-stopped
+    environment:
+      TORII_CONFIG_FILE: /etc/torii/config/torii.toml
+      TORII_MASTER_KEY_FILE: /etc/torii/master.key
+      TORII_DATABASE_URL_FILE: /etc/torii/database-url
+      # The database is on the network of the example and speaks no TLS.
+      TORII_DATABASE_ALLOW_PLAINTEXT: "true"
+    volumes:
+      # The directory, not the file: an editor may replace the file by a new
+      # one, which a mount of the file alone would never show to torii.
+      - ./config:/etc/torii/config:ro
+      # Not made when missing: Docker would put a directory in its place, which
+      # the setup would then take for the key.
+      - type: bind
+        source: ./master.key
+        target: /etc/torii/master.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./database-url
+        target: /etc/torii/database-url
+        read_only: true
+        bind:
+          create_host_path: false
+      - torii-a-home:/var/lib/torii
+    # The web UI of instance a only, on the host's loopback address: the UI
+    # serves only a Host that names loopback.
+    ports:
+      - "127.0.0.1:8061:8061"
+    # The platform waits 3700 seconds before it kills a stopping instance:
+    # more than wait_secs and finish_secs together, and the storing of usage
+    # after them.
+    stop_grace_period: 3700s
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      example:
+        ipv4_address: 10.87.0.11
+
+  torii-b:
+    image: ${TORII_B_IMAGE:?copy example.env to .env}
+    restart: unless-stopped
+    environment:
+      TORII_CONFIG_FILE: /etc/torii/config/torii.toml
+      TORII_MASTER_KEY_FILE: /etc/torii/master.key
+      TORII_DATABASE_URL_FILE: /etc/torii/database-url
+      TORII_DATABASE_ALLOW_PLAINTEXT: "true"
+    volumes:
+      - ./config:/etc/torii/config:ro
+      - type: bind
+        source: ./master.key
+        target: /etc/torii/master.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./database-url
+        target: /etc/torii/database-url
+        read_only: true
+        bind:
+          create_host_path: false
+      - torii-b-home:/var/lib/torii
+    stop_grace_period: 3700s
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      example:
+        ipv4_address: 10.87.0.12
+
+  proxy:
+    image: haproxy:3.2
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1:8060:8060"
+    depends_on:
+      - torii-a
+      - torii-b
+    networks:
+      example:
+        ipv4_address: 10.87.0.13
+
+volumes:
+  db-data:
+  torii-a-home:
+  torii-b-home:
+
+networks:
+  example:
+    ipam:
+      config:
+        # A private range, because this network is really made. Change it here,
+        # in haproxy.cfg and in config/torii.toml if it is in use on this host.
+        - subnet: 10.87.0.0/24

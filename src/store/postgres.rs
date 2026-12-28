@@ -10,6 +10,7 @@ mod pool;
 mod projects;
 mod reset;
 mod schema;
+mod sessions;
 mod target;
 #[cfg(test)]
 mod tests;

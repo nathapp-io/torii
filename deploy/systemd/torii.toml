@@ -1,0 +1,23 @@
+# The config of one torii instance on plain Linux. No secret belongs in this
+# file: the master key and the database address are read from the files that
+# TORII_MASTER_KEY_FILE and TORII_DATABASE_URL_FILE name.
+#
+# Copy it to /etc/torii/a.toml and /etc/torii/b.toml; instance b listens on
+# 127.0.0.1:8072. The rest is the same for both, since they share the database.
+
+listen = "127.0.0.1:8071"
+
+# The HAProxy runs on this machine and connects from loopback. It replaces any
+# X-Forwarded-For the caller sent with the caller's own address.
+trusted_proxies = ["127.0.0.1"]
+
+# The time after which systemd kills a stopping instance is 3700 seconds: more
+# than wait_secs and finish_secs together, and the storing of usage after them.
+[stop]
+wait_secs = 10
+finish_secs = 3600
+
+# The example provider. Replace it with yours; accounts are added with
+# `torii account add`, never here.
+[providers.example]
+base_url = "https://example.test/v1"

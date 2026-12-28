@@ -45,6 +45,25 @@ async fn the_command_lists_what_changed() {
     assert_eq!((first.stderr.as_str(), second.stderr.as_str()), ("", ""));
 }
 
+/// The settings that belong to no provider are listed by name.
+#[tokio::test]
+async fn the_command_lists_the_settings_that_changed() {
+    let (upstream, gateway) = setup().await;
+    let before = provider("prov", &upstream, "");
+    rewrite(&gateway, &before);
+    ok(&gateway, &["reload"]).await;
+    let after = format!(
+        "trusted_proxies = [\"192.0.2.10\"]\n\
+         [stop]\nwait_secs = 2\nfinish_secs = 30\n{before}"
+    );
+    rewrite(&gateway, &after);
+
+    let ran = ok(&gateway, &["reload"]).await;
+
+    assert_eq!(ran.stdout, "settings: stop, trusted_proxies\n");
+    assert_eq!(ran.stderr, "");
+}
+
 #[tokio::test]
 async fn a_refused_reload_says_so() {
     let (upstream, gateway) = setup().await;

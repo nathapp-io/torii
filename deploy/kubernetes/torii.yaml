@@ -1,0 +1,161 @@
+# The example of several torii instances on Kubernetes: a ConfigMap, a
+# Deployment of 2 pods, a Service and a PodDisruptionBudget.
+#
+# The operator builds and publishes the image (see `Dockerfile`), makes the
+# Secret `torii` with the keys `master-key` and `database-url` (README.md shows
+# the command), and adds TLS in front, a PostgreSQL server and backups. No
+# secret belongs in this file.
+#
+# The ConfigMap is mounted read-only and named by TORII_CONFIG_FILE: a change
+# of it is taken over by `torii reload` in a running pod, without a restart.
+# The kubelet puts a changed ConfigMap into a pod some time after the change,
+# so a `torii reload` that answers `nothing changed` may have been run before
+# the pod had the new file (README.md gives the order to change a provider in).
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: torii
+data:
+  torii.toml: |
+    # No secret belongs in this file: the master key and the database address
+    # are read from the files that TORII_MASTER_KEY_FILE and
+    # TORII_DATABASE_URL_FILE name.
+    #
+    # A pod is reached on the cluster network, not on its own loopback, so it
+    # listens on every address.
+    listen = "0.0.0.0:8060"
+
+    # When an Ingress or a proxy is in front, name its addresses or networks
+    # here, so that the refusal slowdown sees the caller's address.
+    # trusted_proxies = ["192.0.2.0/24"]
+
+    # The time after which the platform kills a stopping pod is 3700 seconds:
+    # more than wait_secs and finish_secs together, and the storing of usage
+    # after them.
+    [stop]
+    wait_secs = 10
+    finish_secs = 3600
+
+    # The example provider. Replace it with yours; accounts are added with
+    # `torii account add`, never here.
+    [providers.example]
+    base_url = "https://example.test/v1"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: torii
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # A rolling update starts a new pod before it takes an old one away, so
+      # the Service always has a ready pod behind it.
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: torii
+  template:
+    metadata:
+      labels:
+        app: torii
+    spec:
+      # The platform waits 3700 seconds before it kills a stopping pod: more
+      # than wait_secs and finish_secs together, and the storing of usage after
+      # them.
+      terminationGracePeriodSeconds: 3700
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The mounted Secret and the emptyDir belong to user 65532: torii
+        # refuses a master key that others can read.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: torii
+          image: torii:0.1.0
+          # The image is one the operator built and loaded, not one to pull.
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8060
+          env:
+            - name: TORII_CONFIG_FILE
+              value: /etc/torii/config/torii.toml
+            - name: TORII_MASTER_KEY_FILE
+              value: /etc/torii/secret/master-key
+            - name: TORII_DATABASE_URL_FILE
+              value: /etc/torii/secret/database-url
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 1
+            failureThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            # `/healthz` waits like any request when every connection is
+            # taken. Killing a pod that is only busy would cut its streams, so
+            # it is given 3 minutes; readiness takes it out at once. One that
+            # stays full for longer is still restarted.
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 18
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/torii/config
+              readOnly: true
+            - name: secret
+              mountPath: /etc/torii/secret
+              readOnly: true
+            # Not the home directory itself: torii makes and owns its home,
+            # /var/lib/torii/home in the image, in this emptyDir.
+            - name: home
+              mountPath: /var/lib/torii
+      volumes:
+        - name: config
+          configMap:
+            name: torii
+        - name: secret
+          secret:
+            secretName: torii
+            # Only user 65532 may read the master key; torii refuses one that
+            # others can read.
+            defaultMode: 0440
+        - name: home
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: torii
+spec:
+  selector:
+    app: torii
+  ports:
+    - name: http
+      port: 8060
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: torii
+spec:
+  # A disruption, such as draining a node, keeps one pod serving.
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: torii

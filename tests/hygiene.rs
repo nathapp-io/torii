@@ -66,6 +66,72 @@ async fn repeated_bad_keys_are_slowed() {
     );
 }
 
+async fn timed_forwarded(
+    gateway: &TestGateway,
+    peer: &str,
+    key: &str,
+    forwarded: &str,
+) -> (StatusCode, Duration) {
+    let peer: SocketAddr = peer.parse().unwrap();
+    let request = Request::post("/p/absent/v1/messages")
+        .header("x-api-key", key)
+        .header("x-forwarded-for", forwarded)
+        .extension(ConnectInfo(peer))
+        .body(Body::empty())
+        .unwrap();
+    let started = Instant::now();
+    let response = gateway.app.clone().oneshot(request).await.unwrap();
+    (response.status(), started.elapsed())
+}
+
+#[tokio::test]
+async fn trusted_forwarded_callers_have_independent_slowdown_buckets() {
+    let gateway = TestGateway::start_on_sqlite("trusted_proxies = [\"198.51.100.0/24\"]").await;
+    tokio::time::pause();
+    for _ in 0..5 {
+        let (status, took) =
+            timed_forwarded(&gateway, "198.51.100.2:80", "torii_wrong", "192.0.2.1").await;
+        assert_eq!(status, 401);
+        assert!(took < Duration::from_secs(1));
+    }
+    let (status, took) =
+        timed_forwarded(&gateway, "198.51.100.2:80", "torii_wrong", "192.0.2.2").await;
+    assert_eq!(status, 401);
+    assert!(took < Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn repeated_same_forwarded_caller_is_slowed() {
+    let gateway = TestGateway::start_on_sqlite("trusted_proxies = [\"198.51.100.0/24\"]").await;
+    tokio::time::pause();
+    for _ in 0..5 {
+        timed_forwarded(&gateway, "198.51.100.2:80", "torii_wrong", "192.0.2.1").await;
+    }
+    let (status, took) =
+        timed_forwarded(&gateway, "198.51.100.2:80", "torii_wrong", "192.0.2.1").await;
+    assert_eq!(status, 401);
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+}
+
+#[tokio::test]
+async fn untrusted_forwarded_addresses_do_not_split_slowdown_bucket() {
+    let gateway = TestGateway::start_on_sqlite("").await;
+    tokio::time::pause();
+    for value in [
+        "192.0.2.1",
+        "192.0.2.2",
+        "192.0.2.3",
+        "192.0.2.4",
+        "192.0.2.5",
+    ] {
+        timed_forwarded(&gateway, "198.51.100.2:80", "torii_wrong", value).await;
+    }
+    let (status, took) =
+        timed_forwarded(&gateway, "198.51.100.2:80", "torii_wrong", "192.0.2.6").await;
+    assert_eq!(status, 401);
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+}
+
 #[tokio::test]
 async fn decision_route_round_trip() {
     let upstream = FakeUpstream::start().await;
@@ -112,6 +178,52 @@ async fn decision_route_round_trip() {
         );
         assert_eq!(request.body, sent.as_bytes());
     }
+}
+
+#[tokio::test]
+async fn proxy_identity_headers_are_removed_and_request_id_is_forwarded() {
+    let upstream = FakeUpstream::start().await;
+    let toml = format!(
+        "[providers.decision]\nbase_url = \"http://{}\"\nwire = \"opaque\"\nauth = \"bearer\"",
+        upstream.addr
+    );
+    let gateway = TestGateway::start(&toml).await;
+    gateway
+        .account("decision", "one", "sk-marker-decision")
+        .await;
+    let key = gateway.key("nax").await;
+    upstream.enqueue(Canned::new(200, &[], vec![b"{}".to_vec()]));
+    let names = [
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-port",
+        "x-forwarded-proto",
+        "x-real-ip",
+        "x-client-ip",
+        "x-cluster-client-ip",
+        "true-client-ip",
+        "cf-connecting-ip",
+    ];
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut request = client
+        .post(gateway.url("/p/decision/v1/messages"))
+        .bearer_auth(key);
+    for name in names {
+        request = request.header(name, "192.0.2.1");
+    }
+    let reply = request
+        .header("x-request-id", "request-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    let seen = upstream.seen();
+    assert_eq!(seen.len(), 1);
+    for name in names {
+        assert!(seen[0].values(name).is_empty(), "{name}");
+    }
+    assert_eq!(seen[0].values("x-request-id"), ["request-1"]);
 }
 
 /// The LAN address is not tried, because a machine need not have one: what is

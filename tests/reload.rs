@@ -249,6 +249,38 @@ async fn rests_and_sessions_survive_a_reload() {
 }
 
 #[tokio::test]
+async fn a_reload_of_a_stop_setting_is_in_use() {
+    let upstream = FakeUpstream::start().await;
+    let before = provider("prov", &upstream, 1);
+    let gateway = TestGateway::start(&before).await;
+    let after = format!("{before}[stop]\nwait_secs = 4\nfinish_secs = 12");
+
+    let changes = reload(&gateway, &after).await;
+
+    assert_eq!(changes.settings, ["stop"]);
+    let stop = gateway.live.current().stop;
+    assert_eq!(stop.wait, Duration::from_secs(4));
+    assert_eq!(stop.finish, Duration::from_secs(12));
+}
+
+#[tokio::test]
+async fn a_refused_stop_setting_leaves_the_old_ones_in_use() {
+    let upstream = FakeUpstream::start().await;
+    let before = provider("prov", &upstream, 1);
+    let gateway = TestGateway::start(&before).await;
+    reload(&gateway, &format!("{before}[stop]\nfinish_secs = 12")).await;
+    let old = gateway.live.current().stop;
+
+    rewrite(&gateway, &format!("{before}[stop]\nfinish_secs = 0"));
+    let (status, body) = admin(&gateway, "POST", "/reload", "").await;
+
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("stop.finish_secs"), "{body}");
+    assert_eq!(old.finish, Duration::from_secs(12));
+    assert_eq!(gateway.live.current().stop, old);
+}
+
+#[tokio::test]
 async fn a_refused_reload_changes_nothing() {
     let upstream = FakeUpstream::start().await;
     let before = provider("prov", &upstream, 1);

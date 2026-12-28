@@ -143,6 +143,44 @@ async fn forward(home: &Path, served: &Served) -> u16 {
 }
 
 #[tokio::test]
+async fn wildcard_ui_warns_and_refuses_a_non_loopback_host() {
+    let config = "[ui]\nenabled = true\nlisten = \"0.0.0.0:0\"\nallow_non_loopback = true";
+    let (_home, _db, mut process) = served(config).await;
+    let log = process.log_so_far();
+    let warning = "the web UI listens beyond this machine; only let trusted networks reach it";
+    assert_eq!(log.matches(warning).count(), 1, "{log}");
+    let address = ui_address(&log);
+    let response = client()
+        .get(format!("http://{address}/"))
+        .header("Host", format!("192.0.2.1:{}", address.port()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    process.stop();
+}
+
+#[tokio::test]
+async fn wildcard_ui_reload_warns_but_loopback_does_not() {
+    // Opted in, but still on loopback: nothing beyond this machine reaches it.
+    let loopback = format!("{}allow_non_loopback = true\n", ui(true, "127.0.0.1:0"));
+    let (home, _db, mut process) = served(&loopback).await;
+    assert!(process.log_so_far().contains("web UI open"));
+    let warning = "the web UI listens beyond this machine; only let trusted networks reach it";
+    assert!(!process.log_so_far().contains(warning));
+    reload(
+        home.path(),
+        &format!(
+            "{ANY_PORT}\n[ui]\nenabled = true\nlisten = \"0.0.0.0:0\"\nallow_non_loopback = true"
+        ),
+    )
+    .await;
+    let log = process.log_so_far();
+    assert_eq!(log.matches(warning).count(), 1, "{log}");
+    process.stop();
+}
+
+#[tokio::test]
 async fn the_port_is_closed_by_default() {
     let upstream = FakeUpstream::start().await;
     let prov = provider("prov", &upstream);
@@ -192,6 +230,24 @@ async fn the_ui_line_follows_the_providers() {
     let said = reload(gateway.home.path(), &config).await;
 
     assert_eq!(said, "added: prov\nui: on\n");
+}
+
+#[tokio::test]
+async fn the_settings_line_sits_between_the_providers_and_the_ui() {
+    let upstream = FakeUpstream::start().await;
+    let gateway = TestGateway::start("").await;
+    let config = format!(
+        "trusted_proxies = [\"192.0.2.10\"]\n[stop]\nwait_secs = 5\n{}{}",
+        provider("prov", &upstream),
+        ui(true, "127.0.0.1:0")
+    );
+
+    let said = reload(gateway.home.path(), &config).await;
+
+    assert_eq!(
+        said,
+        "added: prov\nsettings: stop, trusted_proxies\nui: on\n"
+    );
 }
 
 #[tokio::test]

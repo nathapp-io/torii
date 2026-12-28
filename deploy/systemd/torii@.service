@@ -1,0 +1,38 @@
+[Unit]
+Description=torii gateway instance %i
+After=network-online.target
+Wants=network-online.target
+# Instances restart without a limit on how often, so that a version that does
+# not start cannot block the way back to the one that did.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# A system user without rights of its own.
+User=torii
+Group=torii
+# One home directory per instance; systemd makes it and hands it to `torii`.
+StateDirectory=torii-%i
+StateDirectoryMode=0700
+Environment=TORII_HOME=/var/lib/torii-%i
+Environment=TORII_CONFIG_FILE=/etc/torii/%i.toml
+Environment=TORII_MASTER_KEY_FILE=/etc/torii/master.key
+Environment=TORII_DATABASE_URL_FILE=/etc/torii/database-url
+# The link names the version the instance runs.
+ExecStart=/opt/torii/%i/torii serve
+Restart=always
+RestartSec=1
+# Longer than stop.wait_secs and stop.finish_secs together (3610 seconds) and
+# the storing of the last usage rows; after it systemd kills the instance.
+TimeoutStopSec=3700
+# torii takes a quarter of this as connections at once, at most 4096. The usual
+# default, 1024, would allow only 256. `maxconn` in haproxy.cfg limits what
+# comes through the proxy, 1024 for both instances together.
+LimitNOFILE=16384
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

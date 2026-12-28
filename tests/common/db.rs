@@ -162,6 +162,15 @@ impl TestDb {
         }
     }
 
+    /// A second handle on the same database, which must not outlive this one.
+    pub fn same(&self) -> TestDb {
+        TestDb {
+            file: self.file.clone(),
+            server: self.server.as_ref().map(Server::same),
+            _home: None,
+        }
+    }
+
     pub async fn store(&self) -> Store {
         let store = match self.target() {
             Some(target) => Store::connect(target).await,
@@ -257,6 +266,17 @@ impl TestDb {
         Held::Server(lock)
     }
 
+    /// Holds the row a statement names against writers, on a server only; the
+    /// rows of the table can still be read. The statement is given whole, a
+    /// `SELECT ... FOR UPDATE` of the row.
+    pub async fn hold_row(&self, select: &str) -> Held {
+        let server = self.server.as_ref().expect("a server");
+        let mut lock = server.pool.begin().await.unwrap();
+        let sql = AssertSqlSafe(select.to_string());
+        sqlx::raw_sql(sql).execute(&mut *lock).await.unwrap();
+        Held::Server(lock)
+    }
+
     /// Waits until `count` statements wait for a lock on this schema's `table`.
     pub async fn until_waiting(&self, table: &str, count: i64) {
         let sql = format!(
@@ -331,6 +351,15 @@ impl TestDb {
 }
 
 impl Server {
+    fn same(&self) -> Server {
+        Server {
+            schema: self.schema.clone(),
+            url: self.url.clone(),
+            options: self.options.clone(),
+            pool: self.pool.clone(),
+        }
+    }
+
     async fn with_new_schema(base: &str) -> Server {
         let schema = format!("t_{:032x}", rand::random::<u128>());
         let mut url = url::Url::parse(base).expect("the test database address");

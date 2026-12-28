@@ -1,0 +1,6 @@
+.nax/
+target/
+docs/
+.superpowers/
+.github/
+Cargo.lock

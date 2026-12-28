@@ -15,7 +15,7 @@ pub(super) async fn run(client: &Client) -> Result<(), CliError> {
 }
 
 /// A line for what was added, one for each changed provider, one for what was
-/// removed and one for the web UI.
+/// removed, one for the changed settings and one for the web UI.
 fn listed(changes: &Changes) -> String {
     if *changes == Changes::default() {
         return "nothing changed\n".to_string();
@@ -29,6 +29,12 @@ fn listed(changes: &Changes) -> String {
     });
     let added = line("added", &changes.added).into_iter();
     let removed = line("removed", &changes.removed);
+    let settings = line("settings", &changes.settings);
     let ui = changes.ui.map(|ui| format!("ui: {}\n", ui.word()));
-    added.chain(changed).chain(removed).chain(ui).collect()
+    added
+        .chain(changed)
+        .chain(removed)
+        .chain(settings)
+        .chain(ui)
+        .collect()
 }

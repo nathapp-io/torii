@@ -3,6 +3,7 @@
 
 mod attempt;
 mod body;
+mod caller;
 pub mod forward;
 mod limit;
 mod record;
@@ -135,7 +136,8 @@ pub async fn handle(
                 if refusal.kind == GatewayErrorKind::Unauthorized {
                     log.status = StatusCode::UNAUTHORIZED.as_u16();
                 }
-                slow_down(&state, peer, &refusal).await;
+                let address = caller::address(peer, &head.headers, &state.config.trusted_proxies);
+                slow_down(&state, address, &refusal).await;
                 return Err(Answer::from(refusal));
             }
         };
@@ -198,9 +200,9 @@ impl Answer {
 }
 
 /// Delays the refusal of an address that keeps failing. A good key never waits.
-async fn slow_down(state: &AppState, peer: SocketAddr, refusal: &Refusal) {
+async fn slow_down(state: &AppState, address: std::net::IpAddr, refusal: &Refusal) {
     let bad_key = refusal.kind == GatewayErrorKind::Unauthorized;
-    if bad_key && state.slowdown.failed(peer.ip(), Instant::now()) {
+    if bad_key && state.slowdown.failed(address, Instant::now()) {
         tokio::time::sleep(DELAY).await;
     }
 }

@@ -70,6 +70,19 @@ pub fn upstream_url(base: &Url, rest: &str, query: Option<&str>) -> Url {
     url
 }
 
+const PROXY_HEADERS: [&str; 10] = [
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-port",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+];
+
 const HOP_BY_HOP: [HeaderName; 7] = [
     header::CONNECTION,
     header::PROXY_AUTHENTICATE,
@@ -101,6 +114,9 @@ pub fn filter_request_headers(headers: &mut HeaderMap) {
     remove_hop_by_hop(headers);
     headers.remove(header::HOST);
     headers.remove(header::CONTENT_LENGTH);
+    for name in PROXY_HEADERS {
+        headers.remove(name);
+    }
     strip_caller_headers(headers);
 }
 

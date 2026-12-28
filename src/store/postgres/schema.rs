@@ -80,6 +80,17 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
     ALTER TABLE gateway_keys ADD COLUMN deleted BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE INDEX gateway_keys_by_project ON gateway_keys (project_id);
     UPDATE meta SET value = '2' WHERE name = 'oldest_compatible';"#,
+    // 3: the conversations bound to an account, for every instance of the
+    // gateway to read. Only adds, so a version that does not know the table
+    // goes on working beside this one and `oldest_compatible` stays 2.
+    r#"CREATE TABLE sessions (
+        provider   TEXT   COLLATE "C" NOT NULL,
+        session    BYTEA  NOT NULL,
+        account_id BIGINT NOT NULL,
+        used_at    BIGINT NOT NULL,
+        PRIMARY KEY (provider, session)
+    );
+    CREATE INDEX sessions_by_use ON sessions (used_at);"#,
 ];
 
 /// Applies the pending steps, all in one transaction that one process at a

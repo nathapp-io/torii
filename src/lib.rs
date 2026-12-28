@@ -17,6 +17,7 @@ pub mod reset;
 pub mod secret;
 mod server;
 mod setup;
+mod stopping;
 pub mod store;
 pub mod ui;
 pub mod usage;
@@ -33,7 +34,7 @@ mod testdb;
 mod testlink;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,11 +47,11 @@ use tokio::sync::watch;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 
 use clock::{Clock, SystemClock};
-use config::Config;
+use config::{Config, StopConfig};
 pub use live::Gateway;
 use live::Live;
 use paths::Home;
-use pool::Pool;
+use pool::{Pool, SETTLE_WAIT};
 use secret::MasterKey;
 use server::turned_true;
 pub use setup::{Setup, SetupError};
@@ -60,8 +61,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Finished connections kept to each provider for the next requests. Each takes
 /// a descriptor, and after a burst there would be one for every request.
 const KEPT_PER_HOST: usize = 16;
-/// How long the requests in flight may take to finish after a shutdown. It is
-/// well inside the `ExitTimeOut` of the launchd service.
+/// How long the web UI's connections may take to finish after the gateway
+/// stops. The gateway's own waits are those of `[stop]` in the config.
 const DRAIN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long storing the last usage rows may take after that, also well inside
 /// the `ExitTimeOut`.
@@ -115,15 +116,19 @@ pub fn http_client() -> reqwest::Result<reqwest::Client> {
 }
 
 pub fn build_app(gateway: Gateway) -> Router {
+    let close =
+        axum::middleware::from_fn_with_state(gateway.clone(), stopping::close_after_leaving);
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/readyz", get(stopping::readyz))
         .route("/p/{provider}/{*rest}", any(proxy::handle))
+        .layer(close)
         .with_state(gateway)
 }
 
-/// Serves the gateway from `setup` until `shutdown` resolves, then lets the
-/// replies in flight finish, for a few seconds at most. Callers are served on
-/// the configured address and the operator on the admin socket in the home.
+/// Serves the gateway from `setup` until `shutdown` resolves, then runs the
+/// phases of the stop the config asks for. Callers are served on the configured
+/// address and the operator on the admin socket in the home.
 pub async fn serve(
     setup: Setup,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -146,12 +151,16 @@ pub async fn serve_with(
         home,
         database,
         master_key_file,
+        config_file,
     } = setup;
     home.ensure()?;
     if home.restrict()? {
         tracing::warn!("the home directory was open to group or others; set it to 0700");
     }
-    let config = Config::load(&home.config())?;
+    // Named by TORII_CONFIG_FILE when it says, so that the file can be
+    // mounted elsewhere; a reload reads this same one.
+    let config_path = config_file.unwrap_or_else(|| home.config());
+    let config = Config::load(&config_path)?;
     // Taken before the database is touched, so a second gateway stops here.
     let (admin_listener, _socket) = admin::socket::bind(&home.admin_sock())?;
     // Under the lock just taken, as they are written under it.
@@ -165,15 +174,18 @@ pub async fn serve_with(
             tracing::info!("stopped before listening");
             return Ok(());
         }
-        started = start(&home, config, database, master_key_file) => started?,
+        started = start(&home, config, &config_path, database, master_key_file) => started?,
     };
     // The bound address, which names the port when the config says 0.
     let listen = listener.local_addr().unwrap_or(state.config.listen);
     let config = state.config.clone();
     let (stop, stopped) = watch::channel(false);
     let (expire, expired) = watch::channel(false);
+    let (rush, rushed) = watch::channel(false);
     let store = state.store.clone();
-    let gateway = Gateway::new(state, live);
+    let pool = state.pool.clone();
+    let gateway = Gateway::new(state, live.clone());
+    let stopping = gateway.stopping().clone();
     let ui = gateway.ui().clone();
     // Also when this future is dropped.
     let closing = ui::Closing(ui.clone());
@@ -190,12 +202,13 @@ pub async fn serve_with(
         Some(server::for_callers(server::descriptor_limit())),
     );
     let page_stopped = stopped.clone();
-    let page_expired = expired.clone();
     let page = async move {
         turned_true(page_stopped).await;
+        // The UI gives its connections a time of its own, which only a second
+        // signal cuts short.
         tokio::select! {
             () = ui.close() => {}
-            () = turned_true(page_expired) => {}
+            () = turned_true(rushed) => {}
         }
     };
     let operator_app = admin::build_admin_app(gateway);
@@ -209,13 +222,29 @@ pub async fn serve_with(
     );
     let signalled = async move {
         shutdown.await;
-        // A send fails only when both servers have already ended.
+        // Both waits are the ones in the config in use when the signal came.
+        let StopConfig { wait, finish } = live.current().stop;
+        stopping.leave();
+        let mut hurry = std::pin::pin!(hurry);
+        // A second signal drops what is left at once.
+        let hurried = tokio::select! {
+            () = tokio::time::sleep(wait) => false,
+            () = &mut hurry => true,
+        };
+        // Finishing: no more connections, and in-flight replies go on.
+        stopping.finish();
         let _ = stop.send(true);
-        tokio::select! {
-            () = tokio::time::sleep(DRAIN_DEADLINE) => {}
-            () = hurry => {}
-        }
+        let hurried = hurried
+            || tokio::select! {
+                () = tokio::time::sleep(finish) => false,
+                () = &mut hurry => true,
+            };
         let _ = expire.send(true);
+        // The UI may still be ending its connections.
+        if !hurried {
+            hurry.await;
+        }
+        let _ = rush.send(true);
         std::future::pending::<()>().await;
     };
     tokio::select! {
@@ -223,7 +252,10 @@ pub async fn serve_with(
         () = signalled => {}
     }
     drop(closing);
-    // Every request has ended, so its row has been taken.
+    // Every request has ended, so its row has been taken. The last binding
+    // before the process ends is stored first, as a stop may come before its
+    // write has ended.
+    pool.settled(SETTLE_WAIT).await;
     if !store.flush(FLUSH_DEADLINE).await {
         let lost = store.unstored_rows();
         tracing::error!(lost, "stopping before all usage rows were stored");
@@ -236,6 +268,7 @@ pub async fn serve_with(
 async fn start(
     home: &Home,
     config: Config,
+    config_path: &Path,
     database: Option<PgTarget>,
     master_key_file: Option<PathBuf>,
 ) -> anyhow::Result<(AppState, Arc<Live>, TcpListener, &'static str)> {
@@ -248,7 +281,7 @@ async fn start(
     // Before the listener opens, so a refused instance answers no request.
     let master = master::at_start(home, master_key_file, &store, shared).await?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let live = Arc::new(Live::new(config, home.config()));
+    let live = Arc::new(Live::new(config, config_path.to_path_buf()));
     let state = AppState {
         config: live.current(),
         arrival: Default::default(),

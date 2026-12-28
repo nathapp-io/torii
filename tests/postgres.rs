@@ -96,14 +96,35 @@ async fn a_newer_database_opens_while_marked_compatible() {
         let sql = format!("UPDATE meta SET value = '{value}' WHERE name = '{name}'");
         db.execute(&sql, &sql).await;
     };
-    mark("schema_version", "3").await;
+    mark("schema_version", "4").await;
 
     let compatible = Store::connect(db.target().unwrap()).await;
-    mark("oldest_compatible", "3").await;
+    mark("oldest_compatible", "4").await;
     let incompatible = Store::connect(db.target().unwrap()).await;
 
     assert!(compatible.is_ok(), "{:?}", compatible.err());
-    assert!(matches!(incompatible, Err(StoreError::NewerSchema(3))));
+    assert!(matches!(incompatible, Err(StoreError::NewerSchema(4))));
+}
+
+/// The step that adds the bindings of the conversations only adds: a version
+/// that does not know them goes on using the database beside this one.
+#[tokio::test]
+async fn the_schema_is_at_version_three_and_version_two_may_go_on_using_it() {
+    let db = TestDb::temporary().await;
+    if !db.is_postgres() {
+        return;
+    }
+    db.store().await;
+
+    let marks = db
+        .rows("SELECT value FROM meta WHERE name = 'schema_version'")
+        .await;
+    let oldest = db
+        .rows("SELECT value FROM meta WHERE name = 'oldest_compatible'")
+        .await;
+
+    assert_eq!(marks[0][0].text().unwrap(), "3");
+    assert_eq!(oldest[0][0].text().unwrap(), "2");
 }
 
 #[tokio::test]

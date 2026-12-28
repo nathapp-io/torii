@@ -12,6 +12,7 @@ mod projects;
 mod queue;
 mod reports;
 mod reset;
+mod sessions;
 mod sqlite;
 
 use std::path::Path;
@@ -24,10 +25,11 @@ pub use accounts::{Account, AccountKind};
 pub use keys::{FoundKey, FoundProject, GatewayKey, KeyChange};
 pub use ledger::{GroupBy, KeyUse, LedgerRow, ReportRow, Scope, Totals, cost};
 pub use listing::{ListedKey, ListedProject};
-pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unrecorded};
+pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unbound, log_unrecorded};
 pub use postgres::{PgTarget, TargetError};
 pub use projects::{DEFAULT_PROJECT, Project, Providers};
 pub use reset::{Cleared, Reset};
+pub(crate) use sessions::{LIFETIME, REFRESH, SharedSessions};
 #[cfg(test)]
 pub(crate) use {
     postgres::{CALL_TIME, REPORT_TIME},

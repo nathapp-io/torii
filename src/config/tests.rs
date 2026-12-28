@@ -1,5 +1,6 @@
 use super::*;
 use crate::wire::Wire;
+use std::time::Duration;
 
 const SAMPLE: &str = r#"
 listen = "127.0.0.1:8060"
@@ -284,6 +285,97 @@ fn a_bad_user_agent_is_refused_without_echoing_it() {
     assert!(!wrong_type.contains("918273"), "{wrong_type}");
 }
 
+/// A config whose only setting is `trusted_proxies`.
+fn proxies(entries: &[&str]) -> Config {
+    let listed: Vec<String> = entries.iter().map(|entry| format!("\"{entry}\"")).collect();
+    Config::parse(&format!("trusted_proxies = [{}]", listed.join(", "))).unwrap()
+}
+
+#[test]
+fn stopping_and_proxies_have_defaults_of_their_own() {
+    let config = Config::parse("").unwrap();
+
+    assert_eq!(config.stop.wait, Duration::from_secs(0));
+    assert_eq!(config.stop.finish, Duration::from_secs(3));
+    for address in ["127.0.0.1", "192.0.2.10", "::1", "2001:db8::1"] {
+        let address = address.parse().unwrap();
+        assert!(!config.trusted_proxies.contains(address), "{address}");
+    }
+}
+
+#[test]
+fn a_network_trusts_the_addresses_within_it() {
+    let trusted = proxies(&["198.51.100.0/24"]).trusted_proxies;
+
+    assert!(trusted.contains("198.51.100.7".parse().unwrap()));
+    assert!(!trusted.contains("198.51.101.7".parse().unwrap()));
+}
+
+#[test]
+fn an_ipv4_mapped_address_is_the_ipv4_address() {
+    let plain = proxies(&["192.0.2.10"]).trusted_proxies;
+    let mapped = proxies(&["::ffff:192.0.2.10"]).trusted_proxies;
+
+    assert!(plain.contains("::ffff:192.0.2.10".parse().unwrap()));
+    assert!(mapped.contains("192.0.2.10".parse().unwrap()));
+}
+
+#[test]
+fn an_ipv6_network_trusts_the_addresses_within_it() {
+    let trusted = proxies(&["2001:db8::/32"]).trusted_proxies;
+
+    assert!(trusted.contains("2001:db8::1".parse().unwrap()));
+    assert!(!trusted.contains("2001:db9::1".parse().unwrap()));
+}
+
+#[test]
+fn a_stop_wait_beyond_an_hour_is_refused() {
+    let message = error_of("[stop]\nwait_secs = 3601");
+
+    assert!(message.contains("stop.wait_secs"), "{message}");
+    assert!(!message.contains("3601"), "{message}");
+    assert!(Config::parse("[stop]\nwait_secs = 3600").is_ok());
+}
+
+#[test]
+fn a_stop_finish_outside_its_range_is_refused() {
+    for value in ["0", "86401"] {
+        let message = error_of(&format!("[stop]\nfinish_secs = {value}"));
+
+        assert!(message.contains("stop.finish_secs"), "{value}: {message}");
+    }
+    for value in [1, 86400] {
+        let text = format!("[stop]\nfinish_secs = {value}");
+
+        assert!(Config::parse(&text).is_ok(), "{value}");
+    }
+}
+
+#[test]
+fn a_trusted_proxy_that_is_not_an_address_or_a_network_is_refused() {
+    for entry in ["proxy.example.test", "192.0.2.10/33", "198.51.100.7/24"] {
+        let message = error_of(&format!("trusted_proxies = [\"{entry}\"]"));
+
+        assert!(message.contains("trusted_proxies"), "{entry}: {message}");
+        assert!(!message.contains(entry), "{entry}: {message}");
+    }
+    for entry in ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32", "::1"] {
+        let text = format!("trusted_proxies = [\"{entry}\"]");
+
+        assert!(Config::parse(&text).is_ok(), "{entry}");
+    }
+    let message = error_of("trusted_proxies = [\"192.0.2.10\", \"zz-hidden.test\"]");
+    assert!(message.contains("trusted_proxies"), "{message}");
+    assert!(!message.contains("zz-hidden"), "{message}");
+}
+
+#[test]
+fn an_unknown_stop_setting_is_refused() {
+    let error = error_of("[stop]\nfinish = 5");
+
+    assert!(error.contains("unknown field `finish`"), "{error}");
+}
+
 #[test]
 fn only_a_regular_file_of_at_most_a_megabyte_is_read() {
     let home = tempfile::TempDir::new().unwrap();
@@ -348,6 +440,33 @@ fn the_ui_listens_on_loopback_only() {
             assert_eq!(ui_error(&text), expected, "{text}");
         }
     }
+}
+
+#[test]
+fn allow_non_loopback_allows_only_wildcard_addresses() {
+    let config =
+        Config::parse("[ui]\nenabled = true\nlisten = \"0.0.0.0:8061\"\nallow_non_loopback = true")
+            .unwrap();
+    assert_eq!(config.ui.listen.to_string(), "0.0.0.0:8061");
+    assert!(config.ui.allow_non_loopback);
+
+    let refused = Config::parse("[ui]\nenabled = true\nlisten = \"0.0.0.0:8061\"")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("`ui.listen` must be a loopback address"),
+        "{refused}"
+    );
+
+    let refused = Config::parse(
+        "[ui]\nenabled = true\nlisten = \"192.0.2.10:8061\"\nallow_non_loopback = true",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refused.contains("`ui.listen` must be a loopback address"),
+        "{refused}"
+    );
 }
 
 #[test]

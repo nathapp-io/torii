@@ -2,12 +2,13 @@
 
 mod common;
 
+use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{ANY_PORT, Served, TestDb, give_key, serve_listening, setup, torii_serve};
+use common::{ANY_PORT, Served, TestDb, give_key, serve_listening, setup, torii, torii_serve};
 use torii::paths::Home;
 use torii::{Setup, serve};
 
@@ -269,6 +270,96 @@ fn the_command_refuses_a_variable_that_would_move_the_connection() {
     let text = refused(&[("TORII_DATABASE_URL", url), ("PGHOSTADDR", "192.0.2.1")]);
 
     assert!(text.contains("PGHOSTADDR"), "{text}");
+}
+
+/// A port the system had free a moment ago, for a config file that must name
+/// one.
+fn free_port() -> SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap()
+}
+
+/// A command that must end by itself within ten seconds: its code and stderr.
+fn ended(command: &mut Command) -> (Option<i32>, String) {
+    let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let status = child.try_wait().unwrap();
+    child.kill().ok();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(status.is_some(), "it did not end: {stderr}");
+    (status.and_then(|status| status.code()), stderr)
+}
+
+#[tokio::test]
+async fn the_config_file_may_be_named_outside_the_home() {
+    let home = tempfile::TempDir::new().unwrap();
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let file = elsewhere.path().join("torii.toml");
+    let address = free_port();
+    std::fs::write(&file, format!("listen = \"{address}\"\n")).unwrap();
+    let db = TestDb::new(home.path()).await;
+    give_key(home.path());
+
+    let mut command = torii_serve(home.path());
+    command.env("TORII_CONFIG_FILE", &file).envs(db.envs());
+    let served = Served::start(&mut command);
+
+    assert_eq!(served.address, address.to_string());
+    assert!(healthy(&served.address).await);
+    assert!(!home.path().join("config.toml").exists());
+}
+
+#[tokio::test]
+async fn a_reload_takes_over_a_provider_of_the_named_config_file() {
+    let home = tempfile::TempDir::new().unwrap();
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let file = elsewhere.path().join("torii.toml");
+    std::fs::write(&file, ANY_PORT).unwrap();
+    let db = TestDb::new(home.path()).await;
+    give_key(home.path());
+    let mut command = torii_serve(home.path());
+    command.env("TORII_CONFIG_FILE", &file).envs(db.envs());
+    let _served = Served::start(&mut command);
+    let late = "[providers.late]\nbase_url = \"https://late.test\"\n";
+    std::fs::write(&file, format!("{ANY_PORT}\n{late}")).unwrap();
+
+    // The CLI reads nothing itself: the running gateway takes the file.
+    let ran = torii(home.path()).arg("reload").output().unwrap();
+
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "added: late\n");
+    assert!(!home.path().join("config.toml").exists());
+}
+
+#[test]
+fn the_command_names_a_config_file_it_cannot_read() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let missing = tmp.path().join("elsewhere.toml");
+
+    let named = {
+        let mut command = torii_serve(&home);
+        command.env("TORII_CONFIG_FILE", &missing);
+        ended(&mut command)
+    };
+    let unnamed = {
+        let mut command = torii_serve(&home);
+        ended(&mut command)
+    };
+
+    let path = missing.display().to_string();
+    assert_eq!(named.0, Some(1), "{}", named.1);
+    assert!(named.1.contains(&path), "{}", named.1);
+    // Without the variable the file in the home is the one it looks for.
+    let in_home = home.join("config.toml").display().to_string();
+    assert!(!named.1.contains(&in_home), "{}", named.1);
+    assert_eq!(unnamed.0, Some(1), "{}", unnamed.1);
+    assert!(unnamed.1.contains(&in_home), "{}", unnamed.1);
 }
 
 #[tokio::test]

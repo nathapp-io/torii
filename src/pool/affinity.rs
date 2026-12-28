@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime};
 use axum::http::header::HeaderMap;
 use sha2::{Digest, Sha256};
 
+use crate::store::LIFETIME;
+
 /// The headers that name a conversation, the preferred one first.
 const SESSION_HEADERS: [&str; 5] = [
     "x-opencode-session",
@@ -16,8 +18,6 @@ const SESSION_HEADERS: [&str; 5] = [
     "x-client-request-id",
 ];
 const MAX_VALUE_BYTES: usize = 256;
-/// A binding lives this long after its last use.
-const LIFETIME: Duration = Duration::from_secs(3600);
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 pub(super) const MAX_ENTRIES: usize = 10_000;
 
@@ -25,6 +25,14 @@ pub(super) const MAX_ENTRIES: usize = 10_000;
 /// not `Debug`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionKey([u8; 32]);
+
+impl SessionKey {
+    /// The SHA-256 of the value the caller sent: what the database keeps in
+    /// place of the id itself.
+    pub(crate) fn digest(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
 
 /// The first session header that is present and not empty. There is no session
 /// if its value is longer than 256 bytes or is not visible ASCII.

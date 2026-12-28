@@ -14,6 +14,12 @@ pub(super) async fn run(client: &Client) -> Result<(), CliError> {
 
 /// The link, and how to reach it from elsewhere.
 fn said(address: SocketAddr, code: &str) -> String {
+    // On every address, `[::]` too, the UI is reached on 127.0.0.1.
+    let address = if address.ip().is_unspecified() {
+        SocketAddr::new(Ipv4Addr::LOCALHOST.into(), address.port())
+    } else {
+        address
+    };
     let port = address.port();
     // ssh must give up when a program over there already listens on the port:
     // the link would hand that program the code. Both ends name the address of
@@ -46,6 +52,18 @@ mod tests {
 
     /// Without the option ssh goes on when another program over there already
     /// listens on the port, and the link would hand it the code.
+    #[test]
+    fn a_wildcard_listener_prints_a_loopback_link_and_forward() {
+        for address in ["0.0.0.0:8061", "[::]:8061"] {
+            let said = said(address.parse().unwrap(), "x");
+            assert!(
+                said.starts_with("http://127.0.0.1:8061/login?code=x\n"),
+                "{said}"
+            );
+            assert!(said.contains("-L 127.0.0.1:8061:127.0.0.1:8061"), "{said}");
+        }
+    }
+
     #[test]
     fn the_forward_fails_rather_than_leave_the_port_to_another_program() {
         for (address, forward) in [

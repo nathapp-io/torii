@@ -58,8 +58,10 @@ impl StoreError {
 /// Which line is paced.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Line {
-    CannotUse,
-    CannotRecord,
+    Use,
+    Record,
+    /// A conversation's binding, which the request goes on without.
+    Bind,
 }
 
 /// Each line is paced apart for each kind of trouble, so that a full disk is
@@ -105,7 +107,7 @@ fn turn_now(kind: Kind) -> Option<u64> {
 /// line.
 pub(crate) fn log_unavailable(error: &StoreError) {
     let trouble = error.trouble();
-    let Some(held_back) = turn_now((Line::CannotUse, trouble)) else {
+    let Some(held_back) = turn_now((Line::Use, trouble)) else {
         return;
     };
     if trouble.is_some_and(Trouble::needs_operator) {
@@ -118,13 +120,27 @@ pub(crate) fn log_unavailable(error: &StoreError) {
 /// `log_unavailable` for an account's state that could not be stored.
 pub(crate) fn log_unrecorded(provider: &str, error: &StoreError) {
     let trouble = error.trouble();
-    let Some(held_back) = turn_now((Line::CannotRecord, trouble)) else {
+    let Some(held_back) = turn_now((Line::Record, trouble)) else {
         return;
     };
     if trouble.is_none_or(Trouble::needs_operator) {
         tracing::error!(provider, %error, held_back, "cannot record the account's state");
     } else {
         tracing::warn!(provider, %error, held_back, "cannot record the account's state");
+    }
+}
+
+/// `log_unrecorded` for a conversation's binding that could not be read or
+/// written: the request goes on, and that conversation is not remembered.
+pub(crate) fn log_unbound(provider: &str, error: &StoreError) {
+    let trouble = error.trouble();
+    let Some(held_back) = turn_now((Line::Bind, trouble)) else {
+        return;
+    };
+    if trouble.is_none_or(Trouble::needs_operator) {
+        tracing::error!(provider, %error, held_back, "cannot keep the conversation's account");
+    } else {
+        tracing::warn!(provider, %error, held_back, "cannot keep the conversation's account");
     }
 }
 
@@ -189,8 +205,8 @@ mod tests {
     fn each_kind_of_line_is_written_once_a_second_and_counts_those_held_back() {
         let start = Instant::now();
         let mut paces = Vec::new();
-        let timed_out = (Line::CannotUse, Some(Trouble::Unreachable(Cause::TimedOut)));
-        let full = (Line::CannotUse, Some(Trouble::DiskFull));
+        let timed_out = (Line::Use, Some(Trouble::Unreachable(Cause::TimedOut)));
+        let full = (Line::Use, Some(Trouble::DiskFull));
         let mut at = |kind, ms| turn(&mut paces, kind, start + Duration::from_millis(ms));
 
         let written = [0, 1, 999, 1000, 1500, 2000].map(|ms| at(timed_out, ms));

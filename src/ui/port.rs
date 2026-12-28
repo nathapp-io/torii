@@ -1,6 +1,8 @@
 //! The UI's port, which a reload opens, moves and closes while the gateway
 //! runs. Each opening is served by a task of its own.
 
+mod listen;
+
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -212,7 +214,7 @@ impl UiPort {
         } else if !wanted.enabled {
             Change::Close
         } else {
-            let listener = TcpListener::bind(wanted.listen).await?;
+            let listener = listen::on(wanted.listen).await?;
             let address = listener.local_addr()?;
             Change::Open {
                 listener,
@@ -274,6 +276,11 @@ impl UiPort {
         }
         let (stop, stopped) = watch::channel(false);
         let (closed, listening) = watch::channel(());
+        if address.ip().is_unspecified() {
+            tracing::warn!(
+                "the web UI listens beyond this machine; only let trusted networks reach it"
+            );
+        }
         let listener = Watched {
             listener,
             _closed: closed,
@@ -290,8 +297,8 @@ impl UiPort {
         Some(std::mem::replace(&mut inner.port, Port::Open(opening)))
     }
 
-    /// Closes the port for good and waits for its connections, which have the
-    /// time that replies in flight have. Dropping this ends them at once.
+    /// Closes the port for good and waits for its connections, which have
+    /// `DRAIN_DEADLINE` to end. Dropping this ends them at once.
     pub(crate) async fn close(&self) {
         let mut tasks = self.take_all();
         while tasks.join_next().await.is_some() {}

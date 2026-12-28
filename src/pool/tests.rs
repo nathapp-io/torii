@@ -6,6 +6,8 @@ use super::*;
 use crate::clock::ManualClock;
 use crate::testdb::TestDb;
 
+mod sessions;
+
 const RETRY_NONE: Outcome = Outcome::Quota { retry_after: None };
 
 fn seconds(n: u64) -> Duration {
@@ -18,7 +20,7 @@ fn start() -> SystemTime {
 
 struct Fixture {
     /// Holds the database for as long as the store is used.
-    _db: TestDb,
+    db: TestDb,
     pool: Pool,
     store: Store,
     clock: Arc<ManualClock>,
@@ -35,7 +37,7 @@ async fn fixture() -> Fixture {
     Fixture {
         pool: Pool::new(store.clone(), clock.clone()),
         store,
-        _db: db,
+        db,
         clock,
         one,
         two,
@@ -342,38 +344,6 @@ async fn ok_ends_a_cooldown() {
 
     assert_eq!(f.cooling(), None);
     assert_eq!(f.reason(), None);
-}
-
-fn session() -> SessionKey {
-    let mut headers = HeaderMap::new();
-    headers.insert("x-session-id", HeaderValue::from_static("s"));
-    session_key(&headers).unwrap()
-}
-
-#[tokio::test]
-async fn a_bound_account_goes_first_unless_it_is_resting_or_disabled() {
-    let f = fixture().await;
-    let three = f.store.add_account("prov", "three", b"3").await.unwrap().id;
-    let session = session();
-    let names = async || -> Vec<String> {
-        let found = f.pool.candidates("prov", Some(&session)).await.unwrap();
-        found.into_iter().map(|account| account.name).collect()
-    };
-    assert_eq!(names().await, ["one", "two", "three"]);
-
-    f.pool.bind("prov", &session, three);
-    assert_eq!(names().await, ["three", "one", "two"]);
-    f.pool
-        .report(f.pool.taken(three), &retry(Some(seconds(10))))
-        .unwrap();
-    assert_eq!(names().await, ["one", "two", "three"]);
-    f.clock.advance(seconds(10));
-    assert_eq!(names().await, ["three", "one", "two"]);
-    f.store
-        .set_account_enabled(three, false, None)
-        .await
-        .unwrap();
-    assert_eq!(names().await, ["one", "two"]);
 }
 
 /// Only the operator's clearing sets an attempt's report aside; a success does

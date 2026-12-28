@@ -1,0 +1,11 @@
+# Only what the build needs: a key, a database or an address that an operator
+# keeps in the checkout never reaches the build or its cache.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!src
+**/.env
+**/*.key
+**/*.key.new
+**/*.db

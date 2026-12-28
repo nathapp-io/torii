@@ -9,12 +9,14 @@ use torii::secret::MasterKey;
 
 use super::TestDb;
 
-/// The variables `torii serve` takes its database and master key from.
-const VARIABLES: [&str; 4] = [
+/// The variables `torii serve` takes its database, master key and config file
+/// from.
+const VARIABLES: [&str; 5] = [
     "TORII_DATABASE_URL",
     "TORII_DATABASE_URL_FILE",
     "TORII_DATABASE_ALLOW_PLAINTEXT",
     "TORII_MASTER_KEY_FILE",
+    "TORII_CONFIG_FILE",
 ];
 
 /// Puts a master key in `home`, as an operator must for PostgreSQL.

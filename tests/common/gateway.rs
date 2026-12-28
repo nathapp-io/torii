@@ -31,6 +31,8 @@ pub struct TestGateway {
     pub app: Router,
     /// What the routers are built with.
     pub gateway: Gateway,
+    /// The config in use, as a reload replaces it.
+    pub live: Arc<Live>,
     providers_toml: String,
     server: JoinHandle<()>,
     operator: JoinHandle<()>,
@@ -70,6 +72,8 @@ impl TestGateway {
     /// Stops this gateway and starts a new one over the same home directory, so
     /// only what was stored survives.
     pub async fn restart(self) -> Self {
+        // As a stop does: the bindings still being written are stored first.
+        assert!(self.pool.settled(Duration::from_secs(10)).await);
         assert!(self.store.flush(Duration::from_secs(10)).await);
         self.server.abort();
         self.operator.abort();
@@ -77,6 +81,17 @@ impl TestGateway {
         let _ = self.operator.await;
         let store = self.db.store().await;
         Self::serve(&self.providers_toml, self.home, self.db, store).await
+    }
+
+    /// A second gateway on the same database, in a home directory of its own:
+    /// two instances of one deployment, with the master key they share.
+    pub async fn second(&self, providers_toml: &str) -> Self {
+        let home = tempfile::TempDir::new().unwrap();
+        let key = self.home.path().join("master.key");
+        std::fs::copy(&key, home.path().join("master.key")).unwrap();
+        let db = self.db.same();
+        let store = db.store().await;
+        Self::serve(providers_toml, home, db, store).await
     }
 
     async fn serve(
@@ -114,7 +129,7 @@ impl TestGateway {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (admin_listener, socket) = admin::socket::bind(&paths.admin_sock()).unwrap();
-        let gateway = Gateway::new(state, live);
+        let gateway = Gateway::new(state, live.clone());
         let admin_app = admin::build_admin_app(gateway.clone());
         let operator = tokio::spawn(async move {
             let _socket = socket;
@@ -134,6 +149,7 @@ impl TestGateway {
             pool,
             app,
             gateway,
+            live,
             providers_toml: providers_toml.to_string(),
             server,
             operator,

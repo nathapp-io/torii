@@ -130,6 +130,35 @@ fn request_filter_removes_hop_by_hop_and_gateway_headers() {
 }
 
 #[test]
+fn removes_forwarding_headers_but_preserves_request_id() {
+    let names = [
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-port",
+        "x-forwarded-proto",
+        "x-real-ip",
+        "x-client-ip",
+        "x-cluster-client-ip",
+        "true-client-ip",
+        "cf-connecting-ip",
+    ];
+    let mut map = HeaderMap::new();
+    for name in names {
+        map.insert(
+            HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            HeaderValue::from_static("value"),
+        );
+    }
+    map.insert("x-request-id", HeaderValue::from_static("request-1"));
+
+    filter_request_headers(&mut map);
+
+    assert_eq!(map.len(), 1);
+    assert_eq!(map["x-request-id"], "request-1");
+}
+
+#[test]
 fn response_filter_removes_hop_by_hop_only() {
     let kept = [
         ("content-length", "3"),

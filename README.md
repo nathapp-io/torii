@@ -82,7 +82,7 @@ torii keeps its data in SQLite, in `gateway.db` in the home directory, unless it
 is given a PostgreSQL server. SQLite needs no setup and is enough for one
 machine. Use PostgreSQL when the data should live on a database server, under
 that server's backups and access control. Several torii instances behind a load
-balancer are not supported yet: run one against a database.
+balancer need PostgreSQL; see [Several instances](#several-instances).
 
 Data is not copied from one to the other. A new database starts empty: add the
 accounts and gateway keys again.
@@ -96,6 +96,13 @@ unset. The other commands need none of them.
 | `TORII_DATABASE_URL_FILE` | A file that holds the address, so that the password is not in the environment. Not together with the one above. |
 | `TORII_DATABASE_ALLOW_PLAINTEXT` | `true` permits an unencrypted connection to another machine. |
 | `TORII_MASTER_KEY_FILE` | The master key file, on either database (see [Master key](#master-key)). |
+| `TORII_CONFIG_FILE` | The config file, for `serve` alone: `config.toml` in the home directory without it. It may be outside the home directory, and a reload reads the same file. |
+
+On Linux, `SSL_CERT_FILE` names the certificate authorities that providers are
+checked against, in place of the system's: the file must hold every one needed,
+the public ones too. If it cannot be read or holds no certificate, torii does not
+start. On macOS providers are checked against the system's authorities whatever
+it says. For a PostgreSQL server it counts on both.
 
 ### Setting up PostgreSQL
 
@@ -329,6 +336,335 @@ What was changed since the copy was made is as it was before:
   the new secret with `torii account add` under another name, and disable the old
   account.
 
+## Several instances
+
+Several torii instances can serve one PostgreSQL database behind a load
+balancer, so that one can be restarted while the others keep answering. They
+share which account a conversation uses, through the database (see
+[Sticky sessions](#sticky-sessions)). Each learns by itself which accounts are
+resting. A limit can still be passed by requests that are in flight at the same
+moment, as it can on one instance.
+
+**The operator adds TLS in front, a PostgreSQL server and backups.** The database
+in the Compose example is only for trying it out. No example holds a usable
+secret: the master key and the
+database address come from files, through `TORII_MASTER_KEY_FILE` and
+`TORII_DATABASE_URL_FILE`.
+
+**When a provider's `base_url` or `auth` changes**, a request keeps the provider
+address it took when it arrived, and each instance sees only the secrets
+replaced through itself. So the new secret must not be written while a request
+that took the old address is still running anywhere: change the config of every
+instance and run `torii reload` on each, wait until every request that was
+running before that has finished, and only then run `torii account replace`.
+Restarting every instance is the sure way to wait, because an instance finishes
+the requests it has before it exits and the process that replaces it reads the
+new config: roll each instance onto the new config, wait until every old
+process has exited, and then replace the secret. On Kubernetes the kubelet
+copies a changed ConfigMap into a pod some time after the change, so there
+`torii reload` must be run again in a pod until it reports the change, before
+any request is waited for. A pod that started after the change may never report
+it; [Kubernetes](#kubernetes) says what to do then.
+
+The proxy must replace any `X-Forwarded-For` the caller sent with the caller's
+address, and the config must name the proxy in `trusted_proxies` (see
+[Refused requests](#refused-requests)): then the refusal slowdown sees the
+caller's address, not the proxy's. torii uses that address for nothing else and
+does not log it.
+
+### Plain Linux
+
+`deploy/systemd/` holds the example for one machine with systemd:
+`torii@.service`, `torii.toml`, `haproxy.cfg` and `replace.sh`. It runs the two
+instances `torii@a` and `torii@b` behind HAProxy 3.2, which listens on the
+callers' port 8060 and asks each instance for `GET /readyz` every second. It
+takes an instance out after 1 failure and in after 2 successes, never retries a
+request and never sends it to the second instance, passes replies on as they
+arrive with a silent stream allowed an hour, and closes its connection to torii
+after each reply, so that no connection to torii is left idle to torii's 120
+seconds.
+
+`torii@a` and `torii@b` have a home directory each, `/var/lib/torii-a` and
+`/var/lib/torii-b`, a config each, `/etc/torii/a.toml` and `/etc/torii/b.toml`,
+and listen on `127.0.0.1:8071` and `127.0.0.1:8072`. The unit starts
+`/opt/torii/<instance>/torii`, a link to the version it runs, and names the
+config in `TORII_CONFIG_FILE`. The instances restart whenever they exit, without
+a limit on how often, so that a version that does not start cannot block the way
+back.
+
+Install HAProxy 3.2 and PostgreSQL (see [Setting up PostgreSQL](#setting-up-postgresql)).
+Then, from a checkout of this repository, as root:
+
+```sh
+# Safe to run again: what is there already is kept, but for replace.sh, the
+# unit and haproxy.cfg, which are the ones of this checkout again.
+
+# The unprivileged user the instances run as.
+id -u torii >/dev/null 2>&1 ||
+  useradd --system --no-create-home --shell /usr/sbin/nologin torii
+
+# A config per instance. Edit the providers in both: b's differs only in port.
+install -d -m 755 /etc/torii
+[ -e /etc/torii/a.toml ] ||
+  install -m 644 deploy/systemd/torii.toml /etc/torii/a.toml
+[ -e /etc/torii/b.toml ] ||
+  sed 's/:8071/:8072/' deploy/systemd/torii.toml > /etc/torii/b.toml
+
+# Versions are kept as /opt/torii/versions/<version>/torii. The links a and b
+# name the version each instance runs.
+install -d -m 755 /opt/torii/versions/0.1.0
+[ -e /opt/torii/versions/0.1.0/torii ] ||
+  install -m 755 target/release/torii /opt/torii/versions/0.1.0/torii
+[ -L /opt/torii/a ] || ln -s versions/0.1.0 /opt/torii/a
+[ -L /opt/torii/b ] || ln -s versions/0.1.0 /opt/torii/b
+install -m 755 deploy/systemd/replace.sh /opt/torii/replace.sh
+
+# The master key and the database address live in files, which only the torii
+# user may read. Both are written where no other user can read them, even
+# before the owner and the mode below.
+# A key that is there is kept: a database opens only with the key it was set
+# up with, so for one that is in use, put its key here first.
+[ -e /etc/torii/master.key ] || (umask 077
+  torii master-key new > /etc/torii/master.key.new &&
+    mv /etc/torii/master.key.new /etc/torii/master.key ||
+    rm -f /etc/torii/master.key.new)
+[ -e /etc/torii/database-url ] || (umask 077
+  printf '%s\n' 'postgres://torii:PASSWORD@db.example.test:5432/torii' \
+    > /etc/torii/database-url)
+chown root:torii /etc/torii/master.key /etc/torii/database-url
+chmod 640 /etc/torii/master.key /etc/torii/database-url
+
+# The instance unit and the proxy.
+install -m 644 deploy/systemd/torii@.service /etc/systemd/system/
+install -m 644 deploy/systemd/haproxy.cfg /etc/haproxy/haproxy.cfg
+systemctl daemon-reload
+systemctl enable --now torii@a torii@b haproxy
+```
+
+Point callers and the tools at the proxy's address, which is port 8060: they
+need no change beyond that (see [Pointing tools at it](#pointing-tools-at-it)).
+
+To install a new version, put it in its own directory under
+`/opt/torii/versions/` and run:
+
+```sh
+/opt/torii/replace.sh 0.2.0
+```
+
+`replace.sh <version>` replaces both instances, the second only after the
+first. `TORII_ROOT` replaces `/opt/torii`, for a test to run it on a directory
+of its own. Each instance, in turn:
+
+1. The other instance must answer `/readyz` with 200. If not, nothing is
+   changed and the script fails.
+2. The link moves to the new version and the instance is restarted, which waits
+   until the old process has finished its replies.
+3. Its `/readyz` must answer 200 within `READY_SECS`, by default 60. If not (a
+   restart that fails counts as not ready), the link goes back to the version it
+   had and it is restarted again; the script waits until the restored instance
+   is ready, `READY_SECS` at most, and then `SETTLE_SECS`, and fails without
+   touching the other instance.
+4. After an instance is ready, the script waits `SETTLE_SECS`, by default 5,
+   before it goes on to the other one: the proxy takes an instance in only
+   after 2 successes one second apart, so without this wait it could be left
+   with none.
+
+An instance that crashes during the upgrade is restarted by systemd with the
+version it was on.
+
+While the script runs, a second one gives up and changes nothing: the directory
+`.replace.lock` beside the links says so. If the script was killed, remove it.
+
+The script exits 0 when both instances run the new version, 1 when they do not,
+and 2 for wrong usage. On stdout it prints one line for each step, such as
+`a: ready on 0.2.0`; on stderr why it failed, or its usage.
+
+`scripts/test-systemd.sh` runs this example in a privileged container with
+systemd as its first process; it needs Docker and not a Linux machine.
+
+### Docker Compose
+
+`deploy/compose/` holds the example for one machine with Docker Compose:
+`compose.yaml`, `example.env`, `config/torii.toml`, `haproxy.cfg` and
+`replace.sh`. It runs the services `torii-a` and `torii-b` on one PostgreSQL database `db`
+behind HAProxy 3.2 in `proxy`, with the proxy rules of the plain Linux example.
+Only the proxy's port is published, on `127.0.0.1:8060`, and the web UI's port
+of `torii-a`, on `127.0.0.1:8061`.
+
+Both torii services mount the directory `config` and name
+`/etc/torii/config/torii.toml` in `TORII_CONFIG_FILE`, so `torii reload` in each
+takes over a changed file, also one that an editor replaced. It listens on `0.0.0.0:8060` and turns the web UI on with
+`listen = "0.0.0.0:8061"` and `allow_non_loopback = true`; the UI serves only a
+`Host` that names loopback, so publishing its port on the host's loopback
+address is safe.
+
+Each service has a fixed address in the network of the example, `10.87.0.10` to
+`10.87.0.13`, and `trusted_proxies` holds the proxy's address `10.87.0.13`: the
+proxy looks names up only when it starts, and a service that was made anew
+could otherwise get another address. If `10.87.0.0/24` is in use where you run
+it, change it in `compose.yaml`, `haproxy.cfg` and `config/torii.toml`.
+
+The database of the example speaks no TLS and asks for no password, so the
+torii services set `TORII_DATABASE_ALLOW_PLAINTEXT=true`. **Use a PostgreSQL
+server with TLS and a password, and backups, elsewhere** (see
+[Setting up PostgreSQL](#setting-up-postgresql)).
+
+The master key and the database address are files of the host, mounted
+read-only at `/etc/torii/master.key` and `/etc/torii/database-url`. User 65532,
+which the image runs as, must own the master key, with mode 0400: torii refuses
+one that others can read. `.env` holds `TORII_A_IMAGE` and `TORII_B_IMAGE`, and
+nothing secret. From a checkout of this repository, on the Docker host:
+
+```sh
+docker build -t torii:0.1.0 .
+[ -e deploy/compose/.env ] || cp deploy/compose/example.env deploy/compose/.env
+
+# The master key and the database address live in files, which only the
+# image's user may read. Both are written where no other user can read them,
+# even before the owner and the mode below.
+# A key that is there is kept: the database opens only with the key it was set
+# up with.
+[ -e deploy/compose/master.key ] || (umask 077
+  docker run --rm torii:0.1.0 master-key new > deploy/compose/master.key.new &&
+    mv deploy/compose/master.key.new deploy/compose/master.key ||
+    rm -f deploy/compose/master.key.new)
+[ -e deploy/compose/database-url ] || (umask 077
+  printf '%s\n' 'postgres://torii@db:5432/torii?sslmode=disable' \
+    > deploy/compose/database-url)
+sudo chown 65532:65532 deploy/compose/master.key deploy/compose/database-url
+sudo chmod 0400 deploy/compose/master.key deploy/compose/database-url
+
+cd deploy/compose
+docker compose up -d
+```
+
+Point callers and the tools at the proxy's address, `http://127.0.0.1:8060`:
+they need no change beyond that (see [Pointing tools at it](#pointing-tools-at-it)).
+
+To replace both instances with a new image (here tagged `torii:0.2.0`), from the
+checkout:
+
+```sh
+deploy/compose/replace.sh torii:0.2.0
+```
+
+`replace.sh <image>` changes `TORII_A_IMAGE` or `TORII_B_IMAGE` in `.env` and
+recreates that service only, one instance at a time, with the same steps, exit
+codes and output as the plain Linux script above. It asks for `/readyz` from
+inside the proxy's container, where the instances' names resolve, since their
+ports are not published on the host.
+
+`scripts/test-compose.sh` runs this example with the waits shortened, a fake
+provider and an image that never becomes ready, and removes everything it made;
+it needs Docker and not a Linux machine. It sets the owner of the master key and
+the database address from a short-lived container, so that it needs no root on
+the host.
+
+### Kubernetes
+
+`deploy/kubernetes/torii.yaml` holds the example for Kubernetes: a ConfigMap, a
+Deployment of 2 replicas, a Service and a PodDisruptionBudget. The Deployment
+rolls one pod over at a time (`maxUnavailable: 0`, `maxSurge: 1`), so a rolling
+update starts a new pod before it takes an old one away, and the
+PodDisruptionBudget keeps 1 pod serving during a disruption such as a node
+drain. Readiness asks `GET /readyz` and liveness `GET /healthz`. A stopping pod
+has 3700 seconds before the platform kills it, more than `wait_secs` and
+`finish_secs` together and the storing of usage after them.
+
+The ConfigMap holds `torii.toml` and is mounted read-only at
+`/etc/torii/config/torii.toml`, named by `TORII_CONFIG_FILE`. It listens on
+`0.0.0.0:8060` and has `wait_secs = 10` and `finish_secs = 3600`. A change of
+the ConfigMap is taken over by `torii reload` in a running pod, without a
+restart. The kubelet copies a mounted ConfigMap into a pod some time after the
+ConfigMap changed, though, so until it has, the file in the pod still holds the
+config it had, and a `torii reload` there reads that one and answers
+`nothing changed`.
+
+When a provider's `base_url` or `auth` changes, change the ConfigMap, run
+`torii reload` in each pod, and read what each one answers: a pod that has the
+new file names the provider and what changed, as in
+`changed: example (base_url)`, while one that has not answers
+`nothing changed`. Run `torii reload` in a pod again until its answer names the
+change, and take no pod for done on `nothing changed`. A pod that started after
+the change may have read the new file already, and then never names it: where
+you cannot tell, use the rollout below instead. Only after every pod has the
+change: wait until every request that was running before the reload
+has finished, and then run `torii account replace`. A request keeps the
+provider address it took when it arrived, and a pod sees only the secrets
+replaced through itself.
+
+To have the rollout carry the config instead, give each version of the config a
+ConfigMap of its own (`torii-0.2.0`, say), name it in the Deployment, and roll
+the pods onto it: a new pod is made with the config its own ConfigMap holds, so
+a completed rollout is the confirmation that every pod has the new one. Waiting
+until every old pod has ended is the sure way to wait for the requests that
+were running before the change, for the reason
+[Several instances](#several-instances) gives.
+
+The master key and the database address come from the Secret `torii`, with the
+keys `master-key` and `database-url`. The Secret is mounted read-only with
+`defaultMode: 0440` and the pod has `fsGroup: 65532`, so only user 65532 may
+read the key: torii refuses a master key that others can read. The pod runs
+unprivileged, without the possibility to gain privileges, with all capabilities
+dropped and a read-only root file system. An `emptyDir` is mounted on
+`/var/lib/torii`, which holds the home directory torii makes and owns, not the
+home directory itself.
+
+**The operator adds TLS in front, a PostgreSQL server and backups.** The
+example speaks plain HTTP to its callers. It reaches a database on another
+machine only with TLS, and checks the server's certificate and name unless the
+address in the Secret asks for less (see [TLS](#tls)). A database without TLS is
+refused, and the pods do not start, unless you add
+`TORII_DATABASE_ALLOW_PLAINTEXT=true` to the Deployment. When an
+Ingress or a proxy is in front, name it in `trusted_proxies` in the ConfigMap
+and have it replace any `X-Forwarded-For` the caller sent with the caller's
+address.
+
+Build and publish the image under a tag the cluster can pull, or with `kind`
+load it (`kind load docker-image torii:0.1.0`). From a checkout of this
+repository:
+
+```sh
+docker build -t torii:0.1.0 .
+
+# The master key and the database address live only in the Secret. Keep a copy
+# of the key: it is the one the database was set up with. Both are made in a
+# directory of their own, which only you can enter and which is removed when
+# this shell ends, also when a command fails.
+(umask 077
+  set -e
+  keys=$(mktemp -d)
+  trap 'rm -rf "$keys"' EXIT
+  docker run --rm torii:0.1.0 master-key new > "$keys/master.key"
+  printf '%s\n' 'postgres://torii:PASSWORD@db.example.test:5432/torii' \
+    > "$keys/database-url"
+  kubectl create secret generic torii \
+    --from-file=master-key="$keys/master.key" \
+    --from-file=database-url="$keys/database-url")
+
+kubectl apply -f deploy/kubernetes/torii.yaml
+```
+
+Point callers and the tools at the Service's address on port 8060: they need no
+change beyond that (see [Pointing tools at it](#pointing-tools-at-it)).
+
+Accounts and keys are added in a pod of the Deployment, as with any instance:
+
+```sh
+kubectl exec deploy/torii -- torii status
+pbpaste | kubectl exec -i deploy/torii -- torii account add example first
+```
+
+`scripts/test-kubernetes.sh` runs this example in a cluster of its own made
+with `kind`, with PostgreSQL and the fake provider in the cluster: it starts the
+example, checks that both pods are ready and the Service answers 200, rolls the
+pods over to a second image tag while `steady.py` sends requests and one stream,
+puts an image that never becomes ready, checks that both old pods still answer,
+changes the ConfigMap and checks that `torii reload` in a pod takes the change
+over without a restart, and removes everything it made. It keeps the cluster's
+access file in a temporary directory of its own and never reads or changes your
+kube config; it needs Docker, kind and kubectl.
+
 ## Master key
 
 Account secrets are sealed with a 32-byte master key. It is read from the file
@@ -430,13 +766,18 @@ start or reset removes them.
 
 ## Config reference
 
-At a stop, requests in flight get 3 seconds to finish. Those still running are
-cut and recorded in the ledger as not completed. A second SIGINT or SIGTERM ends
-the wait at once. A torii that is still starting, for instance waiting for its
-database, stops at the first signal without finishing the start.
+At a stop, the gateway goes on serving for `stop.wait_secs` (0 by default) and
+then gives the replies in flight `stop.finish_secs` (3 by default) to finish.
+Those still running are cut and recorded in the ledger as not completed. A
+second SIGINT or SIGTERM ends the stop at once. A torii that is still starting,
+for instance waiting for its database, stops at the first signal without
+finishing the start. [Readiness and stopping](#readiness-and-stopping) describes
+the phases and `GET /readyz`.
 
-The config is read at start. After changing it, apply it to the running
-gateway:
+The config is read at start, from `config.toml` in the home directory, or from
+the file `TORII_CONFIG_FILE` names: a path outside the home, so that a container
+can mount it read-only. An empty variable counts as unset. After changing it,
+apply it to the running gateway:
 
 ```sh
 torii reload
@@ -449,7 +790,11 @@ name, or `nothing changed`:
 added: my-provider
 changed: other-provider (base_url, prices)
 removed: old-provider
+settings: stop, trusted_proxies
 ```
+
+A `settings` line names the settings that belong to no provider, after the
+providers and before the web UI's line.
 
 The whole file is applied or none of it. A file that cannot be used, or one that
 changes `listen`, is refused with the reason, and the config in use stays. The
@@ -467,7 +812,10 @@ it is back, so look at the `removed` lines for one removed by mistake.
 
 When a provider moves to another address or gets another `auth`, keep this
 order: edit the file, run `torii reload`, and only then `torii account replace`
-with the secret for the new place. Until the reload the old address is in use
+with the secret for the new place. **With several instances that is not enough:**
+an instance does not see a secret replaced through another one, so also wait for
+the requests that were running, as [Several instances](#several-instances) says.
+What follows here is about one instance. Until the reload the old address is in use
 for every request, and requests still waiting at the reload are never sent a
 secret stored after they arrived. Between the reload and the replacement the new
 address is sent the old secret. If that must not happen, or the old address must
@@ -486,6 +834,14 @@ manager, not only restarted.
 
 ```toml
 listen = "127.0.0.1:8060"        # default
+
+# Proxies in front of torii whose X-Forwarded-For is believed. Empty by
+# default: no header is believed.
+trusted_proxies = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"]
+
+[stop]                           # how a stop ends
+wait_secs = 0                    # default, at most 3600
+finish_secs = 3                  # default, from 1 to 86400
 
 [ui]                             # see Web UI
 enabled = false                  # default
@@ -509,8 +865,11 @@ cache_write = 0.6                # default 0
 | Setting | Meaning |
 |---|---|
 | `listen` | Address callers use. A LAN address is an explicit choice: it is plain HTTP, so put TLS in front. |
+| `trusted_proxies` | Addresses and networks, in CIDR form, of the proxies in front of torii, whose `X-Forwarded-For` is believed. Empty by default: no caller's header is believed. A host name, a prefix length too long for its family and a network with host bits set (`198.51.100.7/24`) are refused. |
+| `stop.wait_secs` | How long a stop goes on serving after its signal, before it takes no new request. Default `0`, at most `3600`. |
+| `stop.finish_secs` | How long the replies in flight have to end, counted from when the stop takes no new request. Default `3`, from `1` to `86400`. The web UI's own connections always have 3 seconds. |
 | `ui.enabled` | Whether the [Web UI](#web-ui) is served. Default `false`. |
-| `ui.listen` | The UI's address: loopback only, and not on the port of `listen`. |
+| `ui.listen` | The UI's address: loopback only by default, and not on the port of `listen`. `0.0.0.0` or `[::]` also works when `allow_non_loopback = true`. |
 | `base_url` | Where `/p/<id>/<rest>` goes: `<base_url>/<rest>`. `http` or `https`, no credentials, query or fragment. |
 | `wire` | `auto`, `anthropic-messages`, `openai-chat`, `openai-responses` or `opaque`. `auto` reads the path: `/messages`, `/chat/completions`, `/responses`, else `opaque`. It decides how usage is read and the shape of gateway errors. |
 | `auth` | How the account secret is sent: `mirror` (the header the caller used for its key), `bearer`, `x-api-key`, `header:<name>` or `none`. |
@@ -525,6 +884,36 @@ For an Anthropic API provider, set `auth = "x-api-key"`. With the default
 `mirror`, a caller that sends its gateway key as `Authorization: Bearer` would
 make torii send the Anthropic key as Bearer too, which Anthropic rejects for API
 keys.
+
+## Readiness and stopping
+
+`GET /readyz` on the port callers use needs no key, reads nothing but the phase
+and writes no log line. It answers `200` with the body `ready` while the gateway
+serves, and `503` with the body `stopping` once a stop signal has arrived. It
+does not look at the database: while the database is away it stays `200`, so
+that callers get torii's own `503` instead of a load balancer taking the
+instance out. `GET /healthz` stays `200` in every phase in which a connection is
+served.
+
+A stop runs through four phases:
+
+| Phase | Begins | `/readyz` | New connections | Requests |
+|---|---|---|---|---|
+| Serving | once torii listens | `200`, `ready` | taken | served |
+| Leaving | first SIGTERM or SIGINT | `503`, `stopping` | taken | served, and every reply on this port carries `connection: close` |
+| Finishing | `stop.wait_secs` later | no new connection is taken | refused | those in flight go on |
+| Ended | all are done, or `stop.finish_secs` after Finishing began | | | those left are dropped, queued usage is stored as today, exit 0 |
+
+Both waits are the ones in the config in use when the first signal arrives, so a
+`torii reload` of `[stop]` applies to the stop that follows. `wait_secs = 0` goes
+from Serving to Finishing at once, which with `finish_secs = 3` is the previous
+behaviour. A second SIGTERM or SIGINT during Leaving or Finishing drops what is
+left at once. The admin socket and the web UI go on serving during Leaving.
+
+The launchd service ships with `ExitTimeOut` of 10 seconds, which is longer than
+the default stop but not than a longer `wait_secs` and `finish_secs` together.
+Raise `ExitTimeOut` in the plist before you raise the waits, or launchd will
+kill the process before the last replies and usage rows are stored.
 
 ## Adding accounts and keys
 
@@ -657,10 +1046,25 @@ request, unless that account is resting or disabled; then the usual order
 applies, and the account that answers takes the session over. A request without
 a session follows the usual order.
 
-Bindings are kept in memory, with a SHA-256 hash in place of the session id.
-One ends an hour after its last successful reply, or at a restart. At most
-10,000 are kept; the least recently used is dropped first. The `SESSIONS` column
-of `torii status` counts those of each account.
+Bindings are kept with a SHA-256 hash in place of the session id. One ends an
+hour after its last successful reply. The `SESSIONS` column of `torii status`
+counts those of each account.
+
+On SQLite the bindings are kept in memory, and are lost at a restart. At most
+10,000 are kept; the least recently used is dropped first.
+
+On PostgreSQL they are kept in the database, in the table `sessions`, so that
+every instance asks the same account first and a conversation keeps its account
+across a restart. A binding is written by the instance that gave the reply,
+after the reply has gone to the caller. An instance deletes the rows that have
+expired, at most once a minute. `torii status` counts the live bindings of every
+instance, and a stop waits a second for the last one to be written. Two
+instances that open a new conversation at the same moment may use two accounts
+once: the first binding stands.
+
+Because a binding that has not changed is written again only once it is five
+minutes old, one on PostgreSQL can end up to five minutes earlier than an hour
+after its last use. On SQLite it ends an hour after it.
 
 ## Pointing tools at it
 
@@ -823,7 +1227,22 @@ unless `config.toml` says otherwise, so an upgrade leaves it off:
 [ui]
 enabled = true
 listen = "127.0.0.1:8061"        # default; loopback only
+# In a container, publish its loopback port and opt in to wildcard binding:
+# listen = "0.0.0.0:8061"
+# allow_non_loopback = true
 ```
+
+A wildcard listener (`0.0.0.0` or `[::]`) serves pages only for a loopback
+`Host`, and `torii ui` therefore prints a `127.0.0.1` link. The wildcard port
+must only be reachable from trusted networks. Each opening logs a warning.
+A port on which another program already answers at 127.0.0.1 is refused, because
+the link would hand that program the code. **On macOS, do not use a wildcard
+listener:** there a program that starts later can still take 127.0.0.1 on the same
+port, and with it the code. Linux, and so a container, refuses that program.
+
+When a reload changes the address, use a different port too: the new listener
+opens before the old one closes, so the same port can be refused. Alternatively,
+turn the UI off, then on again.
 
 `torii reload` turns it on, moves it and turns it off without a restart, and
 forwarding goes on as before. While it is on and its port is taken, a reload
@@ -898,7 +1317,17 @@ database, last):
 
 After 5 bad keys from one address within 60 seconds, each further one from that
 address waits 1 second for its 401, until 60 seconds pass without one. A valid
-key is never delayed. `GET /healthz` needs no key.
+key is never delayed.
+
+That address is the one the connection comes from. When it is in
+`trusted_proxies`, torii reads `X-Forwarded-For` from the right instead, over
+all headers of that name, and takes the first address that is not in
+`trusted_proxies`; when all are, it takes the leftmost. If the header is missing,
+or torii reaches an entry that is not a bare IP address, it takes the address
+the connection comes from.
+
+`GET /healthz` and `GET /readyz` need no key; see
+[Readiness and stopping](#readiness-and-stopping).
 
 ### Connections
 
@@ -949,7 +1378,8 @@ No path, query string, header, tag, body, gateway key, account secret, sign-in
 code or cookie is logged.
 
 A port whose connections are all in use is one line, at most once a minute, with
-`callers` or `web UI` and the number.
+`callers` or `web UI` and the number. Neither `GET /healthz` nor `GET /readyz`
+writes a line.
 
 The line written when `serve` starts listening names the database, `sqlite` or
 `postgresql`, never its address.
@@ -965,10 +1395,18 @@ are left empty, not zero. It never holds bodies, keys or secrets.
 ```sh
 cargo test                  # on SQLite
 scripts/test-postgres.sh    # on PostgreSQL; needs Docker
+scripts/test-systemd.sh     # the plain Linux example; needs Docker
+scripts/test-compose.sh     # the Docker Compose example; needs Docker
+scripts/test-kubernetes.sh  # the Kubernetes example; needs Docker, kind, kubectl
 ```
 
-The script starts a PostgreSQL server in a container of its own, runs
+The first script starts a PostgreSQL server in a container of its own, runs
 `cargo test` with any arguments you give it, and removes the container.
+`scripts/test-systemd.sh` runs the systemd example in a privileged container
+with systemd as its first process, and removes what it made.
+`scripts/test-compose.sh` does the same for the Docker Compose example,
+without systemd. `scripts/test-kubernetes.sh` runs the Kubernetes example in a
+cluster of its own made with `kind`, and removes the cluster and what it made.
 
 ## Uninstall
 

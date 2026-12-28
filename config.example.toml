@@ -9,12 +9,23 @@
 # Data listener. This is the default; a LAN address is an explicit choice.
 listen = "127.0.0.1:8060"
 
+# Proxies in front of torii whose X-Forwarded-For is believed. Addresses and
+# networks, in CIDR form. None by default: no header is believed. A network
+# with host bits set is refused.
+# trusted_proxies = ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"]
+
+# How a stop ends. These are the defaults:
+# [stop]
+# wait_secs = 0       # go on serving this long after the signal; at most 3600
+# finish_secs = 3     # time the replies in flight have; from 1 to 86400
+
 # The web UI, on a port of its own. It is off unless enabled, takes a loopback
-# address only, and `torii reload` opens, moves and closes it. These are the
-# defaults:
+# address by default, and `torii reload` opens, moves and closes it. These are
+# the defaults:
 # [ui]
 # enabled = false
 # listen = "127.0.0.1:8061"
+# allow_non_loopback = false # true permits 0.0.0.0 or [::] only
 
 # Each table is one provider, served at /p/<id>/... . Ids use a-z, 0-9 and "-".
 [providers.opencode-go]

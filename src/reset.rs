@@ -55,6 +55,7 @@ pub async fn reset(setup: Setup, discard: bool) -> anyhow::Result<Outcome> {
         home,
         database,
         master_key_file,
+        config_file: _,
     } = setup;
     if home.check_absolute().is_err() {
         anyhow::bail!(

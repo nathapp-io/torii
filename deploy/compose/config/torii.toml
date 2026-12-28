@@ -1,0 +1,32 @@
+# The config of both torii instances of the Docker Compose example. No secret
+# belongs in this file: the master key and the database address are read from
+# the files that TORII_MASTER_KEY_FILE and TORII_DATABASE_URL_FILE name.
+#
+# A container is reached on the network of the example, not on its own
+# loopback, so it listens on every address.
+
+listen = "0.0.0.0:8060"
+
+# The proxy has the fixed address 10.87.0.13 in the network of the example. It
+# replaces any X-Forwarded-For the caller sent with the caller's own address.
+trusted_proxies = ["10.87.0.13"]
+
+# The web UI of instance a, published on the loopback address of the host. It
+# serves only a Host that names loopback, so it is not reachable from another
+# machine.
+[ui]
+enabled = true
+listen = "0.0.0.0:8061"
+allow_non_loopback = true
+
+# The time after which the platform kills a stopping instance is 3700 seconds:
+# more than wait_secs and finish_secs together, and the storing of usage after
+# them.
+[stop]
+wait_secs = 10
+finish_secs = 3600
+
+# The example provider. Replace it with yours; accounts are added with
+# `torii account add`, never here.
+[providers.example]
+base_url = "https://example.test/v1"

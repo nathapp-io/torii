@@ -54,6 +54,7 @@ base_url = "https://d.test"
             settings: vec!["base_url".to_string(), "prices".to_string()],
         }],
         removed: vec!["a".to_string()],
+        settings: vec![],
         ui: None,
     };
     assert_eq!(changes, expected);
@@ -87,6 +88,34 @@ fn every_setting_is_compared_and_listed_in_order() {
         "prices",
     ];
     assert_eq!(settings, expected);
+}
+
+/// The settings that belong to no provider, in the order they are listed.
+#[test]
+fn a_setting_of_no_provider_is_listed_by_its_name() {
+    let old = Config::parse("").unwrap();
+    let new = Config::parse("trusted_proxies = [\"192.0.2.10\"]\n[stop]\nwait_secs = 5").unwrap();
+
+    assert_eq!(changes(&old, &new).settings, ["stop", "trusted_proxies"]);
+    assert!(changes(&old, &old).settings.is_empty());
+    assert_eq!(changes(&new, &old).settings, ["stop", "trusted_proxies"]);
+}
+
+/// No provider changed, and yet the file's is in use.
+#[tokio::test]
+async fn a_change_of_a_setting_alone_is_taken() {
+    let (_home, path, live) = live(BEFORE);
+    std::fs::write(path, format!("{BEFORE}[stop]\nfinish_secs = 30")).unwrap();
+
+    let pending = live.begin().await.unwrap();
+    let wanted = pending.config().stop.finish;
+    assert_eq!(wanted, Duration::from_secs(30));
+    let before = live.current().stop.finish;
+    let changes = pending.commit();
+
+    assert_eq!(changes.settings, ["stop"]);
+    assert_eq!(before, Duration::from_secs(3), "in use before the commit");
+    assert_eq!(live.current().stop.finish, wanted);
 }
 
 #[tokio::test]

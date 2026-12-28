@@ -201,7 +201,12 @@ pub(super) async fn run(
     let mut rejected = Vec::new();
 
     let session = outbound.session.as_ref();
-    for account in state.pool.candidates(provider, session).await? {
+    // What the conversation is bound to now, which the reply may move.
+    let bound = match session {
+        Some(session) => state.pool.bound(provider, session).await,
+        None => None,
+    };
+    for account in state.pool.candidates(provider, bound).await? {
         if body.is_spent() {
             break;
         }
@@ -228,7 +233,7 @@ pub(super) async fn run(
                 if outcome == Outcome::Ok && !state.superseded(outbound.provider) {
                     state.pool.confirm_rejected(&rejected);
                     if let Some(session) = session {
-                        state.pool.bind(provider, session, account.id);
+                        state.pool.bind(provider, session, bound, account.id);
                     }
                 }
                 if outcome == Outcome::AuthRejected {

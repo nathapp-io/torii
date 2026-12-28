@@ -17,6 +17,7 @@ async fn open(port: &UiPort) -> (UiConfig, SocketAddr) {
     let wanted = UiConfig {
         enabled: true,
         listen: "127.0.0.1:0".parse().unwrap(),
+        allow_non_loopback: false,
     };
     let listener = TcpListener::bind(wanted.listen).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -46,6 +47,59 @@ async fn an_opening_that_ended_is_not_open_and_is_opened_anew() {
     assert_eq!(port.state(), expected);
     let next = port.prepare(&wanted).await.unwrap();
     assert!(matches!(next.change, Change::Open { .. }));
+}
+
+fn on_every_address(listen: &str) -> UiConfig {
+    UiConfig {
+        enabled: true,
+        listen: listen.parse().unwrap(),
+        allow_non_loopback: true,
+    }
+}
+
+/// `torii ui` prints a link to 127.0.0.1 for a port on every address, so a
+/// program that is already reached there would be handed the code. Linux
+/// refuses these by itself; macOS would let both have the port.
+#[tokio::test]
+async fn a_port_another_program_is_reached_on_is_not_opened_on_every_address() {
+    for (theirs, ours) in [
+        ("127.0.0.1", "0.0.0.0"),
+        ("127.0.0.1", "[::]"),
+        ("0.0.0.0", "0.0.0.0"),
+        ("0.0.0.0", "[::]"),
+    ] {
+        let other = TcpListener::bind((theirs, 0)).await.unwrap();
+        let taken = other.local_addr().unwrap().port();
+        let port = UiPort::default();
+
+        let wanted = on_every_address(&format!("{ours}:{taken}"));
+        let refused = port.prepare(&wanted).await.err().map(|error| error.kind());
+
+        let expected = Some(io::ErrorKind::AddrInUse);
+        assert_eq!(refused, expected, "{ours} beside {theirs}");
+    }
+}
+
+/// Where the system already takes IPv4 on `[::]` by default, as most do, this
+/// holds without torii asking for it too.
+#[tokio::test]
+async fn a_port_on_every_ipv6_address_is_reached_on_127_0_0_1() {
+    let port = UiPort::default();
+    let next = port.prepare(&on_every_address("[::]:0")).await.unwrap();
+    let Change::Open {
+        listener, address, ..
+    } = &next.change
+    else {
+        panic!("nothing was opened");
+    };
+
+    assert!(!socket2::SockRef::from(listener).only_v6().unwrap());
+    let there = TcpStream::connect(("127.0.0.1", address.port()));
+    let (there, accepted) = tokio::join!(there, listener.accept());
+    assert_eq!(
+        there.unwrap().local_addr().unwrap().port(),
+        accepted.unwrap().1.port()
+    );
 }
 
 #[tokio::test]

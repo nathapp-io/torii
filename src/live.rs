@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::clock::Clock;
 use crate::config::{Config, ConfigError, ProviderConfig};
+use crate::stopping::Stopping;
 use crate::store::Account;
 use crate::ui::UiPort;
 
@@ -41,13 +42,15 @@ pub struct Live {
     load: Loader,
 }
 
-/// What a reload changed: providers by id, and what became of the UI's port.
-/// It holds no value of the config.
+/// What a reload changed: providers by id, the settings that belong to no
+/// provider, and what became of the UI's port. It holds no value of the config.
 #[derive(Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Changes {
     pub added: Vec<String>,
     pub changed: Vec<ChangedProvider>,
     pub removed: Vec<String>,
+    #[serde(default)]
+    pub settings: Vec<String>,
     #[serde(default)]
     pub ui: Option<UiChange>,
 }
@@ -170,18 +173,22 @@ impl Live {
     }
 }
 
-/// How the providers of `new` differ from those of `old`.
+/// How the providers and the settings of `new` differ from those of `old`.
 fn changes(old: &Config, new: &Config) -> Changes {
     // Without `..`, so that a new setting cannot be left out. `listen` and
     // `ui` are the caller's to compare.
     let Config {
         listen: _,
         ui: _,
+        stop: old_stop,
+        trusted_proxies: old_proxies,
         providers: old,
     } = old;
     let Config {
         listen: _,
         ui: _,
+        stop: new_stop,
+        trusted_proxies: new_proxies,
         providers: new,
     } = new;
     let missing_from = |from: &BTreeMap<String, ProviderConfig>,
@@ -194,10 +201,15 @@ fn changes(old: &Config, new: &Config) -> Changes {
         let id = id.clone();
         (!settings.is_empty()).then_some(ChangedProvider { id, settings })
     });
+    let settings = [
+        ("stop", old_stop != new_stop),
+        ("trusted_proxies", old_proxies != new_proxies),
+    ];
     Changes {
         added: missing_from(old, new),
         changed: changed.collect(),
         removed: missing_from(new, old),
+        settings: listed(settings),
         ui: None,
     }
 }
@@ -224,8 +236,13 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         ("user_agent", *user_agent != new.user_agent),
         ("prices", *prices != new.prices),
     ];
-    let changed = settings.into_iter().filter(|(_, changed)| *changed);
-    changed.map(|(name, _)| name.to_string()).collect()
+    listed(settings)
+}
+
+/// The names of the settings that differ, in the order they are given.
+fn listed<const N: usize>(settings: [(&str, bool); N]) -> Vec<String> {
+    let differs = settings.into_iter().filter(|(_, differs)| *differs);
+    differs.map(|(name, _)| name.to_string()).collect()
 }
 
 /// What the routers are built with. `AppState` is taken from it for each
@@ -236,20 +253,27 @@ pub struct Gateway {
     state: AppState,
     live: Arc<Live>,
     ui: Arc<UiPort>,
+    stopping: Arc<Stopping>,
 }
 
 impl Gateway {
-    /// With the UI's port closed.
+    /// With the UI's port closed and no stop begun.
     pub fn new(state: AppState, live: Arc<Live>) -> Gateway {
         Gateway {
             state,
             live,
             ui: Arc::default(),
+            stopping: Arc::default(),
         }
     }
 
     pub fn ui(&self) -> &Arc<UiPort> {
         &self.ui
+    }
+
+    /// What the phases of a stop are read from and moved through.
+    pub(crate) fn stopping(&self) -> &Arc<Stopping> {
+        &self.stopping
     }
 
     pub(crate) fn clock(&self) -> Arc<dyn Clock> {

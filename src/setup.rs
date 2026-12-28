@@ -11,6 +11,7 @@ const URL: &str = "TORII_DATABASE_URL";
 const URL_FILE: &str = "TORII_DATABASE_URL_FILE";
 const ALLOW_PLAINTEXT: &str = "TORII_DATABASE_ALLOW_PLAINTEXT";
 const MASTER_KEY_FILE: &str = "TORII_MASTER_KEY_FILE";
+const CONFIG_FILE: &str = "TORII_CONFIG_FILE";
 
 /// What `serve` runs on. It may hold a password, so it cannot be shown.
 pub struct Setup {
@@ -18,6 +19,9 @@ pub struct Setup {
     /// A PostgreSQL server; SQLite in `home` without one.
     pub database: Option<PgTarget>,
     pub master_key_file: Option<PathBuf>,
+    /// The config file to read, which a reload reads again; `config.toml` in
+    /// `home` without one, so that it can be mounted elsewhere, read-only.
+    pub config_file: Option<PathBuf>,
 }
 
 /// No error repeats the value of a variable.
@@ -41,6 +45,7 @@ impl Setup {
             home,
             database: None,
             master_key_file: None,
+            config_file: None,
         }
     }
 
@@ -66,6 +71,7 @@ impl Setup {
         Ok(Setup {
             database: database.transpose()?,
             master_key_file: set(MASTER_KEY_FILE).map(PathBuf::from),
+            config_file: set(CONFIG_FILE).map(PathBuf::from),
             ..Setup::at(home)
         })
     }
@@ -195,5 +201,19 @@ mod tests {
         let setup = read(&[("TORII_MASTER_KEY_FILE", "/k")]).unwrap();
 
         assert_eq!(setup.master_key_file, Some(PathBuf::from("/k")));
+    }
+
+    #[test]
+    fn the_config_file_is_taken_from_its_variable() {
+        let setup = read(&[("TORII_CONFIG_FILE", "/c.toml")]).unwrap();
+
+        assert_eq!(setup.config_file, Some(PathBuf::from("/c.toml")));
+    }
+
+    #[test]
+    fn an_empty_config_file_variable_names_no_file() {
+        let setup = read(&[("TORII_CONFIG_FILE", "")]).unwrap();
+
+        assert_eq!(setup.config_file, None);
     }
 }

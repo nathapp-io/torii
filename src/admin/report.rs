@@ -11,6 +11,7 @@ use serde::Deserialize;
 use super::{ApiError, StatusRow, UsageRow, accounts};
 use crate::AppState;
 use crate::limits::{Window, window_start};
+use crate::pool::SETTLE_WAIT;
 use crate::store::{GroupBy, ReportRow, Totals};
 
 const DEFAULT_SINCE: &str = "24h";
@@ -24,10 +25,12 @@ pub(super) async fn status(
     account_status(&state).await.map(Json)
 }
 
-/// Each account, its use today and the sessions bound to it.
+/// Each account, its use today and the sessions bound to it. The bindings this
+/// instance is still writing are waited for, so that they are counted.
 pub(crate) async fn account_status(state: &AppState) -> Result<Vec<StatusRow>, ApiError> {
+    state.pool.settled(SETTLE_WAIT).await;
     let used = used_today(state).await?;
-    let bound = state.pool.session_counts();
+    let bound = state.pool.session_counts().await?;
     let accounts = accounts::accounts(state).await?.into_iter();
     let rows = accounts.map(|account| {
         let totals = used.get(&format!("{}/{}", account.provider, account.name));

@@ -97,6 +97,12 @@ async fn session_moves_when_its_account_is_resting_or_disabled() {
     upstream.enqueue(reply(429));
     assert_eq!(send(&gateway, &key, &[]).await, 200);
     assert_eq!(used(&upstream, &gateway, &key, s).await, "sk-two");
+    // The write that names `one` may still be under way, and until it has ended
+    // `bound` gives `one`, which the clock is about to bring back.
+    assert!(
+        gateway.pool.settled(Duration::from_secs(10)).await,
+        "the binding was not written"
+    );
     gateway.clock.advance(RESTED);
     assert_eq!(used(&upstream, &gateway, &key, s).await, "sk-two");
 
@@ -107,6 +113,12 @@ async fn session_moves_when_its_account_is_resting_or_disabled() {
         .await
         .unwrap();
     assert_eq!(used(&upstream, &gateway, &key, s).await, "sk-one");
+    // That reply binds the conversation to `one` in the background, and until
+    // the write has ended `bound` gives the account still being written.
+    assert!(
+        gateway.pool.settled(Duration::from_secs(10)).await,
+        "the binding was not written"
+    );
     gateway
         .store
         .set_account_enabled(two, true, None)
