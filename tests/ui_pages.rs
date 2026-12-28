@@ -1,0 +1,11 @@
+//! The pages of the web UI that show projects, accounts and usage.
+
+#[path = "ui_pages/accounts.rs"]
+mod accounts;
+#[path = "ui_pages/browser.rs"]
+mod browser;
+mod common;
+#[path = "ui_pages/lists.rs"]
+mod lists;
+#[path = "ui_pages/project.rs"]
+mod project;

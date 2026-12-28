@@ -5,6 +5,7 @@ use clap::Args;
 use super::{CliError, account, table};
 use crate::admin::client::Client;
 use crate::admin::{StatusRow, UsageRow};
+use crate::cost::Cost;
 
 #[derive(Args)]
 pub struct UsageArgs {
@@ -45,11 +46,12 @@ pub(super) async fn usage(args: UsageArgs, client: &Client) -> Result<(), CliErr
     let rows: Vec<_> = usage
         .into_iter()
         .map(|row| {
+            let cost = Cost::of(row.cost_usd, row.counted, row.unpriced);
             [
                 row.group,
                 row.requests.to_string(),
                 row.tokens.to_string(),
-                format!("{:.4}", row.cost_usd),
+                cost.to_string(),
                 row.unknown_usage.to_string(),
             ]
         })

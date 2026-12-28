@@ -1,0 +1,350 @@
+:root {
+  color-scheme: light dark;
+  --page: #ffffff;
+  --around: #f4f3f1;
+  --ink: #17191c;
+  --muted: #5b6067;
+  --line: #dfe2e6;
+  --edge: #b9bec5;
+  --tint: #f4f5f7;
+  --red: #b8321a;
+  --bar: #454b54;
+  --track: #e3e5e9;
+  --focus: #2b6cb0;
+  --side: #1b1d21;
+  --side-line: #44484f;
+  --side-muted: #c3c7cd;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #16181b;
+    --around: #101113;
+    --ink: #eceef1;
+    --muted: #b0b7c0;
+    --line: #343941;
+    --edge: #59616b;
+    --tint: #202429;
+    --red: #f4806a;
+    --bar: #c3c9d1;
+    --track: #30353c;
+    --focus: #8ab8f0;
+    --side: #0b0c0e;
+    --side-line: #383d44;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--page);
+  color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+h1 {
+  margin: 0;
+  font-size: 34px;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--red);
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.93em;
+  overflow-wrap: anywhere;
+}
+
+form {
+  margin: 0;
+}
+
+button {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 6px;
+  background: #b8321a;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 19px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.mark {
+  width: 26px;
+  height: 26px;
+  fill: var(--red);
+}
+
+/* The small card of signing in and out, and of what was not done. */
+
+.lone {
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--around);
+}
+
+.card {
+  width: 100%;
+  max-width: 440px;
+  padding: 32px;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.card .brand {
+  margin-bottom: 12px;
+}
+
+.card h1 {
+  margin-bottom: 12px;
+  font-size: 24px;
+  line-height: 1.2;
+}
+
+.card p:not(.brand) {
+  margin-bottom: 16px;
+  color: var(--muted);
+}
+
+.card code {
+  color: var(--ink);
+}
+
+/* Signed in: the side list and the page beside it. */
+
+.app {
+  display: grid;
+  grid-template-columns: clamp(220px, 24vw, 280px) minmax(0, 1fr);
+}
+
+.skip {
+  position: absolute;
+  left: -100vw;
+  z-index: 1;
+  padding: 10px 16px;
+  border-radius: 6px;
+  background: var(--page);
+}
+
+.skip:focus {
+  top: 8px;
+  left: 8px;
+}
+
+.top {
+  display: none;
+}
+
+.side,
+.menu nav {
+  background: var(--side);
+  color: #ffffff;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 18px 16px;
+}
+
+.side .brand {
+  align-self: flex-start;
+  padding: 0 16px;
+  color: #ffffff;
+}
+
+.side .mark {
+  fill: #ff7a61;
+}
+
+.side nav,
+.menu nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  --focus: #9cc3f5;
+}
+
+.side nav + nav {
+  padding-top: 14px;
+  border-top: 1px solid var(--side-line);
+}
+
+.caption {
+  padding: 0 16px 4px;
+  color: var(--side-muted);
+  font-size: 14px;
+}
+
+.side nav a,
+.menu nav a,
+nav button {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  color: #ffffff;
+  text-align: left;
+  text-decoration: none;
+}
+
+nav button {
+  background: none;
+  font-weight: 400;
+}
+
+.side nav a:hover,
+.menu nav a:hover,
+nav button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.side nav a[aria-current],
+.menu nav a[aria-current] {
+  background: #b8321a;
+}
+
+.project .line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.project .name {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.project .count {
+  white-space: nowrap;
+}
+
+.project .bar {
+  height: 6px;
+  margin: 7px 0 2px;
+}
+
+.project .track {
+  fill: rgba(255, 255, 255, 0.24);
+}
+
+.project .fill {
+  fill: #e6e8eb;
+}
+
+.project[aria-current] .track {
+  fill: rgba(0, 0, 0, 0.55);
+}
+
+.project .fill.full {
+  fill: #ff7a61;
+}
+
+/* A phone: the side list folds into a menu. */
+
+@media (max-width: 719px) {
+  .app {
+    display: block;
+  }
+
+  .side {
+    display: none;
+  }
+
+  .top {
+    position: relative;
+    display: block;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .top .brand {
+    color: var(--ink);
+  }
+
+  .menu summary {
+    position: absolute;
+    top: 8px;
+    right: 16px;
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 18px;
+    border: 1px solid var(--edge);
+    border-radius: 6px;
+    font-weight: 500;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .menu summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .menu nav {
+    padding: 10px;
+  }
+
+  .menu nav:first-of-type {
+    margin-top: 8px;
+    border-radius: 10px 10px 0 0;
+  }
+
+  .menu nav + nav {
+    border-top: 1px solid var(--side-line);
+    border-radius: 0 0 10px 10px;
+  }
+}
+
+.side nav a.add,
+.menu nav a.add {
+  color: #ffb3a4;
+}
+
+.side nav a.add[aria-current],
+.menu nav a.add[aria-current] {
+  color: #ffffff;
+}

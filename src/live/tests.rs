@@ -25,6 +25,11 @@ fn live(text: &str) -> (TempDir, PathBuf, Live) {
     (home, path, live)
 }
 
+/// A reload as far as the config goes.
+async fn reload(live: &Live) -> Result<Changes, ReloadError> {
+    Ok(live.begin().await?.commit())
+}
+
 #[tokio::test]
 async fn changes_name_ids_and_settings_only() {
     let (_home, path, live) = live(BEFORE);
@@ -40,7 +45,7 @@ base_url = "https://d.test"
 "#;
     std::fs::write(path, after).unwrap();
 
-    let changes = live.reload().await.unwrap();
+    let changes = reload(&live).await.unwrap();
 
     let expected = Changes {
         added: vec!["c".to_string()],
@@ -49,6 +54,7 @@ base_url = "https://d.test"
             settings: vec!["base_url".to_string(), "prices".to_string()],
         }],
         removed: vec!["a".to_string()],
+        ui: None,
     };
     assert_eq!(changes, expected);
     let sent = serde_json::to_string(&changes).unwrap();
@@ -88,7 +94,7 @@ async fn the_same_file_changes_nothing() {
     let (_home, _path, live) = live(BEFORE);
     let before = live.current();
 
-    let changes = live.reload().await.unwrap();
+    let changes = reload(&live).await.unwrap();
 
     assert_eq!(changes, Changes::default());
     assert!(Arc::ptr_eq(&before, &live.current()));
@@ -110,7 +116,7 @@ async fn an_unusable_file_keeps_the_old_config() {
             None => std::fs::remove_file(&path).unwrap(),
         }
 
-        let refused = live.reload().await;
+        let refused = reload(&live).await;
 
         assert!(matches!(refused, Err(ReloadError::Config(_))), "{text:?}");
         assert!(Arc::ptr_eq(&before, &live.current()), "{text:?}");
@@ -125,7 +131,7 @@ async fn a_changed_listen_is_refused_whole() {
         format!("listen = \"127.0.0.1:9\"\n{BEFORE}[providers.c]\nbase_url = \"https://c.test\"");
     std::fs::write(path, after).unwrap();
 
-    let refused = live.reload().await;
+    let refused = reload(&live).await;
 
     assert!(matches!(refused, Err(ReloadError::Listen)));
     assert_eq!(
@@ -142,7 +148,7 @@ async fn listen_is_compared_as_configured() {
         let (_home, path, live) = live(before);
         std::fs::write(path, after).unwrap();
 
-        assert_eq!(live.reload().await.unwrap(), Changes::default(), "{after}");
+        assert_eq!(reload(&live).await.unwrap(), Changes::default(), "{after}");
     }
 }
 
@@ -168,7 +174,7 @@ async fn reloads_run_one_after_the_other() {
     let live = Arc::new(live);
     let reload = || {
         let live = live.clone();
-        tokio::spawn(async move { live.reload().await.map(drop) })
+        tokio::spawn(async move { reload(&live).await.map(drop) })
     };
 
     let mut reloads = Vec::new();
@@ -209,7 +215,7 @@ async fn a_slow_reading_is_not_overtaken() {
     let live = Arc::new(live);
     let reload = || {
         let live = live.clone();
-        tokio::spawn(async move { live.reload().await.map(drop) })
+        tokio::spawn(async move { reload(&live).await.map(drop) })
     };
     replace(&path, &one_provider(21));
     let slow = reload();
@@ -235,7 +241,7 @@ async fn a_read_that_never_returns_is_given_up() {
     let live = Arc::new(live);
     let stuck = tokio::spawn({
         let live = live.clone();
-        async move { live.reload().await }
+        async move { reload(&live).await }
     });
     begun.await.unwrap();
 
@@ -250,5 +256,29 @@ async fn a_read_that_never_returns_is_given_up() {
     );
     assert_eq!(refused.to_string(), expected);
     replace(&path, &one_provider(1));
-    assert_eq!(live.reload().await.unwrap().changed.len(), 1);
+    assert_eq!(reload(&live).await.unwrap().changed.len(), 1);
+}
+
+/// No provider changed, so nothing is listed, and yet the file's is in use.
+#[tokio::test]
+async fn a_change_of_the_ui_alone_is_taken() {
+    let (_home, path, live) = live(BEFORE);
+    std::fs::write(path, format!("{BEFORE}[ui]\nenabled = true")).unwrap();
+
+    let pending = live.begin().await.unwrap();
+    assert!(pending.config().ui.enabled);
+    assert!(!live.current().ui.enabled, "in use before the commit");
+    let changes = pending.commit();
+
+    assert_eq!(changes, Changes::default());
+    assert!(live.current().ui.enabled);
+}
+
+#[test]
+fn an_older_answer_still_reads() {
+    let older = r#"{"added":[],"changed":[],"removed":[]}"#;
+
+    let changes: Changes = serde_json::from_str(older).unwrap();
+
+    assert_eq!(changes, Changes::default());
 }

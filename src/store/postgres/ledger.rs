@@ -7,7 +7,7 @@ use super::errors::cancelled;
 use super::{Postgres, begin};
 use crate::store::ledger::{integer, millis};
 use crate::store::queue::Queued;
-use crate::store::{GroupBy, ReportRow, Scope, StoreError, Totals};
+use crate::store::{GroupBy, KeyUse, ReportRow, Scope, StoreError, Totals};
 
 /// The columns `totals` reads. A sum of `BIGINT` cannot overflow.
 const TOTALS: &str = "COUNT(*),
@@ -18,6 +18,13 @@ const TOTALS: &str = "COUNT(*),
     COUNT(*) FILTER (WHERE l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque'
         AND COALESCE(l.input_tokens, l.output_tokens,
                      l.cache_read_tokens, l.cache_write_tokens) IS NULL)";
+
+/// What a report reads after `TOTALS`, to tell how much of a cost is missing.
+/// The limit check has no use for it.
+const PRICING: &str = "COUNT(*) FILTER (WHERE COALESCE(l.input_tokens, l.output_tokens,
+        l.cache_read_tokens, l.cache_write_tokens) IS NOT NULL),
+    COUNT(*) FILTER (WHERE COALESCE(l.input_tokens, l.output_tokens,
+        l.cache_read_tokens, l.cache_write_tokens) IS NOT NULL AND l.cost_usd IS NULL)";
 
 impl Postgres {
     /// Stores the rows, all or none, ignoring a uid that is already stored. One
@@ -76,6 +83,7 @@ impl Postgres {
         &self,
         by: GroupBy,
         since: i64,
+        project: Option<i64>,
     ) -> Result<Vec<ReportRow>, StoreError> {
         // Fixed text only: nothing from a caller goes into the statement.
         let (name, key) = match by {
@@ -97,17 +105,64 @@ impl Postgres {
                 "p.id",
             ),
         };
+        let mut values = vec![since];
+        let of_project = project.map_or_else(String::new, |id| {
+            let (of_scope, id) = Scope::Project(id).condition("$2");
+            values.push(id);
+            format!("AND {of_scope}")
+        });
         // Sorted by byte, whatever the database's locale.
         let sql = format!(
-            "SELECT {name} COLLATE \"C\" AS name, {TOTALS}
+            "SELECT {name} COLLATE \"C\" AS name, {TOTALS}, {PRICING}
              FROM ledger l
              LEFT JOIN gateway_keys k ON k.id = l.key_id
              LEFT JOIN accounts a ON a.id = l.account_id
              LEFT JOIN projects p ON p.id = k.project_id
-             WHERE l.at >= $1
+             WHERE l.at >= $1 {of_project}
              GROUP BY {key}
              ORDER BY name"
         );
+        self.read_report(sql, values, |row| {
+            let count = |column| row.try_get::<i64, _>(column).map(i64::unsigned_abs);
+            Ok(ReportRow {
+                group: row.try_get(0)?,
+                totals: totals(row, 1)?,
+                counted: count(5)?,
+                unpriced: count(6)?,
+            })
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn use_by_key(&self, since: i64) -> Result<Vec<KeyUse>, StoreError> {
+        let sql = format!(
+            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}
+             FROM ledger l
+             JOIN gateway_keys k ON k.id = l.key_id
+             WHERE l.at >= $1
+             GROUP BY l.key_id, k.project_id
+             ORDER BY l.key_id"
+        );
+        self.read_report(sql, vec![since], |row| {
+            let count = |column| row.try_get::<i64, _>(column).map(i64::unsigned_abs);
+            Ok(KeyUse {
+                key_id: row.try_get(0)?,
+                project_id: row.try_get(1)?,
+                totals: totals(row, 2)?,
+                counted: count(6)?,
+                unpriced: count(7)?,
+            })
+        })
+        .await
+    }
+
+    /// Runs a report's statement, which is given more time than other calls.
+    async fn read_report<T: Send + 'static>(
+        &self,
+        sql: String,
+        values: Vec<i64>,
+        read: fn(&PgRow) -> Result<T, StoreError>,
+    ) -> Result<Vec<T>, StoreError> {
         let limits = self.limits();
         let statement = limits.report.as_millis().to_string();
         // As for other calls, the server gives up on the statement first, and
@@ -122,21 +177,17 @@ impl Postgres {
                     .bind(statement)
                     .execute(&mut *tx)
                     .await?;
-                let query = sqlx::query(AssertSqlSafe(sql)).bind(since);
+                let query = sqlx::query(AssertSqlSafe(sql));
+                let query = values
+                    .into_iter()
+                    .fold(query, |query, value| query.bind(value));
                 let rows = query.fetch_all(&mut *tx).await;
                 let rows = rows.map_err(|error| match cancelled(&error) {
                     true => StoreError::ReportTimedOut,
                     false => error.into(),
                 })?;
                 tx.commit().await?;
-                rows.iter()
-                    .map(|row| {
-                        Ok(ReportRow {
-                            group: row.try_get(0)?,
-                            totals: totals(row, 1)?,
-                        })
-                    })
-                    .collect()
+                rows.iter().map(read).collect()
             })
         })
         .await

@@ -5,6 +5,7 @@ pub mod auth;
 pub mod cli;
 pub mod clock;
 pub mod config;
+mod cost;
 pub mod limits;
 pub mod live;
 mod master;
@@ -17,6 +18,7 @@ pub mod secret;
 mod server;
 mod setup;
 pub mod store;
+pub mod ui;
 pub mod usage;
 pub mod wire;
 
@@ -50,6 +52,7 @@ use live::Live;
 use paths::Home;
 use pool::Pool;
 use secret::MasterKey;
+use server::turned_true;
 pub use setup::{Setup, SetupError};
 use store::{PgTarget, Store, StoreError};
 
@@ -162,11 +165,16 @@ pub async fn serve_with(
     };
     // The bound address, which names the port when the config says 0.
     let listen = listener.local_addr().unwrap_or(state.config.listen);
-    tracing::info!(%listen, database, "listening");
+    let config = state.config.clone();
     let (stop, stopped) = watch::channel(false);
     let (expire, expired) = watch::channel(false);
     let store = state.store.clone();
     let gateway = Gateway::new(state, live);
+    let ui = gateway.ui().clone();
+    // Also when this future is dropped.
+    let closing = ui::Closing(ui.clone());
+    ui.start(&config.ui, &gateway).await;
+    tracing::info!(%listen, database, "listening");
     let data_app = build_app(gateway.clone());
     let data = server::run(
         listener,
@@ -174,13 +182,24 @@ pub async fn serve_with(
         move |peer: SocketAddr| data_app.clone().layer(Extension(ConnectInfo(peer))),
         stopped.clone(),
         expired.clone(),
+        None,
     );
+    let page_stopped = stopped.clone();
+    let page_expired = expired.clone();
+    let page = async move {
+        turned_true(page_stopped).await;
+        tokio::select! {
+            () = ui.close() => {}
+            () = turned_true(page_expired) => {}
+        }
+    };
     let operator_app = admin::build_admin_app(gateway);
     let operator = server::run(
         admin_listener,
         move |_| operator_app.clone(),
         stopped,
         expired,
+        None,
     );
     let signalled = async move {
         shutdown.await;
@@ -194,9 +213,10 @@ pub async fn serve_with(
         std::future::pending::<()>().await;
     };
     tokio::select! {
-        _ = async { tokio::join!(data, operator) } => {}
+        _ = async { tokio::join!(data, operator, page) } => {}
         () = signalled => {}
     }
+    drop(closing);
     // Every request has ended, so its row has been taken.
     if !store.flush(FLUSH_DEADLINE).await {
         let lost = store.unstored_rows();

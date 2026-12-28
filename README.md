@@ -241,6 +241,9 @@ version, on every machine, before this one opens the database, also for the dry
 run of `torii master-key reset`: an older one left running would go on without
 knowing projects, their limits or a disabled project.
 
+A version without the [Web UI](#web-ui) does not start with a `[ui]` table in
+`config.toml`, whatever it says. Remove the table before you go back to one.
+
 #### Before the upgrade: the copy
 
 For SQLite (`~/.torii` here and below stands for the home):
@@ -484,6 +487,10 @@ manager, not only restarted.
 ```toml
 listen = "127.0.0.1:8060"        # default
 
+[ui]                             # see Web UI
+enabled = false                  # default
+listen = "127.0.0.1:8061"        # default
+
 [providers.my-provider]          # id: a-z, 0-9 and "-"
 base_url = "https://api.example.test/v1"
 wire = "auto"                    # default
@@ -502,6 +509,8 @@ cache_write = 0.6                # default 0
 | Setting | Meaning |
 |---|---|
 | `listen` | Address callers use. A LAN address is an explicit choice: it is plain HTTP, so put TLS in front. |
+| `ui.enabled` | Whether the [Web UI](#web-ui) is served. Default `false`. |
+| `ui.listen` | The UI's address: loopback only, and not on the port of `listen`. |
 | `base_url` | Where `/p/<id>/<rest>` goes: `<base_url>/<rest>`. `http` or `https`, no credentials, query or fragment. |
 | `wire` | `auto`, `anthropic-messages`, `openai-chat`, `openai-responses` or `opaque`. `auto` reads the path: `/messages`, `/chat/completions`, `/responses`, else `opaque`. It decides how usage is read and the shape of gateway errors. |
 | `auth` | How the account secret is sent: `mirror` (the header the caller used for its key), `bearer`, `x-api-key`, `header:<name>` or `none`. |
@@ -545,6 +554,16 @@ torii key delete 2            # for good
 torii status                  # each account, today's requests and tokens (UTC), live sessions
 torii usage --by key --since 24h   # key, project, provider, account, model or tag; <n>h or <n>d
 ```
+
+The `COST_USD` of `torii usage` is worked out from the token counts and the
+model's price when a request is stored; a price set later changes no earlier
+row. It reads:
+
+- a number, such as `1.2345`: the cost of the group;
+- the number and `(partial)`: some requests with token counts have no cost, so
+  more was used than it says;
+- `no price set`: none of the requests with token counts has a cost;
+- `-`: there is no cost, and no request reported a token count.
 
 On PostgreSQL the report behind `torii usage` and `torii status` may take 60 s,
 where other calls to the database get 5 s.
@@ -795,6 +814,69 @@ warnings when they apply:
 
 `torii usage` shows how many successful requests had unknown usage.
 
+## Web UI
+
+Pages for projects, keys, accounts and usage, on a port of their own. It is off
+unless `config.toml` says otherwise, so an upgrade leaves it off:
+
+```toml
+[ui]
+enabled = true
+listen = "127.0.0.1:8061"        # default; loopback only
+```
+
+`torii reload` turns it on, moves it and turns it off without a restart, and
+forwarding goes on as before. While it is on and its port is taken, a reload
+refuses the whole file, until the port is free or the UI is off. At start, a
+port that is taken is only logged, and torii runs without the UI.
+
+After an upgrade from a version without the UI, the service must be restarted
+once before `[ui]` can be used: until then the torii that runs is the old one,
+and `torii reload` refuses the file. `deploy/install-service.sh` restarts it.
+
+**Whoever can run torii commands as the operator can use the UI, and nobody
+else.** To sign in, run:
+
+```sh
+torii ui
+```
+
+It prints a link that works once, within 2 minutes: open it and press **Sign
+in**. Once used, the link left in the terminal is worthless. The session ends
+after 1 hour without use or 12 hours in all, on **Sign out**, when the UI is
+moved or turned off, and when torii stops.
+
+From another machine, forward the port over SSH and open the same link there:
+
+```sh
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8061:127.0.0.1:8061 user@gateway-host
+# or from another local port; then put 9000 in the link
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:9000:127.0.0.1:8061 user@gateway-host
+```
+
+With `ExitOnForwardFailure`, ssh gives up when another program on your machine
+already listens on that port. Without it ssh connects all the same, and the link
+would hand that program the code.
+
+The UI keeps out other web pages, other local web apps and other users of the
+machine. It does not keep out a program running as you, which can ask torii for
+a link as you do.
+
+If the browser shows an error 431 for the UI, other local apps have set too many
+cookies for `127.0.0.1`, which the browser sends to every port. Clear the cookies
+of `127.0.0.1` and sign in again.
+
+| Page | What it does |
+|---|---|
+| All projects | each project with its keys, requests today and shared limits; makes a project |
+| A project | its shared limits, keys and usage by model; edits, disables, enables and deletes it; makes, edits, replaces, disables, enables and deletes keys |
+| Accounts | each account's state and use today; orders, disables and enables them |
+| Usage | totals for 24 hours, 7 or 30 days, by project, key, provider, account, model or tag |
+
+Adding an account, and giving one a new secret, stay commands: a secret is never
+typed into a page. A new or replaced gateway key is shown once. A number on a
+page may be 5 seconds old. Everything works without JavaScript except **Copy**.
+
 ## Refused requests
 
 The gateway answers these itself, without calling a provider (but see the
@@ -832,13 +914,15 @@ configured one. `attempts` is the number of accounts the request was sent to.
 Status 499 means the caller left before there was a reply.
 
 Other lines report account failures and errors, by provider id and account id,
-and each change made with the CLI, by the id of the key, project or account (for
-a new order, the provider). A reload of the config is one line too, with the
-number of providers added, changed and removed, or why it was refused.
+and each change made with the CLI or the web UI, by the id of the key, project or
+account (for a new order, the provider) and by `cli` or `ui`. Signing in to the
+UI and out of it are a line each. A reload of the config is one line too, with the
+number of providers added, changed and removed and whether the UI was turned on,
+off or moved, or why it was refused.
 `torii master-key reset` runs in the command, not in the gateway, and writes no
 log line.
-No path, query string, header, tag, body, gateway key or account secret is
-logged.
+No path, query string, header, tag, body, gateway key, account secret, sign-in
+code or cookie is logged.
 
 The line written when `serve` starts listening names the database, `sqlite` or
 `postgresql`, never its address.

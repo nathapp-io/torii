@@ -311,3 +311,75 @@ fn only_a_regular_file_of_at_most_a_megabyte_is_read() {
         assert_eq!(shown(path), expected);
     }
 }
+
+fn ui_error(text: &str) -> String {
+    let error = error_of(text);
+    error.strip_prefix("invalid config: ").unwrap().to_string()
+}
+
+#[test]
+fn the_ui_is_off_by_default() {
+    for text in ["", "[ui]\n"] {
+        let ui = Config::parse(text).unwrap().ui;
+
+        assert!(!ui.enabled, "{text}");
+        assert_eq!(ui.listen.to_string(), "127.0.0.1:8061", "{text}");
+    }
+}
+
+#[test]
+fn the_ui_listens_on_loopback_only() {
+    for address in ["127.0.0.1:9", "127.9.9.9:8061", "[::1]:8061"] {
+        let ui = Config::parse(&format!("[ui]\nenabled = true\nlisten = \"{address}\""));
+
+        assert_eq!(ui.unwrap().ui.listen.to_string(), address);
+    }
+    let expected = "`ui.listen` must be a loopback address such as 127.0.0.1:8061";
+    for address in [
+        "0.0.0.0:8061",
+        "192.0.2.1:8061",
+        "[::]:8061",
+        "localhost:8061",
+        "8061",
+    ] {
+        for enabled in [true, false] {
+            let text = format!("[ui]\nenabled = {enabled}\nlisten = \"{address}\"");
+
+            assert_eq!(ui_error(&text), expected, "{text}");
+        }
+    }
+}
+
+#[test]
+fn the_ui_and_the_gateway_use_different_ports() {
+    let expected = "`ui.listen` and `listen` must use different ports";
+    for text in [
+        "[ui]\nenabled = true\nlisten = \"127.0.0.1:8060\"",
+        "[ui]\nenabled = true\nlisten = \"[::1]:8060\"",
+        "listen = \"0.0.0.0:8061\"\n[ui]\nenabled = true",
+        "listen = \"127.0.0.1:8061\"\n[ui]\nenabled = true",
+    ] {
+        assert_eq!(ui_error(text), expected, "{text}");
+    }
+    let any_port = "listen = \"127.0.0.1:0\"\n[ui]\nenabled = true\nlisten = \"127.0.0.1:0\"";
+    assert!(Config::parse(any_port).is_ok());
+}
+
+/// A gateway on the UI's port keeps starting while the UI is not turned on.
+#[test]
+fn a_ui_that_is_off_takes_no_port() {
+    for text in [
+        "listen = \"127.0.0.1:8061\"",
+        "listen = \"127.0.0.1:8061\"\n[ui]\nenabled = false",
+        "[ui]\nlisten = \"127.0.0.1:8060\"",
+    ] {
+        assert!(Config::parse(text).is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn an_unknown_ui_setting_is_refused() {
+    let error = error_of("[ui]\nport = 8061");
+
+    assert!(error.contains("unknown field `port`"), "{error}");
+}

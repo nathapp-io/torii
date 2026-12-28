@@ -1,27 +1,28 @@
 //! Taking a changed config file.
 
-use std::sync::Arc;
-
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Json;
 
 use super::{ApiError, BY_CLI, finished};
-use crate::live::{Changes, Live, ReloadError};
+use crate::Gateway;
+use crate::live::{Changes, ReloadError, UiChange};
 
-pub(super) async fn reload(State(live): State<Arc<Live>>) -> Result<Json<Changes>, ApiError> {
-    reload_config(live, BY_CLI).await.map(Json)
+pub(super) async fn reload(State(gateway): State<Gateway>) -> Result<Json<Changes>, ApiError> {
+    reload_config(gateway, BY_CLI).await.map(Json)
 }
 
 /// Logs the outcome, whichever it is.
-async fn reload_config(live: Arc<Live>, by: &'static str) -> Result<Changes, ApiError> {
+async fn reload_config(gateway: Gateway, by: &'static str) -> Result<Changes, ApiError> {
     finished(async move {
-        match live.reload().await {
+        match gateway.reload().await {
             Ok(changes) => {
                 tracing::info!(
                     added = changes.added.len(),
                     changed = changes.changed.len(),
                     removed = changes.removed.len(),
+                    // Left out when the UI's port stayed as it was.
+                    ui = changes.ui.map(UiChange::word),
                     by,
                     "config reloaded"
                 );
@@ -31,7 +32,7 @@ async fn reload_config(live: Arc<Live>, by: &'static str) -> Result<Changes, Api
                 tracing::warn!(%error, by, "config not reloaded");
                 let status = match error {
                     ReloadError::Config(_) => StatusCode::BAD_REQUEST,
-                    ReloadError::Listen => StatusCode::CONFLICT,
+                    ReloadError::Listen | ReloadError::Ui { .. } => StatusCode::CONFLICT,
                 };
                 Err(ApiError::new(status, error.to_string()))
             }

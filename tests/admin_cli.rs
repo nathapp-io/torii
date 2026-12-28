@@ -247,7 +247,7 @@ async fn usage_groups_and_since() {
     );
     assert_eq!(
         row(&by_key.stdout, "beta"),
-        ["beta", "1", "10", "0.0000", "0"]
+        ["beta", "1", "10", "no", "price", "set", "0"]
     );
     assert_eq!(
         row(&by_provider.stdout, "prov"),
@@ -273,6 +273,24 @@ async fn usage_groups_and_since() {
         assert!(ran.stderr.contains("--since"), "{}", ran.stderr);
     }
     ok(&gateway, &["usage", "--since", "3660d"]).await;
+}
+
+#[tokio::test]
+async fn the_usage_command_shows_no_price_set() {
+    let (upstream, gateway) = setup().await;
+    gateway.account("other", "one", "sk-marker").await;
+    let key = gateway.key("caller").await;
+    answer(&upstream, 200, WITH_USAGE);
+    proxy(&gateway, &key, "other").await;
+
+    let usage = ok(&gateway, &["usage"]).await;
+
+    assert!(
+        usage.stdout.contains("  no price set  "),
+        "{}",
+        usage.stdout
+    );
+    assert!(!usage.stdout.contains("0.0000"), "{}", usage.stdout);
 }
 
 #[tokio::test]

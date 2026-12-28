@@ -17,7 +17,7 @@ const NO_SUCH_ACCOUNT: &str = "no such account";
 const UNKNOWN_PROVIDER: &str = "`provider` is not configured";
 const BY_OPERATOR: &str = "disabled by operator";
 const UNREADABLE: &str = "stored secret could not be opened";
-const NO_SECRET: &str = "the account has no secret";
+pub(crate) const NO_SECRET: &str = "the account has no secret";
 
 pub(super) async fn add(
     State(state): State<AppState>,
@@ -130,6 +130,7 @@ pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountIn
         state: kind.to_string(),
         until,
         reason,
+        enabled: account.enabled,
     })
 }
 
@@ -149,11 +150,16 @@ fn rfc3339(time: SystemTime) -> String {
 pub(super) async fn list(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AccountInfo>>, ApiError> {
+    accounts(&state).await.map(Json)
+}
+
+/// The accounts, by provider and then in the order they are used.
+pub(crate) async fn accounts(state: &AppState) -> Result<Vec<AccountInfo>, ApiError> {
     let mut listed = Vec::new();
     for account in state.store.list_accounts(None).await? {
-        listed.push(info(&state, account).await?);
+        listed.push(info(state, account).await?);
     }
-    Ok(Json(listed))
+    Ok(listed)
 }
 
 pub(super) async fn enable(

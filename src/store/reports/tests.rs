@@ -4,7 +4,10 @@ use std::sync::mpsc;
 use std::time::UNIX_EPOCH;
 
 use super::*;
+use crate::store::{KeyChange, LedgerRow, Totals};
 use crate::testdb::TestDb;
+use crate::usage::Usage;
+use crate::wire::Wire;
 
 /// Keeps reports from ending until the returned function is called: on
 /// SQLite the store's one connection is held, on PostgreSQL the ledger.
@@ -71,4 +74,177 @@ async fn two_reports_run_at_once_and_no_more() {
     first.await.unwrap().unwrap();
     second.await.unwrap().unwrap();
     hurried.report(GroupBy::Key, UNIX_EPOCH).await.unwrap();
+}
+
+/// An answered request of the key, one second after 1970, with no counts and
+/// no cost.
+fn row(key_id: i64) -> LedgerRow {
+    LedgerRow {
+        at: UNIX_EPOCH + Duration::from_secs(1),
+        key_id,
+        project_id: 0,
+        tag: None,
+        provider: "prov".to_string(),
+        account_id: None,
+        wire: Wire::AnthropicMessages,
+        model: Some("m".to_string()),
+        status: 200,
+        latency_ms: 5,
+        completed: true,
+        usage: Usage::default(),
+        cost_usd: None,
+    }
+}
+
+/// A row with one token count, and the cost if it had a price.
+fn used(key_id: i64, cost_usd: Option<f64>) -> LedgerRow {
+    let usage = Usage {
+        output: Some(10),
+        ..Usage::default()
+    };
+    LedgerRow {
+        usage,
+        cost_usd,
+        ..row(key_id)
+    }
+}
+
+/// Three requests of no price, each with one count that `used` does not set.
+fn only_one_count(key_id: i64) -> [LedgerRow; 3] {
+    let usages = [
+        Usage {
+            input: Some(1),
+            ..Usage::default()
+        },
+        Usage {
+            cache_read: Some(1),
+            ..Usage::default()
+        },
+        Usage {
+            cache_write: Some(1),
+            ..Usage::default()
+        },
+    ];
+    usages.map(|usage| LedgerRow {
+        usage,
+        ..row(key_id)
+    })
+}
+
+/// The id of a new key in the project.
+async fn key_in(store: &Store, project: &str, label: &str) -> i64 {
+    let made = store.create_key_in(project, label, None, &[]).await;
+    made.unwrap().0.id
+}
+
+#[tokio::test]
+async fn reports_count_priced_and_unpriced() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    // `use_by_key` counts the rows of keys there are.
+    let key = key_in(&store, "default", "a").await;
+
+    for one in [used(key, Some(0.5)), used(key, None), row(key)] {
+        store.record(one);
+    }
+    // Any one of the four counts makes a request a counted one.
+    for one in only_one_count(key) {
+        store.record(one);
+    }
+
+    for by in [GroupBy::Key, GroupBy::Model, GroupBy::Project] {
+        let rows = store.report(by, UNIX_EPOCH).await.unwrap();
+        let [one] = &rows[..] else {
+            panic!("{by:?}: {rows:?}");
+        };
+        let counts = (one.totals.requests, one.counted, one.unpriced);
+        assert_eq!(counts, (6, 5, 4), "{by:?}");
+    }
+    let used = store.use_by_key(UNIX_EPOCH).await.unwrap();
+    assert_eq!((used[0].counted, used[0].unpriced), (5, 4));
+}
+
+#[tokio::test]
+async fn use_by_key_tells_same_labels_apart() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let app = store.create_project("app", None, &[]).await.unwrap().id;
+    let gone = key_in(&store, "default", "ci").await;
+    store.delete_key(gone).await.unwrap();
+    let new = key_in(&store, "app", "ci").await;
+    let early = LedgerRow {
+        at: UNIX_EPOCH,
+        ..used(new, Some(4.0))
+    };
+    for one in [used(gone, Some(0.5)), used(new, None), row(new), early] {
+        store.record(one);
+    }
+
+    let since = UNIX_EPOCH + Duration::from_secs(1);
+    let got = store.use_by_key(since).await.unwrap();
+
+    let totals = |requests, cost_usd| Totals {
+        requests,
+        tokens: 10,
+        cost_usd,
+        unknown_usage: requests - 1,
+    };
+    let [first, second] = &got[..] else {
+        panic!("{got:?}");
+    };
+    assert_eq!((first.key_id, second.key_id), (gone, new));
+    assert_ne!(first.project_id, app);
+    assert_eq!(second.project_id, app);
+    assert_eq!(first.totals, totals(1, 0.5));
+    assert_eq!(second.totals, totals(2, 0.0));
+    assert_eq!((first.counted, first.unpriced), (1, 0));
+    assert_eq!((second.counted, second.unpriced), (1, 1));
+}
+
+#[tokio::test]
+async fn models_of_a_project_leave_others_out() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let app = store.create_project("app", None, &[]).await.unwrap().id;
+    let stays = key_in(&store, "app", "a").await;
+    let deleted = key_in(&store, "app", "b").await;
+    let moves = key_in(&store, "default", "c").await;
+    let other = key_in(&store, "default", "d").await;
+    for one in [
+        used(stays, Some(0.5)),
+        used(deleted, None),
+        used(moves, Some(0.25)),
+        used(other, Some(8.0)),
+    ] {
+        store.record(one);
+    }
+    store.delete_key(deleted).await.unwrap();
+    let change = KeyChange {
+        project: Some("app".to_string()),
+        ..KeyChange::default()
+    };
+    store.edit_key(moves, change).await.unwrap();
+
+    let rows = store.report_models_of(app, UNIX_EPOCH).await.unwrap();
+
+    let [one] = &rows[..] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(one.group, "m");
+    assert_eq!((one.totals.requests, one.counted, one.unpriced), (3, 3, 1));
+    assert_eq!(one.totals.cost_usd, 0.75);
+}
+
+#[tokio::test]
+async fn every_report_waits_for_a_turn() {
+    let db = TestDb::temporary().await;
+    let mut store = db.store().await;
+    store.report_wait = Duration::from_millis(10);
+    let _held = store.reports.clone().acquire_many_owned(2).await.unwrap();
+
+    let by_key = store.use_by_key(UNIX_EPOCH).await;
+    let models = store.report_models_of(1, UNIX_EPOCH).await;
+
+    assert!(matches!(by_key, Err(StoreError::ReportsBusy)));
+    assert!(matches!(models, Err(StoreError::ReportsBusy)));
 }

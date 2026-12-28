@@ -9,6 +9,13 @@
 # Data listener. This is the default; a LAN address is an explicit choice.
 listen = "127.0.0.1:8060"
 
+# The web UI, on a port of its own. It is off unless enabled, takes a loopback
+# address only, and `torii reload` opens, moves and closes it. These are the
+# defaults:
+# [ui]
+# enabled = false
+# listen = "127.0.0.1:8061"
+
 # Each table is one provider, served at /p/<id>/... . Ids use a-z, 0-9 and "-".
 [providers.opencode-go]
 base_url = "https://example.test/zen/go/v1"

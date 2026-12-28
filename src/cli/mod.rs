@@ -8,6 +8,7 @@ mod master_key;
 mod project;
 mod reload;
 mod report;
+mod ui;
 
 use std::process::ExitCode;
 
@@ -82,6 +83,8 @@ pub enum Command {
     Usage(report::UsageArgs),
     /// Apply the config file to the running gateway
     Reload,
+    /// Get a one-time link that signs in to the web UI
+    Ui,
 }
 
 /// The command in `args`, or the exit code after saying why there is none.
@@ -142,6 +145,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
         Command::Status => report::status(&client).await,
         Command::Usage(args) => report::usage(args, &client).await,
         Command::Reload => reload::run(&client).await,
+        Command::Ui => ui::run(&client).await,
     }
 }
 

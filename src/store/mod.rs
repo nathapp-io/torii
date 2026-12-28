@@ -22,7 +22,7 @@ use tokio::sync::Semaphore;
 
 pub use accounts::{Account, AccountKind};
 pub use keys::{FoundKey, FoundProject, GatewayKey, KeyChange};
-pub use ledger::{GroupBy, LedgerRow, ReportRow, Scope, Totals, cost};
+pub use ledger::{GroupBy, KeyUse, LedgerRow, ReportRow, Scope, Totals, cost};
 pub use listing::{ListedKey, ListedProject};
 pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unrecorded};
 pub use postgres::{PgTarget, TargetError};

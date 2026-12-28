@@ -1,0 +1,308 @@
+/* What a signed-in page holds, served after app.css. */
+
+.app main {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 34px;
+  min-width: 0;
+  max-width: 1100px;
+  padding: 32px 40px 48px;
+}
+
+section,
+.shared .limit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.intro {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.app main > h1 + .muted {
+  margin-top: -22px;
+}
+
+.muted,
+.empty {
+  color: var(--muted);
+}
+
+.notice,
+.command {
+  padding: 14px 18px;
+  border-radius: 8px;
+  background: var(--tint);
+}
+
+.command {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.hidden,
+caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+/* The shared limits, which a project's page is opened for. */
+
+.shared {
+  gap: 20px;
+}
+
+.shared strong {
+  margin-right: 8px;
+  font-size: 44px;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.shared span {
+  color: var(--muted);
+}
+
+.bar {
+  display: block;
+  width: 100%;
+  height: 14px;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.track {
+  fill: var(--track);
+}
+
+.fill {
+  fill: var(--bar);
+}
+
+.fill.full {
+  fill: var(--red);
+}
+
+.limit-line {
+  display: block;
+}
+
+.limit-line + .limit-line {
+  margin-top: 6px;
+}
+
+.small-bar {
+  display: block;
+  width: 140px;
+  max-width: 100%;
+  margin-top: 3px;
+}
+
+.small-bar .bar {
+  height: 6px;
+}
+
+/* Tables. */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+th,
+td {
+  padding: 11px 16px 11px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+th:last-child,
+td:last-child {
+  padding-right: 0;
+}
+
+thead th {
+  padding-block: 8px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+  vertical-align: bottom;
+  overflow-wrap: normal;
+}
+
+tbody th {
+  font-weight: 600;
+}
+
+/* A target of full height, which takes the cell's padding for it. */
+.row-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-block: -11px;
+}
+
+tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.count {
+  text-align: right;
+}
+
+td.count {
+  overflow-wrap: normal;
+}
+
+.off {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.state::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+/* What to do about it, under the state. */
+.todo {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.state.ready::before {
+  background: #2f7fc4;
+}
+
+.state.resting::before {
+  background: #c77700;
+}
+
+.state.bad::before {
+  background: var(--red);
+}
+
+/* Which time, and grouped by what. */
+
+.choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.choice a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 15px;
+  text-decoration: none;
+}
+
+.choice a[aria-current] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--page);
+}
+
+/* A table with little room stacks each row, its cells named. */
+
+@container (max-width: 620px) {
+  table,
+  tbody,
+  tr,
+  tbody th,
+  td {
+    display: block;
+  }
+
+  thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  tbody tr {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  tbody th,
+  td {
+    padding: 2px 0;
+    border: 0;
+  }
+
+  tbody th {
+    font-size: 17px;
+  }
+
+  .row-link {
+    margin-block: 0;
+  }
+
+  td {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    text-align: right;
+  }
+
+  td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  td .small-bar {
+    margin-left: auto;
+  }
+}
+
+/* A phone. */
+
+@media (max-width: 719px) {
+  .app main {
+    padding: 22px 16px 40px;
+  }
+
+  h1 {
+    font-size: 30px;
+  }
+
+  .shared strong {
+    display: block;
+    font-size: 38px;
+  }
+}

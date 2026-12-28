@@ -8,6 +8,7 @@ mod gateway;
 mod link;
 mod listening;
 mod raw;
+pub mod ui;
 mod upstream;
 
 pub use command::{give_key, setup, torii, torii_serve};

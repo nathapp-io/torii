@@ -29,6 +29,8 @@ pub struct TestGateway {
     pub pool: Arc<Pool>,
     /// The router being served, for requests sent to it without a network.
     pub app: Router,
+    /// What the routers are built with.
+    pub gateway: Gateway,
     providers_toml: String,
     server: JoinHandle<()>,
     operator: JoinHandle<()>,
@@ -118,7 +120,7 @@ impl TestGateway {
             let _socket = socket;
             axum::serve(admin_listener, admin_app).await.unwrap()
         });
-        let app = build_app(gateway);
+        let app = build_app(gateway.clone());
         let service = app
             .clone()
             .into_make_service_with_connect_info::<SocketAddr>();
@@ -131,6 +133,7 @@ impl TestGateway {
             clock,
             pool,
             app,
+            gateway,
             providers_toml: providers_toml.to_string(),
             server,
             operator,

@@ -20,6 +20,7 @@ humantime = "2.4.0"
 hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["service", "tokio"] }
 libc = "0.2.192"
+maud = "0.28"
 rand = "0.10.5"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 rpassword = "8.0.0"

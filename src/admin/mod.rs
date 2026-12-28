@@ -9,6 +9,7 @@ mod reload;
 mod report;
 mod rules;
 pub mod socket;
+mod ui;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -21,11 +22,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::Gateway;
 use crate::store::{StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
+pub(crate) use accounts::{NO_SECRET, accounts, disable_account, enable_account, order_accounts};
+pub(crate) use keys::{
+    create_key, delete_key, edit_key, keys, replace_key, set_key_enabled, set_key_limits,
+};
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
+pub(crate) use projects::{
+    create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,
+};
+pub(crate) use report::{project_models, usage_by, used_today};
+pub use ui::UiCode;
 
 const NAME_MAX_CHARS: usize = 64;
 /// Who asks for the changes made through this API, for the log.
 const BY_CLI: &str = "cli";
+/// Who asks for the changes made through the web UI's forms.
+pub(crate) const BY_UI: &str = "ui";
 pub(crate) const PROJECT_NAME_RULE: &str =
     "`name` must be 1 to 64 characters of a-z 0-9 . _ -, the first a letter or digit";
 
@@ -112,6 +124,9 @@ pub struct AccountInfo {
     pub state: String,
     pub until: Option<String>,
     pub reason: Option<String>,
+    /// As stored, whatever `state` says. For the web UI, not sent to the CLI.
+    #[serde(skip)]
+    pub enabled: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -138,6 +153,12 @@ pub struct UsageRow {
     pub tokens: u64,
     pub cost_usd: f64,
     pub unknown_usage: u64,
+    /// Requests with at least one of the four token counts.
+    #[serde(default)]
+    pub counted: u64,
+    /// Those of them with no cost.
+    #[serde(default)]
+    pub unpriced: u64,
 }
 
 /// The body of every reply that is not a success.
@@ -169,6 +190,14 @@ impl ApiError {
 
     fn not_found(message: &str) -> ApiError {
         ApiError::new(StatusCode::NOT_FOUND, message)
+    }
+
+    pub(crate) fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        &self.message
     }
 }
 
@@ -303,6 +332,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/status", get(report::status))
         .route("/usage", get(report::usage))
         .route("/reload", post(reload::reload))
+        .route("/ui/code", post(ui::code))
         .fallback(|| async { ApiError::not_found("no such route") })
         .method_not_allowed_fallback(|| async {
             ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "that method is not allowed")

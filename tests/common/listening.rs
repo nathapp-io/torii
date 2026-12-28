@@ -27,7 +27,8 @@ fn address_in(log: &str) -> Option<String> {
 pub struct Served {
     pub child: Child,
     pub address: String,
-    log: Option<JoinHandle<String>>,
+    log: Arc<Mutex<String>>,
+    reader: Option<JoinHandle<()>>,
 }
 
 impl Served {
@@ -37,23 +38,25 @@ impl Served {
         let stderr = child.stderr.take().unwrap();
         let (listening, address) = mpsc::channel();
         // Read to the end, so that the process is never held up by its log.
-        let log = std::thread::spawn(move || {
-            let mut log = String::new();
+        let log = Arc::new(Mutex::new(String::new()));
+        let written = log.clone();
+        let reader = std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 if let Some(address) = address_in(&line) {
                     // Nobody is left to tell once the start is given up.
                     let _ = listening.send(address);
                 }
+                let mut log = written.lock().unwrap();
                 log.push_str(&line);
                 log.push('\n');
             }
-            log
         });
         let address = address.recv_timeout(Duration::from_secs(60));
         let mut served = Served {
             child,
             address: String::new(),
-            log: Some(log),
+            log,
+            reader: Some(reader),
         };
         served.address = match address {
             Ok(address) => address,
@@ -66,8 +69,14 @@ impl Served {
     pub fn stop(&mut self) -> String {
         self.child.kill().ok();
         self.child.wait().ok();
-        let log = self.log.take().expect("stopped once");
-        log.join().unwrap()
+        let reader = self.reader.take().expect("stopped once");
+        reader.join().unwrap();
+        self.log_so_far()
+    }
+
+    /// What it has logged up to now.
+    pub fn log_so_far(&self) -> String {
+        self.log.lock().unwrap().clone()
     }
 }
 

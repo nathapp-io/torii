@@ -139,6 +139,22 @@ pub enum GroupBy {
 pub struct ReportRow {
     pub group: String,
     pub totals: Totals,
+    /// Requests with at least one of the four token counts.
+    pub counted: u64,
+    /// Those of them with no cost.
+    pub unpriced: u64,
+}
+
+/// What one key has used.
+#[derive(PartialEq, Debug)]
+pub struct KeyUse {
+    pub key_id: i64,
+    /// The project it is in now.
+    pub project_id: i64,
+    pub totals: Totals,
+    /// As in `ReportRow`.
+    pub counted: u64,
+    pub unpriced: u64,
 }
 
 /// What the request cost in USD. Unknown when there is no price, or no count at

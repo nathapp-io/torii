@@ -57,6 +57,11 @@ pub struct ProjectInfo {
 pub(super) async fn list(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ProjectInfo>>, ApiError> {
+    projects(&state).await.map(Json)
+}
+
+/// The projects that are not deleted.
+pub(crate) async fn projects(state: &AppState) -> Result<Vec<ProjectInfo>, ApiError> {
     let projects = state.store.project_listing().await?.into_iter();
     let listed = projects.map(|project| ProjectInfo {
         id: project.id,
@@ -66,7 +71,7 @@ pub(super) async fn list(
         providers: shown_providers(project.providers),
         limits: shown_limits(project.limits),
     });
-    Ok(Json(listed.collect()))
+    Ok(listed.collect())
 }
 
 pub(super) async fn create(

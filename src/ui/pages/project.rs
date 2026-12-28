@@ -1,0 +1,265 @@
+//! One project: its shared limits, its keys and what its models were used for.
+
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use maud::{Html as Markup, html};
+use serde::Deserialize;
+
+use super::figures::{Use, bar, rules};
+use super::layout::{Current, Listed, View, page};
+use super::refused;
+use super::tables::{
+    ACTIONS, RANGES, button, choice, link, range, styled_button, table, text, usage,
+};
+use crate::admin::{self, KeyInfo, ProjectInfo, UsageRow};
+use crate::store::{DEFAULT_PROJECT, Scope};
+use crate::ui::App;
+use crate::ui::numbers::WAIT;
+use crate::ui::signed_in::SignedIn;
+
+#[derive(Deserialize)]
+pub(in crate::ui) struct Since {
+    since: Option<String>,
+}
+
+pub(in crate::ui) async fn one(
+    signed: SignedIn,
+    State(app): State<App>,
+    path: Result<Path<(String, String)>, PathRejection>,
+    query: Result<Query<Since>, QueryRejection>,
+) -> Response {
+    let Ok(Query(Since { since })) = query else {
+        return refused(StatusCode::BAD_REQUEST).into_response();
+    };
+    let listed = match Listed::read(&app).await {
+        Ok(listed) => listed,
+        Err(refused) => return refused,
+    };
+    let name = path.ok().map(|Path((_, name))| name);
+    let found = listed
+        .projects
+        .iter()
+        .find(|project| Some(&project.name) == name.as_ref());
+    let Some(project) = found else {
+        return unknown(&signed, &app, &listed).await;
+    };
+    let (range, span) = range(since.as_deref());
+    // Side by side, so that a slow database is waited for once.
+    let (numbers, models) = tokio::join!(
+        listed.numbers(&app),
+        tokio::time::timeout(WAIT, admin::project_models(&listed.state, project.id, span)),
+    );
+    let current = Current::Project(&project.name);
+    let view = View::new(&signed, &listed, &numbers, current);
+    let models = match models {
+        Ok(Ok(rows)) => Ok(rows),
+        Ok(Err(error)) => Err(error.message().to_string()),
+        Err(_) => Err("Usage could not be read in time.".to_string()),
+    };
+    let body = body(&view, project, range, models);
+    page(&view, &project.name, body).into_response()
+}
+
+async fn unknown(signed: &SignedIn, app: &App, listed: &Listed) -> Response {
+    let numbers = listed.numbers(app).await;
+    let view = View::new(signed, listed, &numbers, Current::Nothing);
+    let body = html! {
+        h1 { "Not found" }
+        p { "There is no such project." }
+    };
+    (StatusCode::NOT_FOUND, page(&view, "Not found", body)).into_response()
+}
+
+fn body(
+    view: &View,
+    project: &ProjectInfo,
+    range: &str,
+    models: Result<Vec<UsageRow>, String>,
+) -> Markup {
+    let base = view.base;
+    let ranges: Vec<_> = RANGES
+        .iter()
+        .map(|(value, words, _)| {
+            let href = format!("{base}/projects/{}?since={value}", project.name);
+            (*value, *words, href)
+        })
+        .collect();
+    html! {
+        (intro(view, project))
+        (shared(view, project))
+        section {
+            div class="heading" {
+                h2 { "Keys" }
+                a class="button" href={ (base) "/projects/" (project.name) "/new-key" } {
+                    "New key"
+                }
+            }
+            (keys(view, project))
+        }
+        section {
+            div class="heading" {
+                h2 { "Usage by model" }
+                (choice("Time range", range, &ranges))
+            }
+            @match &models {
+                Ok(rows) => (usage("Usage by model", "Model", rows, false)),
+                Err(why) => p class="notice" { (why) },
+            }
+        }
+    }
+}
+
+/// Edit, disable or enable, and delete where it can work.
+fn actions(view: &View, project: &ProjectInfo) -> Markup {
+    let name = project.name.as_str();
+    let at = format!("{}/projects/{name}", view.base);
+    html! {
+        div class="actions" {
+            a class="button plain" href={ (at) "/edit" } aria-label={ "Edit " (name) } { "Edit" }
+            @if project.enabled {
+                a class="button plain" href={ (at) "/disable" }
+                    aria-label={ "Disable " (name) } { "Disable" }
+            } @else {
+                @let enable = format!("{at}/enable");
+                (styled_button("plain", &view.token, &enable, "Enable", name, Some(project.id)))
+            }
+            @if name != DEFAULT_PROJECT && project.keys == 0 {
+                a class="button plain" href={ (at) "/delete" }
+                    aria-label={ "Delete " (name) } { "Delete" }
+            }
+        }
+    }
+}
+
+/// The name, whether its keys work, and where they may go.
+fn intro(view: &View, project: &ProjectInfo) -> Markup {
+    let state = if project.enabled { "Enabled. " } else { "" };
+    html! {
+        div class="intro" {
+            div class="heading" {
+                h1 { (project.name) }
+                (actions(view, project))
+            }
+            @if !project.enabled {
+                p class="notice" { "This project is disabled. None of its keys work." }
+            }
+            p class="muted" { (state) "Providers: " (providers(&project.providers, "any")) }
+            @if project.name != DEFAULT_PROJECT && project.keys > 0 {
+                p class="muted" {
+                    "This project cannot be deleted while it has keys. "
+                    "Move or delete them first."
+                }
+            }
+        }
+    }
+}
+
+fn providers(list: &Option<Vec<String>>, all: &str) -> String {
+    list.as_ref()
+        .map_or_else(|| all.to_string(), |list| list.join(", "))
+}
+
+/// The shared limits, large: they are what the page is opened for.
+fn shared(view: &View, project: &ProjectInfo) -> Markup {
+    let scope = Scope::Project(project.id);
+    let keys = match project.keys {
+        1 => "shared by 1 key".to_string(),
+        keys => format!("shared by {keys} keys"),
+    };
+    html! {
+        section class="shared" {
+            h2 class="hidden" { "Shared limits" }
+            @match rules(&project.limits) {
+                None => p class="notice" { "Shared limits are unreadable." },
+                Some(limits) if limits.is_empty() => p class="muted" { "No shared limit" },
+                Some(limits) => {
+                    @for rule in &limits {
+                        @let used = Use::read(rule, scope, view.numbers);
+                        div class="limit" {
+                            p { strong { (used.figure()) } " " span { (used.of) ", " (keys) } }
+                            @if let Some(percent) = used.percent {
+                                (bar(percent, None))
+                            }
+                        }
+                    }
+                    p class="muted" {
+                        "Limits count in UTC: a day starts at midnight, a week on Monday, "
+                        "a month on the 1st."
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn keys(view: &View, project: &ProjectInfo) -> Markup {
+    // A key with no list of its own goes where its project does.
+    let all = match project.providers {
+        Some(_) => "as the project",
+        None => "any",
+    };
+    let keys = view.listed.keys.iter();
+    let rows: Vec<_> = keys
+        .filter(|key| key.project == project.name)
+        .map(|key| {
+            let state = if key.enabled { "Enabled" } else { "Disabled" };
+            vec![
+                text(&key.label),
+                text(providers(&key.providers, all)),
+                text(view.today(Scope::Key(key.id))),
+                own(view, key),
+                text(state),
+                key_actions(view, key),
+            ]
+        })
+        .collect();
+    if rows.is_empty() {
+        return html! {
+            p class="empty" {
+                "No key in this project yet. Make one with " strong { "New key" } "."
+            }
+        };
+    }
+    let columns = ["Key", "Providers", "Today", "Own limits", "State", ACTIONS];
+    let label = format!("Keys of {}", project.name);
+    table(&label, &columns, rows)
+}
+
+fn key_actions(view: &View, key: &KeyInfo) -> Markup {
+    let at = format!("{}/keys/{}", view.base, key.id);
+    let label = key.label.as_str();
+    html! {
+        (link(&format!("{at}/edit"), "Edit", label))
+        (link(&format!("{at}/replace"), "Replace", label))
+        @if key.enabled {
+            (link(&format!("{at}/disable"), "Disable", label))
+        } @else {
+            (button(&view.token, &format!("{at}/enable"), "Enable", label))
+        }
+        (link(&format!("{at}/delete"), "Delete", label))
+    }
+}
+
+/// A key's own limits and their use.
+fn own(view: &View, key: &KeyInfo) -> Markup {
+    let scope = Scope::Key(key.id);
+    html! {
+        @match rules(&key.limits) {
+            None => "unreadable",
+            Some(limits) if limits.is_empty() => "none",
+            Some(limits) => {
+                @for rule in &limits {
+                    @let used = Use::read(rule, scope, view.numbers);
+                    span class="limit-line" {
+                        (used.figure()) " " (used.of)
+                        @if let Some(percent) = used.percent {
+                            span class="small-bar" { (bar(percent, None)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

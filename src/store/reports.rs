@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::Semaphore;
 
 use super::ledger::millis;
-use super::{Backend, GroupBy, ReportRow, Store, StoreError};
+use super::{Backend, GroupBy, KeyUse, ReportRow, Store, StoreError};
 
 pub(super) const AT_ONCE: usize = 2;
 /// How long a report waits for its turn. The CLI waits longer than this and
@@ -23,6 +23,57 @@ impl Store {
         by: GroupBy,
         since: SystemTime,
     ) -> Result<Vec<ReportRow>, StoreError> {
+        self.in_turn(move |backend| async move {
+            match &*backend {
+                Backend::Sqlite(db) => db.report(by, millis(since), None).await,
+                Backend::Postgres(db) => db.report(by, millis(since), None).await,
+            }
+        })
+        .await
+    }
+
+    /// The report by model, of the keys that are in the project now, deleted
+    /// ones included.
+    pub async fn report_models_of(
+        &self,
+        project_id: i64,
+        since: SystemTime,
+    ) -> Result<Vec<ReportRow>, StoreError> {
+        let (by, of) = (GroupBy::Model, Some(project_id));
+        self.in_turn(move |backend| async move {
+            match &*backend {
+                Backend::Sqlite(db) => db.report(by, millis(since), of).await,
+                Backend::Postgres(db) => db.report(by, millis(since), of).await,
+            }
+        })
+        .await
+    }
+
+    /// Totals per key, deleted ones included, ordered by id.
+    pub async fn use_by_key(&self, since: SystemTime) -> Result<Vec<KeyUse>, StoreError> {
+        self.in_turn(move |backend| async move {
+            match &*backend {
+                Backend::Sqlite(db) => db.use_by_key(millis(since)).await,
+                Backend::Postgres(db) => db.use_by_key(millis(since)).await,
+            }
+        })
+        .await
+    }
+
+    /// Takes every turn, so that reports wait until what is returned is
+    /// dropped.
+    #[cfg(test)]
+    pub(crate) async fn hold_reports(&self) -> tokio::sync::OwnedSemaphorePermit {
+        let turns = self.reports.clone();
+        turns.acquire_many_owned(AT_ONCE as u32).await.unwrap()
+    }
+
+    /// Runs `read` once a report may start.
+    async fn in_turn<T, F>(&self, read: impl FnOnce(Arc<Backend>) -> F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, StoreError>> + Send + 'static,
+    {
         // Before any call to the database, so that a report that waits holds
         // no connection.
         let turn = self.reports.clone().acquire_owned();
@@ -33,15 +84,12 @@ impl Store {
         // So that a request that has just ended shows. A report of what is
         // stored is still given when that takes too long.
         self.flush(FLUSH_WAIT).await;
-        let backend = self.backend.clone();
+        let read = read(self.backend.clone());
         // In a task of its own, which keeps the turn for as long as the
         // database works, also when the caller has left.
         let report = tokio::spawn(async move {
             let _turn = turn;
-            match &*backend {
-                Backend::Sqlite(db) => db.report(by, millis(since)).await,
-                Backend::Postgres(db) => db.report(by, millis(since)).await,
-            }
+            read.await
         });
         report.await.unwrap_or_else(|error| {
             Err(match error.is_panic() {

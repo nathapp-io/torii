@@ -1,0 +1,47 @@
+//! The pages, as HTML. Text that is not written here goes through maud's
+//! escaping.
+
+pub(super) mod accounts;
+mod figures;
+pub(super) mod forms;
+mod layout;
+pub(super) mod project;
+pub(super) mod projects;
+mod sign_in;
+mod tables;
+pub(super) mod usage;
+
+use axum::http::StatusCode;
+use axum::response::Html;
+use maud::html;
+
+pub(super) use sign_in::{no_session, sign_in, signed_out, used_link};
+
+/// Why a request was not done.
+pub(super) fn refused(status: StatusCode) -> (StatusCode, Html<String>) {
+    let why = match status {
+        StatusCode::BAD_REQUEST => "That form could not be read.",
+        StatusCode::FORBIDDEN => "This request was not made from torii's own page.",
+        StatusCode::NOT_FOUND => "There is no such page.",
+        StatusCode::METHOD_NOT_ALLOWED => "That method is not allowed.",
+        StatusCode::CONFLICT => {
+            "This form was already sent, or is too old. Nothing was changed by sending it again."
+        }
+        StatusCode::PAYLOAD_TOO_LARGE => "The request is too large.",
+        StatusCode::REQUEST_TIMEOUT => "The request took too long to arrive. Nothing was changed.",
+        _ => "Something went wrong.",
+    };
+    // Sent twice, the reply shown is the second one, not the one with the key.
+    let lost = status == StatusCode::CONFLICT;
+    let body = html! {
+        p { (why) }
+        @if lost {
+            p {
+                "If you were making or replacing a key and did not see it, "
+                "replace that key again."
+            }
+        }
+    };
+    let page = layout::card("Not done", body);
+    (status, page)
+}

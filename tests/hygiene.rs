@@ -120,6 +120,9 @@ async fn decision_route_round_trip() {
 async fn binds_loopback_by_default() {
     let config = Config::parse("").unwrap();
     assert_eq!(config.listen.to_string(), "127.0.0.1:8060");
+    // The web UI is off unless asked for, and then on loopback too.
+    assert!(!config.ui.enabled);
+    assert_eq!(config.ui.listen.to_string(), "127.0.0.1:8061");
 
     // What `serve` calls, on any free port, so that a gateway already on 8060
     // does not fail the test.

@@ -2,6 +2,7 @@
 //! request takes the one that is current when it arrives, and keeps it.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -10,8 +11,10 @@ use axum::extract::FromRef;
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
+use crate::clock::Clock;
 use crate::config::{Config, ConfigError, ProviderConfig};
 use crate::store::Account;
+use crate::ui::UiPort;
 
 /// What a request noted when it arrived, beside its config.
 #[derive(Clone, Default)]
@@ -38,12 +41,33 @@ pub struct Live {
     load: Loader,
 }
 
-/// What a reload changed, by provider id. It holds no value of the config.
+/// What a reload changed: providers by id, and what became of the UI's port.
+/// It holds no value of the config.
 #[derive(Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Changes {
     pub added: Vec<String>,
     pub changed: Vec<ChangedProvider>,
     pub removed: Vec<String>,
+    #[serde(default)]
+    pub ui: Option<UiChange>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiChange {
+    On,
+    Off,
+    Moved,
+}
+
+impl UiChange {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            UiChange::On => "on",
+            UiChange::Off => "off",
+            UiChange::Moved => "moved",
+        }
+    }
 }
 
 #[derive(PartialEq, Debug, Serialize, Deserialize)]
@@ -60,6 +84,37 @@ pub enum ReloadError {
     Config(#[from] ConfigError),
     #[error("`listen` was changed, which needs a restart; nothing was applied")]
     Listen,
+    #[error("the web UI cannot listen on {listen}: {cause}; nothing was applied")]
+    Ui {
+        listen: SocketAddr,
+        cause: std::io::Error,
+    },
+}
+
+/// A file that has been read and checked, and is not in use yet. No other one
+/// is read while this is held.
+pub struct Pending<'a> {
+    live: &'a Live,
+    config: Config,
+    _turn: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl Pending<'_> {
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Puts the file in use.
+    pub fn commit(self) -> Changes {
+        let old = self.live.current();
+        let changes = changes(&old, &self.config);
+        if changes != Changes::default() || self.config.ui != old.ui {
+            let config = self.live.config.write();
+            let mut config = config.unwrap_or_else(PoisonError::into_inner);
+            *config = Arc::new(self.config);
+        }
+        changes
+    }
 }
 
 impl Live {
@@ -79,22 +134,21 @@ impl Live {
         config.clone()
     }
 
-    /// Reads the file again and puts it in use, whole or not at all.
-    pub async fn reload(&self) -> Result<Changes, ReloadError> {
-        let _turn = self.turn.lock().await;
-        let new = self.read().await?;
-        let old = self.current();
+    /// Reads the file again and checks it. Nothing changes until it is
+    /// committed.
+    pub async fn begin(&self) -> Result<Pending<'_>, ReloadError> {
+        let turn = self.turn.lock().await;
+        let config = self.read().await?;
         // A changed one is never taken, so the one in use is still the one the
         // process started with.
-        if new.listen != old.listen {
+        if config.listen != self.current().listen {
             return Err(ReloadError::Listen);
         }
-        let changes = changes(&old, &new);
-        if changes != Changes::default() {
-            let mut config = self.config.write().unwrap_or_else(PoisonError::into_inner);
-            *config = Arc::new(new);
-        }
-        Ok(changes)
+        Ok(Pending {
+            live: self,
+            config,
+            _turn: turn,
+        })
     }
 
     /// A read that never returns leaves its thread behind, and no more: the
@@ -118,14 +172,16 @@ impl Live {
 
 /// How the providers of `new` differ from those of `old`.
 fn changes(old: &Config, new: &Config) -> Changes {
-    // Without `..`, so that a new setting cannot be left out. `listen` is the
-    // caller's to compare.
+    // Without `..`, so that a new setting cannot be left out. `listen` and
+    // `ui` are the caller's to compare.
     let Config {
         listen: _,
+        ui: _,
         providers: old,
     } = old;
     let Config {
         listen: _,
+        ui: _,
         providers: new,
     } = new;
     let missing_from = |from: &BTreeMap<String, ProviderConfig>,
@@ -142,6 +198,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         added: missing_from(old, new),
         changed: changed.collect(),
         removed: missing_from(new, old),
+        ui: None,
     }
 }
 
@@ -178,11 +235,40 @@ pub struct Gateway {
     /// Its `config` is replaced in every `AppState` taken from here.
     state: AppState,
     live: Arc<Live>,
+    ui: Arc<UiPort>,
 }
 
 impl Gateway {
+    /// With the UI's port closed.
     pub fn new(state: AppState, live: Arc<Live>) -> Gateway {
-        Gateway { state, live }
+        Gateway {
+            state,
+            live,
+            ui: Arc::default(),
+        }
+    }
+
+    pub fn ui(&self) -> &Arc<UiPort> {
+        &self.ui
+    }
+
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+        self.state.clock.clone()
+    }
+
+    /// Reads the config file again and puts it in use, whole or not at all.
+    pub async fn reload(&self) -> Result<Changes, ReloadError> {
+        let pending = self.live.begin().await?;
+        let wanted = pending.config().ui.clone();
+        // All that can fail comes before the commit.
+        let next = self.ui.prepare(&wanted).await;
+        let next = next.map_err(|cause| ReloadError::Ui {
+            listen: wanted.listen,
+            cause,
+        })?;
+        let mut changes = pending.commit();
+        changes.ui = self.ui.apply(next, self).await;
+        Ok(changes)
     }
 }
 
@@ -225,12 +311,6 @@ impl AppState {
         account: &Account,
     ) -> bool {
         self.pool.written_after(account, self.arrival.written) && self.superseded(provider)
-    }
-}
-
-impl FromRef<Gateway> for Arc<Live> {
-    fn from_ref(gateway: &Gateway) -> Arc<Live> {
-        gateway.live.clone()
     }
 }
 

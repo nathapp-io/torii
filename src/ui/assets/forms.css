@@ -1,0 +1,203 @@
+/* Forms, questions and a new key, served after content.css. */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 20px;
+  border-radius: 6px;
+  background: #b8321a;
+  color: #ffffff;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.app .plain {
+  border: 1px solid var(--edge);
+  background: var(--page);
+  color: var(--ink);
+}
+
+/* Links and buttons within a row. */
+.quiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 6px;
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.app main button.quiet {
+  background: none;
+}
+
+div.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+th.actions,
+td.actions {
+  text-align: right;
+}
+
+td.actions div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  column-gap: 6px;
+  margin-block: -11px;
+}
+
+.app main > p {
+  max-width: 62ch;
+  overflow-wrap: anywhere;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 560px;
+}
+
+.stack + .stack {
+  padding-top: 30px;
+  border-top: 1px solid var(--line);
+}
+
+fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+legend,
+.field label,
+.secret label {
+  padding: 0;
+  font-weight: 650;
+}
+
+legend {
+  margin-bottom: 8px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+input[type="text"],
+select,
+textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+}
+
+input[type="text"][aria-invalid="true"] {
+  border: 2px solid var(--red);
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+
+.option input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: #b8321a;
+}
+
+.ticks {
+  padding-left: 32px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: max-content repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 8px;
+}
+
+.grid .column {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.grid .row {
+  padding-right: 4px;
+}
+
+.grid input[type="text"] {
+  padding-inline: 8px;
+}
+
+.alert {
+  padding: 14px 18px;
+  border: 2px solid var(--red);
+  border-radius: 8px;
+}
+
+.alert a {
+  color: var(--ink);
+}
+
+.secret {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 640px;
+  padding: 20px;
+  border-radius: 8px;
+  background: var(--tint);
+}
+
+.secret textarea {
+  resize: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+
+/* A stacked row holds its links and buttons under what it says. */
+@container (max-width: 620px) {
+  td.actions {
+    display: block;
+    text-align: left;
+  }
+
+  td.actions::before {
+    content: none;
+  }
+
+  td.actions div {
+    justify-content: flex-start;
+    margin: 4px 0 0 -6px;
+  }
+}

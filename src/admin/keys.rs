@@ -64,6 +64,11 @@ async fn project_providers(
 }
 
 pub(super) async fn list(State(state): State<AppState>) -> Result<Json<Vec<KeyInfo>>, ApiError> {
+    keys(&state).await.map(Json)
+}
+
+/// The keys that are not deleted.
+pub(crate) async fn keys(state: &AppState) -> Result<Vec<KeyInfo>, ApiError> {
     let mut listed = Vec::new();
     for key in state.store.key_listing().await? {
         listed.push(KeyInfo {
@@ -75,7 +80,7 @@ pub(super) async fn list(State(state): State<AppState>) -> Result<Json<Vec<KeyIn
             project: key.project,
         });
     }
-    Ok(Json(listed))
+    Ok(listed)
 }
 
 pub(super) async fn edit(

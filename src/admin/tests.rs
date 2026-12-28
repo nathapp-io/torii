@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
 
-use super::ApiError;
+use super::{ApiError, UsageRow};
 use crate::store::StoreError;
 
 mod leaving;
@@ -35,4 +35,14 @@ fn a_secret_that_cannot_be_stored_or_used_is_a_conflict() {
         assert_eq!(error.status, StatusCode::CONFLICT, "{message}");
         assert_eq!(error.message, message);
     }
+}
+
+/// A newer command may ask a gateway that is older than it.
+#[test]
+fn an_older_answer_still_reads() {
+    let answer = r#"{"group":"ci","requests":2,"tokens":20,"cost_usd":0.5,"unknown_usage":0}"#;
+
+    let row: UsageRow = serde_json::from_str(answer).unwrap();
+
+    assert_eq!((row.counted, row.unpriced), (0, 0));
 }

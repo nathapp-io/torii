@@ -15,6 +15,7 @@ use url::{Host, Url};
 use crate::wire::Wire;
 
 const DEFAULT_PORT: u16 = 8060;
+const DEFAULT_UI_PORT: u16 = 8061;
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
 const USER_AGENT_MAX_CHARS: usize = 128;
 /// 1 MB, far more than a config needs.
@@ -37,6 +38,10 @@ pub enum ConfigError {
     Syntax(String),
     #[error("invalid config: `listen` must be an address such as 127.0.0.1:8060")]
     Listen,
+    #[error("invalid config: `ui.listen` must be a loopback address such as 127.0.0.1:8061")]
+    UiListen,
+    #[error("invalid config: `ui.listen` and `listen` must use different ports")]
+    UiPort,
     #[error("invalid config: provider id `{0}` must match ^[a-z0-9][a-z0-9-]*$")]
     ProviderId(String),
     #[error("invalid config: provider `{provider}`: `{field}` {reason}")]
@@ -88,9 +93,17 @@ pub struct ProviderConfig {
     pub prices: HashMap<String, Price>,
 }
 
+/// The web UI's own port, which is off unless enabled.
+#[derive(Clone, PartialEq, Debug)]
+pub struct UiConfig {
+    pub enabled: bool,
+    pub listen: SocketAddr,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub listen: SocketAddr,
+    pub ui: UiConfig,
     pub providers: BTreeMap<String, ProviderConfig>,
 }
 
@@ -99,7 +112,17 @@ pub struct Config {
 struct RawConfig {
     listen: Option<String>,
     #[serde(default)]
+    ui: RawUi,
+    #[serde(default)]
     providers: BTreeMap<String, RawProvider>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUi {
+    #[serde(default)]
+    enabled: bool,
+    listen: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,12 +150,17 @@ impl Config {
             Some(value) => value.parse().map_err(|_| ConfigError::Listen)?,
             None => SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)),
         };
+        let ui = ui(raw.ui, listen)?;
         let providers = raw
             .providers
             .into_iter()
             .map(|(id, raw)| Ok((id.clone(), provider(id, raw)?)))
             .collect::<Result<_, ConfigError>>()?;
-        Ok(Config { listen, providers })
+        Ok(Config {
+            listen,
+            ui,
+            providers,
+        })
     }
 }
 
@@ -187,6 +215,28 @@ fn without_value(message: &str) -> String {
         Some((_, expected)) => format!("wrong type or value, expected {expected}"),
         None => "wrong type or value".to_string(),
     }
+}
+
+/// A written address must be loopback also while the UI is off. The port is
+/// compared only when it is on: a gateway on the UI's default port must not
+/// stop loading over a UI it never turned on.
+fn ui(raw: RawUi, gateway: SocketAddr) -> Result<UiConfig, ConfigError> {
+    let listen: SocketAddr = match raw.listen {
+        Some(value) => value.parse().map_err(|_| ConfigError::UiListen)?,
+        None => SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_UI_PORT)),
+    };
+    if !listen.ip().is_loopback() {
+        return Err(ConfigError::UiListen);
+    }
+    // Some systems let a port be bound twice when one of the two is on every
+    // address. Port 0 is a different one each time.
+    if raw.enabled && listen.port() != 0 && listen.port() == gateway.port() {
+        return Err(ConfigError::UiPort);
+    }
+    Ok(UiConfig {
+        enabled: raw.enabled,
+        listen,
+    })
 }
 
 fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError> {

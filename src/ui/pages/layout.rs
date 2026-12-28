@@ -1,0 +1,268 @@
+//! What every page is made in: for who is signed in a side list of the
+//! projects with the page beside it, and else a small card in the middle.
+
+use std::sync::Arc;
+
+use axum::extract::FromRef;
+use axum::response::{Html, IntoResponse, Response};
+use maud::{DOCTYPE, Html as Markup, html};
+
+use super::figures::{Use, bar, count, rules};
+use crate::AppState;
+use crate::admin::{self, ApiError, KeyInfo, ProjectInfo};
+use crate::limits::{Metric, Window};
+use crate::store::Scope;
+use crate::ui::App;
+use crate::ui::numbers::Numbers;
+use crate::ui::signed_in::SignedIn;
+
+/// The entry of the side list that is being shown.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Current<'a> {
+    AllProjects,
+    Project(&'a str),
+    NewProject,
+    Accounts,
+    Usage,
+    /// A page that is none of them.
+    Nothing,
+}
+
+/// What a signed-in page reads before its numbers.
+pub(super) struct Listed {
+    pub state: AppState,
+    pub projects: Vec<ProjectInfo>,
+    pub keys: Vec<KeyInfo>,
+}
+
+impl Listed {
+    pub async fn read(app: &App) -> Result<Listed, Response> {
+        let state = AppState::from_ref(&app.gateway);
+        let listed = async {
+            let projects = admin::projects(&state).await?;
+            Ok::<_, ApiError>((projects, admin::keys(&state).await?))
+        };
+        match listed.await {
+            Ok((projects, keys)) => Ok(Listed {
+                state,
+                projects,
+                keys,
+            }),
+            Err(error) => Err(failed(&error)),
+        }
+    }
+
+    pub async fn numbers(&self, app: &App) -> Arc<Numbers> {
+        app.numbers.numbers(&self.state, self.windows()).await
+    }
+
+    /// `numbers` for a page that must not wait for them.
+    pub fn numbers_at_hand(&self, app: &App) -> Arc<Numbers> {
+        app.numbers.at_hand(self.state.clock.now())
+    }
+
+    /// Today, and every window that some limit counts in.
+    fn windows(&self) -> Vec<Window> {
+        let limits = self.projects.iter().map(|project| &project.limits);
+        let limits = limits.chain(self.keys.iter().map(|key| &key.limits));
+        let mut windows = vec![Window::Day];
+        for rule in limits.filter_map(|texts| rules(texts)).flatten() {
+            if !windows.contains(&rule.window) {
+                windows.push(rule.window);
+            }
+        }
+        windows
+    }
+}
+
+/// Without the listings there is no side list to show.
+fn failed(error: &ApiError) -> Response {
+    let page = card("Not shown", html! { p { (error.message()) } });
+    (error.status(), page).into_response()
+}
+
+/// What the side list is made from.
+pub(super) struct View<'a> {
+    /// `/s/<path>`
+    pub base: &'a str,
+    /// For the forms of one page: whichever is sent leads to a new page.
+    pub token: String,
+    /// What the change that led here had to say.
+    notices: Vec<String>,
+    pub listed: &'a Listed,
+    pub numbers: &'a Numbers,
+    current: Current<'a>,
+}
+
+impl<'a> View<'a> {
+    pub fn new(
+        signed: &'a SignedIn,
+        listed: &'a Listed,
+        numbers: &'a Numbers,
+        current: Current<'a>,
+    ) -> View<'a> {
+        View {
+            base: &signed.base,
+            token: signed.sessions.form_token(&signed.session),
+            notices: signed.sessions.take_notices(&signed.session),
+            listed,
+            numbers,
+            current,
+        }
+    }
+
+    pub fn today(&self, scope: Scope) -> String {
+        let used = self.numbers.used(scope, Window::Day, Metric::Requests);
+        used.map_or("-".to_string(), count)
+    }
+}
+
+/// A signed-in page. The side list is in it twice: beside the page on a wide
+/// screen, and under a menu on a narrow one.
+pub(super) fn page(view: &View, title: &str, body: Markup) -> Html<String> {
+    let inside = html! {
+        a class="skip" href="#content" { "Skip to content" }
+        header class="top" {
+            (brand(view))
+            details class="menu" {
+                summary { "Menu" }
+                (side_list(view))
+            }
+        }
+        header class="side" {
+            (brand(view))
+            (side_list(view))
+        }
+        main id="content" {
+            @if !view.notices.is_empty() {
+                div class="notice" role="status" {
+                    @for notice in &view.notices {
+                        p { (notice) }
+                    }
+                }
+            }
+            (body)
+        }
+    };
+    Html(document(title, "app", inside).into_string())
+}
+
+fn brand(view: &View) -> Markup {
+    html! {
+        a class="brand" href={ (view.base) "/" } { (mark()) "torii" }
+    }
+}
+
+/// `aria-current` of an entry.
+fn current(view: &View, entry: Current) -> Option<&'static str> {
+    (view.current == entry).then_some("page")
+}
+
+fn side_list(view: &View) -> Markup {
+    let base = view.base;
+    html! {
+        nav aria-label="Projects" {
+            p class="caption" { "Requests today" }
+            @for project in &view.listed.projects {
+                (entry(view, project))
+            }
+            a class="add" href={ (base) "/new-project" }
+                aria-current=[current(view, Current::NewProject)] {
+                "New project"
+            }
+        }
+        nav aria-label="Other pages" {
+            a href={ (base) "/" } aria-current=[current(view, Current::AllProjects)] {
+                "All projects"
+            }
+            a href={ (base) "/accounts" } aria-current=[current(view, Current::Accounts)] {
+                "Accounts"
+            }
+            a href={ (base) "/usage" } aria-current=[current(view, Current::Usage)] {
+                "Usage"
+            }
+            form method="post" action={ (base) "/sign-out" } {
+                input type="hidden" name="token" value=(view.token);
+                button type="submit" { "Sign out" }
+            }
+        }
+    }
+}
+
+/// A project of the side list: its requests today, and a bar for the fullest
+/// of its shared limits.
+fn entry(view: &View, project: &ProjectInfo) -> Markup {
+    let scope = Scope::Project(project.id);
+    let limits = rules(&project.limits).unwrap_or_default();
+    let daily = limits
+        .iter()
+        .find(|rule| rule.window == Window::Day && rule.metric == Metric::Requests);
+    let shown = daily.map_or_else(
+        || view.today(scope),
+        |rule| {
+            let today = Use::read(rule, scope, view.numbers);
+            format!("{} / {}", today.used, today.ceiling)
+        },
+    );
+    let fullest = limits
+        .iter()
+        .map(|rule| Use::read(rule, scope, view.numbers))
+        // An empty bar would read as nothing spent.
+        .filter(|used| !used.unpriced)
+        .filter_map(|used| used.percent)
+        .max_by(f64::total_cmp);
+    let name = project.name.as_str();
+    html! {
+        a class="project" href={ (view.base) "/projects/" (name) }
+            aria-current=[current(view, Current::Project(name))] {
+            span class="line" {
+                span class="name" { (name) }
+                " "
+                span class="count" { (shown) }
+            }
+            @if let Some(percent) = fullest {
+                (bar(percent, Some(&format!("fullest limit {percent:.0}% used"))))
+            }
+        }
+    }
+}
+
+pub(super) fn card(title: &str, body: Markup) -> Html<String> {
+    let inside = html! {
+        main class="card" {
+            p class="brand" { (mark()) "torii" }
+            h1 { (title) }
+            (body)
+        }
+    };
+    Html(document(title, "lone", inside).into_string())
+}
+
+fn document(title: &str, kind: &str, body: Markup) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (title) " - torii" }
+                link rel="icon" type="image/svg+xml" href="/assets/icon.svg";
+                link rel="stylesheet" href="/assets/app.css";
+                script src="/assets/app.js" defer {}
+            }
+            body class=(kind) { (body) }
+        }
+    }
+}
+
+/// A gate: two beams on two posts.
+fn mark() -> Markup {
+    html! {
+        svg class="mark" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" {
+            path d="M2 4q14 4 28 0v5q-14 3-28 0z" {}
+            rect x="5" y="13" width="22" height="3" {}
+            rect x="8" y="9" width="4" height="21" {}
+            rect x="20" y="9" width="4" height="21" {}
+        }
+    }
+}
