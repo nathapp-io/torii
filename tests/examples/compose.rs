@@ -1,7 +1,6 @@
 //! The Docker Compose example: its configs and its script.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -92,9 +91,10 @@ impl ComposeExample {
         let example = tempfile::TempDir::new().unwrap();
         let standins = tempfile::TempDir::new().unwrap();
         let bin = tempfile::TempDir::new().unwrap();
-        let replace = example.path().join("replace.sh");
-        fs::write(&replace, compose_file("replace.sh")).unwrap();
-        fs::set_permissions(&replace, fs::Permissions::from_mode(0o755)).unwrap();
+        script(
+            &example.path().join("replace.sh"),
+            &compose_file("replace.sh"),
+        );
         fs::write(example.path().join("compose.yaml"), "").unwrap();
         fs::write(
             example.path().join(".env"),

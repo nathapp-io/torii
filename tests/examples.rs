@@ -7,10 +7,10 @@ mod compose;
 mod kubernetes;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime};
 
 use torii::config::Config;
@@ -197,9 +197,22 @@ impl Example {
     }
 }
 
+/// Writes an executable script, from a process of its own. The tests run side by
+/// side in one process: a child that another test starts while this one has the
+/// script open for writing inherits the open file for a moment, and Linux then
+/// refuses to run the script ("Text file busy").
 fn script(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut writer = Command::new("sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    stdin.write_all(body.as_bytes()).unwrap();
+    drop(stdin);
+    let status = writer.wait().unwrap();
+    assert!(status.success(), "cannot write {}", path.display());
 }
 
 /// A file of the repository, named from its root.
