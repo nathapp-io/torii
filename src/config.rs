@@ -14,9 +14,11 @@ use url::{Host, Url};
 
 use crate::wire::Wire;
 
+mod chatgpt;
 mod proxies;
 mod stop;
 mod ui;
+pub use chatgpt::ChatGptConfig;
 pub use proxies::TrustedProxies;
 pub use stop::StopConfig;
 pub use ui::UiConfig;
@@ -52,6 +54,8 @@ pub enum ConfigError {
     Stop(&'static str, &'static str),
     #[error("invalid config: `trusted_proxies` must be addresses or networks, no host bits set")]
     TrustedProxies,
+    #[error("invalid config: `{0}` {1}")]
+    ChatGpt(&'static str, &'static str),
     #[error("invalid config: provider id `{0}` must match ^[a-z0-9][a-z0-9-]*$")]
     ProviderId(String),
     #[error("invalid config: provider `{provider}`: `{field}` {reason}")]
@@ -76,6 +80,7 @@ pub enum AuthStyle {
     Bearer,
     XApiKey,
     Header(String),
+    ChatGpt,
     None,
 }
 
@@ -109,6 +114,7 @@ pub struct Config {
     pub ui: UiConfig,
     pub stop: StopConfig,
     pub trusted_proxies: TrustedProxies,
+    pub chatgpt: ChatGptConfig,
     pub providers: BTreeMap<String, ProviderConfig>,
 }
 
@@ -120,6 +126,7 @@ struct RawConfig {
     ui: ui::RawUi,
     stop: Option<stop::RawStop>,
     trusted_proxies: Option<Vec<String>>,
+    chatgpt: Option<chatgpt::RawChatGpt>,
     #[serde(default)]
     providers: BTreeMap<String, RawProvider>,
 }
@@ -152,6 +159,7 @@ impl Config {
         let ui = ui::read(raw.ui, listen)?;
         let stop = stop::read(raw.stop)?;
         let trusted_proxies = proxies::read(raw.trusted_proxies)?;
+        let chatgpt = chatgpt::read(raw.chatgpt)?;
         let providers = raw
             .providers
             .into_iter()
@@ -162,6 +170,7 @@ impl Config {
             ui,
             stop,
             trusted_proxies,
+            chatgpt,
             providers,
         })
     }
@@ -268,7 +277,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         Some(value) => auth_style(value).ok_or_else(|| {
             invalid(
                 "auth",
-                "must be mirror, bearer, x-api-key, header:<name> or none",
+                "must be mirror, bearer, x-api-key, header:<name>, chatgpt or none",
             )
         })?,
     };
@@ -345,6 +354,7 @@ fn auth_style(value: &str) -> Option<AuthStyle> {
         "mirror" => Some(AuthStyle::Mirror),
         "bearer" => Some(AuthStyle::Bearer),
         "x-api-key" => Some(AuthStyle::XApiKey),
+        "chatgpt" => Some(AuthStyle::ChatGpt),
         "none" => Some(AuthStyle::None),
         _ => value
             .strip_prefix("header:")

@@ -4,16 +4,33 @@ use super::master::Under;
 use super::{Backend, Store, StoreError};
 
 pub(super) const API_KEY_KIND: &str = "api_key";
+pub(super) const CHATGPT_KIND: &str = "chatgpt";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The kind a reply that does not name one is taken as: a gateway older than
+/// ChatGPT accounts has only `api_key` ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AccountKind {
+    #[default]
     ApiKey,
+    ChatGpt,
 }
 
 impl AccountKind {
     /// The kind a backend stores as `name`.
     pub(super) fn from_name(name: &str) -> Option<AccountKind> {
-        (name == API_KEY_KIND).then_some(AccountKind::ApiKey)
+        match name {
+            API_KEY_KIND => Some(AccountKind::ApiKey),
+            CHATGPT_KIND => Some(AccountKind::ChatGpt),
+            _ => None,
+        }
+    }
+
+    /// How an operator gives an account of this kind a secret.
+    pub fn without_secret(self) -> &'static str {
+        match self {
+            AccountKind::ApiKey => "give it one with `torii account replace`",
+            AccountKind::ChatGpt => "sign in with `torii account login`",
+        }
     }
 }
 

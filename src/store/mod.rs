@@ -10,6 +10,7 @@ mod outage;
 mod postgres;
 mod projects;
 mod queue;
+mod refreshes;
 mod reports;
 mod reset;
 mod sessions;
@@ -95,6 +96,9 @@ pub enum StoreError {
     DuplicateAccount,
     #[error("no such account")]
     NoSuchAccount,
+    /// A secret of another kind was to replace a `chatgpt` account's.
+    #[error("that account is a ChatGPT sign-in")]
+    ChatGptAccount,
     #[error("no such key")]
     NoSuchKey,
     #[error("provider `{0}` is not allowed in that project")]
@@ -125,8 +129,8 @@ pub enum StoreError {
     NoTables,
     #[error("the database gave no answer to the commit, so the change may have been made")]
     CommitUnanswered,
-    #[error("the account has no secret; give it one with `torii account replace`")]
-    NoSecret,
+    #[error("the account has no secret; {}", .0.without_secret())]
+    NoSecret(AccountKind),
     #[error("the new order must name each of the provider's accounts exactly once")]
     AccountOrder,
     #[error("stored provider list is not valid")]

@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 
 use super::{ApiError, UsageRow};
-use crate::store::StoreError;
+use crate::store::{AccountKind, StoreError};
 
 mod leaving;
 
@@ -27,7 +27,11 @@ fn a_report_that_got_no_turn_is_told_to_come_back() {
 
 #[test]
 fn a_secret_that_cannot_be_stored_or_used_is_a_conflict() {
-    for error in [StoreError::MasterKeyChanged, StoreError::NoSecret] {
+    for error in [
+        StoreError::MasterKeyChanged,
+        StoreError::NoSecret(AccountKind::ApiKey),
+        StoreError::NoSecret(AccountKind::ChatGpt),
+    ] {
         let message = error.to_string();
 
         let error = ApiError::from(error);

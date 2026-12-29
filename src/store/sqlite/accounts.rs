@@ -4,7 +4,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::{Sqlite, check, duplicate_or};
-use crate::store::accounts::{API_KEY_KIND, check_order};
+use crate::store::accounts::{API_KEY_KIND, CHATGPT_KIND, check_order};
 use crate::store::master::Under;
 use crate::store::{Account, AccountKind, StoreError};
 
@@ -50,11 +50,19 @@ impl Sqlite {
             check::allow(&tx, &under)?;
             let changed = tx.execute(
                 "UPDATE accounts SET secret = ?2, enabled = 1, disabled_reason = NULL
-                 WHERE id = ?1",
-                params![id, secret],
+                 WHERE id = ?1 AND kind <> ?3",
+                params![id, secret, CHATGPT_KIND],
             )?;
             if changed == 0 {
-                return Err(StoreError::NoSuchAccount);
+                let kind: Option<String> = tx
+                    .query_row("SELECT kind FROM accounts WHERE id = ?1", [id], |row| {
+                        row.get(0)
+                    })
+                    .optional()?;
+                return Err(match kind {
+                    Some(_) => StoreError::ChatGptAccount,
+                    None => StoreError::NoSuchAccount,
+                });
             }
             tx.commit()?;
             Ok(())
@@ -109,9 +117,15 @@ impl Sqlite {
                  WHERE id = ?1 AND (NOT ?2 OR length(secret) > 0)",
                 params![id, enabled, reason],
             )?;
-            let exists = "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)";
-            if changed == 0 && enabled && conn.query_row(exists, [id], |row| row.get(0))? {
-                return Err(StoreError::NoSecret);
+            if changed == 0 && enabled {
+                let kind: Option<AccountKind> = conn
+                    .query_row("SELECT kind FROM accounts WHERE id = ?1", [id], |row| {
+                        row.get(0)
+                    })
+                    .optional()?;
+                if let Some(kind) = kind {
+                    return Err(StoreError::NoSecret(kind));
+                }
             }
             Ok(changed > 0)
         })

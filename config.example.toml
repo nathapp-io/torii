@@ -27,13 +27,21 @@ listen = "127.0.0.1:8060"
 # listen = "127.0.0.1:8061"
 # allow_non_loopback = false # true permits 0.0.0.0 or [::] only
 
+# ChatGPT sign-in for providers with auth = "chatgpt". No client id is shipped:
+# set your own. OpenAI may restrict this sign-in to its own tools. `issuer` is
+# https by default, and plain http is accepted only to a loopback host.
+# [chatgpt]
+# client_id = "example-client-id"  # 1 to 128 visible ASCII, no space
+# issuer = "https://auth.openai.com"  # the default
+
 # Each table is one provider, served at /p/<id>/... . Ids use a-z, 0-9 and "-".
 [providers.opencode-go]
 base_url = "https://example.test/zen/go/v1"
 # Optional settings, shown with their defaults:
 # wire = "auto"              # auto | anthropic-messages | openai-chat |
 #                            # openai-responses | opaque
-# auth = "mirror"            # mirror | bearer | x-api-key | header:<name> | none
+# auth = "mirror"            # mirror | bearer | x-api-key | header:<name> |
+#                            # chatgpt | none
 # idle_timeout_secs = 600    # cut a reply that stays silent this long
 # allow_insecure_http = false  # http is otherwise for loopback hosts only
 # Unset by default. When set, torii overwrites the caller's user-agent with it

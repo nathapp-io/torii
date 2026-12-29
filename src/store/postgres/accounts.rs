@@ -5,7 +5,7 @@ use sqlx::postgres::{PgConnection, PgRow};
 
 use super::errors::duplicate_or;
 use super::{Postgres, begin, check};
-use crate::store::accounts::{API_KEY_KIND, check_order};
+use crate::store::accounts::{API_KEY_KIND, CHATGPT_KIND, check_order};
 use crate::store::master::Under;
 use crate::store::{Account, AccountKind, StoreError};
 
@@ -57,14 +57,23 @@ impl Postgres {
                 check::allow(&mut tx, &under).await?;
                 let done = sqlx::query(
                     "UPDATE accounts SET secret = $2, enabled = TRUE, disabled_reason = NULL
-                     WHERE id = $1",
+                     WHERE id = $1 AND kind <> $3",
                 )
                 .bind(id)
                 .bind(secret)
+                .bind(CHATGPT_KIND)
                 .execute(&mut *tx)
                 .await?;
                 if done.rows_affected() == 0 {
-                    return Err(StoreError::NoSuchAccount);
+                    let kind =
+                        sqlx::query_scalar::<_, String>("SELECT kind FROM accounts WHERE id = $1")
+                            .bind(id)
+                            .fetch_optional(&mut *tx)
+                            .await?;
+                    return Err(match kind {
+                        Some(_) => StoreError::ChatGptAccount,
+                        None => StoreError::NoSuchAccount,
+                    });
                 }
                 tx.commit().await?;
                 Ok(())
@@ -129,10 +138,15 @@ impl Postgres {
                 .execute(&mut *conn)
                 .await?;
                 let changed = done.rows_affected() > 0;
-                let exists = "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1)";
-                let exists = sqlx::query_scalar(exists).bind(id);
-                if !changed && enabled && exists.fetch_one(conn).await? {
-                    return Err(StoreError::NoSecret);
+                if !changed && enabled {
+                    let kind =
+                        sqlx::query_scalar::<_, String>("SELECT kind FROM accounts WHERE id = $1")
+                            .bind(id)
+                            .fetch_optional(conn)
+                            .await?;
+                    if let Some(kind) = kind.as_deref().and_then(AccountKind::from_name) {
+                        return Err(StoreError::NoSecret(kind));
+                    }
                 }
                 Ok(changed)
             })
@@ -198,7 +212,7 @@ impl Postgres {
 
 /// A transaction that holds the provider's accounts against every other one
 /// that adds to or reorders them.
-async fn lock_accounts<'c>(
+pub(super) async fn lock_accounts<'c>(
     conn: &'c mut PgConnection,
     provider: &str,
 ) -> Result<sqlx::Transaction<'c, sqlx::Postgres>, StoreError> {

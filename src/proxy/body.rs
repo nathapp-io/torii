@@ -83,6 +83,11 @@ impl RequestBody {
         Ok(RequestBody::Replayable { bytes, length })
     }
 
+    /// Whether the body can go to the same account a second time.
+    pub(super) fn can_resend(&self) -> bool {
+        matches!(self, RequestBody::Replayable { .. } | RequestBody::Absent)
+    }
+
     pub(super) fn is_spent(&self) -> bool {
         matches!(self, RequestBody::Spent)
     }

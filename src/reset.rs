@@ -233,7 +233,8 @@ impl Found {
         let others = match self.losing.is_empty() {
             true => "",
             false => {
-                "; `torii account replace` gives an account whose secret cannot be opened a new one"
+                "; `torii account replace` gives an account whose secret cannot be opened a new \
+                 one, and `torii account login` signs in again to a ChatGPT account"
             }
         };
         anyhow::bail!(

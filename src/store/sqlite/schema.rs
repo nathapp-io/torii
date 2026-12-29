@@ -79,6 +79,13 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
     ALTER TABLE gateway_keys ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX gateway_keys_by_project ON gateway_keys (project_id);
     UPDATE meta SET value = '5' WHERE name = 'oldest_compatible';",
+    // 6: who may refresh an account's tokens now, and until when (ms). Only
+    // adds, so `oldest_compatible` stays 5.
+    "CREATE TABLE refresh_claims (
+        account_id INTEGER PRIMARY KEY,
+        holder     TEXT    NOT NULL,
+        until      INTEGER NOT NULL
+    );",
 ];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {

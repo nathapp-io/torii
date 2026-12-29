@@ -182,6 +182,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         ui: _,
         stop: old_stop,
         trusted_proxies: old_proxies,
+        chatgpt: old_chatgpt,
         providers: old,
     } = old;
     let Config {
@@ -189,6 +190,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         ui: _,
         stop: new_stop,
         trusted_proxies: new_proxies,
+        chatgpt: new_chatgpt,
         providers: new,
     } = new;
     let missing_from = |from: &BTreeMap<String, ProviderConfig>,
@@ -204,6 +206,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
     let settings = [
         ("stop", old_stop != new_stop),
         ("trusted_proxies", old_proxies != new_proxies),
+        ("chatgpt", old_chatgpt != new_chatgpt),
     ];
     Changes {
         added: missing_from(old, new),

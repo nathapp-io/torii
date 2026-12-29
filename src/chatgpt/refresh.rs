@@ -1,0 +1,273 @@
+//! Refreshing a sign-in's tokens before they end. There is one refresh per
+//! account in an instance at a time, and one across instances through a claim
+//! in the database. A refresh runs in a task of its own, so a caller who leaves
+//! does not end it.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::{Notify, watch};
+
+use super::tokens::ChatGptTokens;
+use crate::AppState;
+use crate::pool::Taken;
+
+/// Tokens with no more life than this are refreshed before they are used.
+const MIN_LIFE_SECS: i64 = 5 * 60;
+/// How long a claim gives one holder the right to refresh.
+const CLAIM_FOR: Duration = Duration::from_secs(90);
+/// How often a refresh whose claim another instance has looks again.
+const WAIT_STEP: Duration = Duration::from_millis(250);
+/// How long it looks before it gives up for now.
+const WAIT_FOR: Duration = Duration::from_secs(30);
+/// How often a write of new tokens that failed is tried again.
+const WRITE_STEP: Duration = Duration::from_secs(1);
+/// How long it is tried before the new tokens are dropped.
+const WRITE_FOR: Duration = Duration::from_secs(30);
+/// How long no other refresh of a secret is tried after one failed for now.
+const NO_RETRY_FOR: Duration = Duration::from_secs(30);
+/// How many times a request judges an account's tokens anew.
+const MAX_REJUDGED: u32 = 2;
+
+const UNOPENED_SECRET: &str = "stored secret could not be opened";
+const UNUSABLE_TOKENS: &str = "stored sign-in is not usable";
+const ENDED: &str = "the sign-in has ended; run `torii account login`";
+
+/// What a request does with an account's tokens.
+pub(crate) enum Pick {
+    /// Send these, read from this sealed secret.
+    Use(ChatGptTokens, Vec<u8>, Taken),
+    /// Go on to the next account.
+    Next,
+    /// The tokens ran out and could not be renewed for now: the account rests
+    /// and the next one is tried.
+    Rest,
+}
+
+/// How a refresh ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// New tokens are stored.
+    Renewed,
+    /// The secret changed, or the account was disabled; the issuer was not
+    /// asked, or what it gave was dropped.
+    Over,
+    /// The issuer refuses for good.
+    Ended,
+    /// Nothing is known to be wrong with the sign-in.
+    FailedForNow,
+}
+
+/// What an instance remembers about its refreshes.
+#[derive(Default)]
+pub struct Refreshes {
+    running: Mutex<HashMap<i64, Running>>,
+    /// The exact sealed secrets the issuer refused for good in this process.
+    ended: Mutex<HashSet<(i64, Vec<u8>)>>,
+    /// Per account, the sealed secret a refresh failed for now from, and when
+    /// by `Clock`: no other refresh of it is tried for a while.
+    failed: Mutex<HashMap<i64, (Vec<u8>, SystemTime)>>,
+    /// Whether the end of `serve` has begun, and how many refreshes have
+    /// asked the issuer and not yet stored what it gave. One lock for both,
+    /// so a refresh either is counted before a stop or sees it.
+    asking: Mutex<Asked>,
+    asked: Notify,
+}
+
+#[derive(Default)]
+struct Asked {
+    stopping: bool,
+    count: usize,
+}
+
+struct Running {
+    /// The sealed secret it started from.
+    from: Vec<u8>,
+    done: watch::Receiver<Option<Outcome>>,
+}
+
+impl Refreshes {
+    fn running(&self) -> MutexGuard<'_, HashMap<i64, Running>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn failures(&self) -> MutexGuard<'_, HashMap<i64, (Vec<u8>, SystemTime)>> {
+        self.failed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a refresh of this secret failed for now less than 30 seconds ago.
+    pub(crate) fn held_back(&self, id: i64, from: &[u8], now: SystemTime) -> bool {
+        let failures = self.failures();
+        failures.get(&id).is_some_and(|(secret, at)| {
+            secret == from
+                && now
+                    .duration_since(*at)
+                    .is_ok_and(|since| since < NO_RETRY_FOR)
+        })
+    }
+
+    /// Remembers in this instance that the issuer refused this secret for good,
+    /// for when the database cannot record it.
+    pub(crate) fn note_ended(&self, id: i64, from: &[u8]) {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((id, from.to_vec()));
+    }
+
+    /// Whether this instance knows the secret was refused for good.
+    pub(crate) fn locally_ended(&self, id: i64, from: &[u8]) -> bool {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(id, from.to_vec()))
+    }
+
+    /// From now on no refresh asks the issuer.
+    pub fn stop(&self) {
+        self.asked().stopping = true;
+    }
+
+    fn asked(&self) -> MutexGuard<'_, Asked> {
+        self.asking.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts a refresh that is about to ask the issuer; `None` once a stop
+    /// has begun.
+    fn begin_asking(&self) -> Option<Asking<'_>> {
+        let mut asked = self.asked();
+        if asked.stopping {
+            return None;
+        }
+        asked.count += 1;
+        Some(Asking(self))
+    }
+
+    /// Waits for the refreshes that have asked the issuer to store what they
+    /// got, for at most `within`. False when some have not.
+    pub async fn settled(&self, within: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let notified = self.asked.notified();
+            if self.asked().count == 0 {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return self.asked().count == 0;
+            }
+        }
+    }
+}
+
+/// Counts a refresh that asks the issuer until it is dropped.
+struct Asking<'a>(&'a Refreshes);
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.0.asked().count -= 1;
+        self.0.asked.notify_waiters();
+    }
+}
+
+/// Forgets the running refresh, also when its task panics.
+struct Forget<'a> {
+    refreshes: &'a Refreshes,
+    id: i64,
+    /// Cleared once the entry has been removed in the normal way, so that a
+    /// later reservation of the same id is never erased.
+    armed: bool,
+}
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.refreshes.running().remove(&self.id);
+        }
+    }
+}
+
+/// Whether the tokens have more than five minutes of life at `now`.
+pub fn fresh(tokens: &ChatGptTokens, now: SystemTime) -> bool {
+    tokens.expires_at.saturating_sub(seconds(now)) > MIN_LIFE_SECS
+}
+
+pub(crate) fn seconds(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}
+
+fn millis(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+mod selection;
+pub(crate) use selection::{selected, tokens_for};
+
+/// Refreshes the account's tokens, or joins the refresh under way from the
+/// same secret. A refresh from another secret is waited for, and is `Over`.
+/// Joining, the hold after a failure and starting are one step under one lock.
+pub async fn refresh(state: &AppState, id: i64, from: &[u8], tokens: ChatGptTokens) -> Outcome {
+    let refreshes = &state.chatgpt.refreshes;
+    let (done, joined) = {
+        let mut running = refreshes.running();
+        match running.get(&id) {
+            Some(other) => (other.done.clone(), other.from == from),
+            None if refreshes.held_back(id, from, state.clock.now()) => {
+                return Outcome::FailedForNow;
+            }
+            None => {
+                let (send, done) = watch::channel(None);
+                let from = from.to_vec();
+                running.insert(
+                    id,
+                    Running {
+                        from: from.clone(),
+                        done: done.clone(),
+                    },
+                );
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let mut guard = Forget {
+                        refreshes: &state.chatgpt.refreshes,
+                        id,
+                        armed: true,
+                    };
+                    let outcome = run(&state, id, &from, tokens).await;
+                    // The hold is published before the entry goes, under the
+                    // lock that decides who starts a refresh.
+                    {
+                        let mut running = guard.refreshes.running();
+                        if outcome == Outcome::FailedForNow {
+                            let at = state.clock.now();
+                            guard.refreshes.failures().insert(id, (from.clone(), at));
+                        }
+                        running.remove(&id);
+                        guard.armed = false;
+                    }
+                    drop(guard);
+                    // Nobody may be waiting any more.
+                    let _ = send.send(Some(outcome));
+                });
+                (done, true)
+            }
+        }
+    };
+    let outcome = finished(done).await;
+    if joined { outcome } else { Outcome::Over }
+}
+
+async fn finished(mut done: watch::Receiver<Option<Outcome>>) -> Outcome {
+    match done.wait_for(Option::is_some).await {
+        Ok(outcome) => outcome.unwrap_or(Outcome::FailedForNow),
+        // The task ended without a word.
+        Err(_) => Outcome::FailedForNow,
+    }
+}
+
+mod steps;
+use steps::run;
+
+#[cfg(test)]
+mod tests;

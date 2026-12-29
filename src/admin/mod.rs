@@ -4,6 +4,7 @@
 mod accounts;
 pub mod client;
 mod keys;
+mod logins;
 mod projects;
 mod reload;
 mod report;
@@ -21,11 +22,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::Gateway;
-use crate::store::{StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
+use crate::store::{AccountKind, StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
 pub(crate) use accounts::{NO_SECRET, accounts, disable_account, enable_account, order_accounts};
 pub(crate) use keys::{
     create_key, delete_key, edit_key, keys, replace_key, set_key_enabled, set_key_limits,
 };
+pub use logins::{NewLogin, PolledLogin, StartedLogin};
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
     create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,
@@ -127,6 +129,10 @@ pub struct AccountInfo {
     /// As stored, whatever `state` says. For the web UI, not sent to the CLI.
     #[serde(skip)]
     pub enabled: bool,
+    /// For the web UI only, not sent to the CLI: a ChatGPT account is named
+    /// by provider and name rather than by id.
+    #[serde(skip)]
+    pub kind: AccountKind,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -220,7 +226,8 @@ impl From<StoreError> for ApiError {
             | StoreError::DefaultProject
             | StoreError::MasterKeyUnknown
             | StoreError::MasterKeyChanged
-            | StoreError::NoSecret => StatusCode::CONFLICT,
+            | StoreError::ChatGptAccount
+            | StoreError::NoSecret(_) => StatusCode::CONFLICT,
             StoreError::ReportTimedOut => {
                 tracing::warn!(%error, "a report ran out of time");
                 StatusCode::GATEWAY_TIMEOUT
@@ -328,6 +335,8 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/accounts/{id}/secret", put(accounts::replace))
         .route("/accounts/{id}/enable", post(accounts::enable))
         .route("/accounts/{id}/disable", post(accounts::disable))
+        .route("/logins", post(logins::start))
+        .route("/logins/{id}/poll", post(logins::poll))
         .route("/providers/{id}/order", put(accounts::order))
         .route("/status", get(report::status))
         .route("/usage", get(report::usage))

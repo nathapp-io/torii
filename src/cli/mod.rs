@@ -4,6 +4,7 @@
 
 mod account;
 mod key;
+mod login;
 mod master_key;
 mod project;
 mod reload;

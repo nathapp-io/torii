@@ -9,6 +9,7 @@ mod limit;
 mod record;
 mod slowdown;
 pub mod stream;
+mod unauthorized;
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -23,7 +24,7 @@ use tokio::time::Instant;
 
 use crate::AppState;
 use crate::auth::{KeyHeader, extract_caller_key};
-use crate::config::{ProviderConfig, WireSetting};
+use crate::config::{AuthStyle, ProviderConfig, WireSetting};
 use crate::pool::session_key;
 use crate::store::{
     FoundKey, FoundProject, GatewayKey, StoreError, UNAVAILABLE_MESSAGE, log_unavailable,
@@ -31,6 +32,7 @@ use crate::store::{
 use crate::usage::UsageTap;
 use crate::wire::{GatewayErrorKind, Wire, detect, gateway_error};
 
+pub(crate) use attempt::fits;
 use attempt::{Outbound, forwarded_headers, with_user_agent};
 use body::RequestBody;
 use forward::{filter_response_headers, normalise_rest, upstream_url};
@@ -40,6 +42,8 @@ use slowdown::DELAY;
 pub use slowdown::Slowdown;
 use stream::{Finished, tee_body};
 
+/// The only part of a ChatGPT provider that a gateway key may reach.
+const CODEX_PREFIX: &str = "/backend-api/codex/";
 const TAG_HEADER: &str = "x-torii-tag";
 const KEY_MARKER: &str = "torii_";
 /// Compared exactly: method names are case-sensitive.
@@ -152,6 +156,15 @@ pub async fn handle(
         forwardable(&head.method, head.uri.query(), &headers)?;
         let rest = rest
             .map_err(|_| Refusal::new(GatewayErrorKind::BadRequest, "the path is not allowed"))?;
+        // The access token opens the whole ChatGPT account, which a gateway
+        // key must not: only the Codex backend is reachable.
+        if provider.auth == AuthStyle::ChatGpt {
+            let url = upstream_url(&provider.base_url, &rest, None);
+            if !url.path().starts_with(CODEX_PREFIX) {
+                let message = "that path is not allowed for this provider";
+                return Err(Refusal::new(GatewayErrorKind::Forbidden, message).into());
+            }
+        }
         // Before the body is read or an account is touched.
         let project_id = project.id;
         if let Some(refused) = over_limit(&state, key.id, limits, project, wire).await? {

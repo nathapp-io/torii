@@ -10,7 +10,8 @@ use super::figures::count;
 use super::layout::{Current, Listed, View, page};
 use super::tables::{ACTIONS, button, link, table, text};
 use crate::admin::{self, AccountInfo, NO_SECRET};
-use crate::store::Totals;
+use crate::config::AuthStyle;
+use crate::store::{AccountKind, Totals};
 use crate::ui::App;
 use crate::ui::numbers::WAIT;
 use crate::ui::signed_in::SignedIn;
@@ -81,7 +82,12 @@ fn providers(
                         p class="muted" { "Enable also ends a rest." }
                     }
                 }
-                @if configured.contains_key(provider) {
+                @if configured.get(provider).is_some_and(|config| config.auth == AuthStyle::ChatGpt) {
+                    p class="command" {
+                        "To add an account, sign in with "
+                        code { "torii account login " (provider) " <name>" }
+                    }
+                } @else if configured.contains_key(provider) {
                     p class="command" {
                         "To add an account, run "
                         code { "torii account add " (provider) " <name>" }
@@ -192,7 +198,15 @@ fn state(account: &AccountInfo, now: &str) -> Markup {
         span class={ "state " (kind) } { (words) }
         @if account.state == "unreadable" {
             span class="todo muted" {
-                "Run " code { "torii account replace " (account.id) }
+                "Run "
+                code {
+                    @match account.kind {
+                        AccountKind::ChatGpt => {
+                            "torii account login " (account.provider) " " (account.name)
+                        }
+                        AccountKind::ApiKey => { "torii account replace " (account.id) }
+                    }
+                }
             }
         }
     }

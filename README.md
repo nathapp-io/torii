@@ -248,6 +248,11 @@ version, on every machine, before this one opens the database, also for the dry
 run of `torii master-key reset`: an older one left running would go on without
 knowing projects, their limits or a disabled project.
 
+A version from before ChatGPT sign-ins does not start on a database that holds
+a `chatgpt` account: it cannot read the kind. A database without such an account
+still works for it, the new table of refresh claims being ignored. Once an
+account has been signed in, the way back is the copy made before the upgrade.
+
 A version without the [Web UI](#web-ui) does not start with a `[ui]` table in
 `config.toml`, whatever it says. Remove the table before you go back to one.
 
@@ -735,7 +740,8 @@ In this order:
 7. Start torii again (the launchd service:
    `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.torii.plist`),
    and give each account the reset lists a new secret with
-   `torii account replace <id>`.
+   `torii account replace <id>`. For a ChatGPT account the reset prints
+   `torii account login <provider> <name>` instead: sign in again.
 
 Without `--discard-secrets` the command changes nothing itself, but opening the
 database may bring its schema up to date, after which an older torii refuses it.
@@ -847,6 +853,10 @@ finish_secs = 3                  # default, from 1 to 86400
 enabled = false                  # default
 listen = "127.0.0.1:8061"        # default
 
+# [chatgpt]                      # for providers with auth = "chatgpt"
+# client_id = "example-client-id"  # no default: no client id is shipped
+# issuer = "https://auth.openai.com"  # default
+
 [providers.my-provider]          # id: a-z, 0-9 and "-"
 base_url = "https://api.example.test/v1"
 wire = "auto"                    # default
@@ -870,9 +880,11 @@ cache_write = 0.6                # default 0
 | `stop.finish_secs` | How long the replies in flight have to end, counted from when the stop takes no new request. Default `3`, from `1` to `86400`. The web UI's own connections always have 3 seconds. |
 | `ui.enabled` | Whether the [Web UI](#web-ui) is served. Default `false`. |
 | `ui.listen` | The UI's address: loopback only by default, and not on the port of `listen`. `0.0.0.0` or `[::]` also works when `allow_non_loopback = true`. |
+| `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Unset by default: no client id is shipped. 1 to 128 visible ASCII characters, without a space. |
+| `chatgpt.issuer` | The issuer a ChatGPT sign-in talks to. Default `https://auth.openai.com`. `http` or `https`, no user name, password, query or fragment; plain `http` only to a loopback host, and there is no `allow_insecure_http` for it. A trailing slash makes no difference. |
 | `base_url` | Where `/p/<id>/<rest>` goes: `<base_url>/<rest>`. `http` or `https`, no credentials, query or fragment. |
 | `wire` | `auto`, `anthropic-messages`, `openai-chat`, `openai-responses` or `opaque`. `auto` reads the path: `/messages`, `/chat/completions`, `/responses`, else `opaque`. It decides how usage is read and the shape of gateway errors. |
-| `auth` | How the account secret is sent: `mirror` (the header the caller used for its key), `bearer`, `x-api-key`, `header:<name>` or `none`. |
+| `auth` | How the account secret is sent: `mirror` (the header the caller used for its key), `bearer`, `x-api-key`, `header:<name>`, `chatgpt` or `none`. |
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
 | `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body over 32 MB, which is streamed, that includes the whole upload. A reply that keeps coming has no overall deadline. |
@@ -884,6 +896,23 @@ For an Anthropic API provider, set `auth = "x-api-key"`. With the default
 `mirror`, a caller that sends its gateway key as `Authorization: Bearer` would
 make torii send the Anthropic key as Bearer too, which Anthropic rejects for API
 keys.
+
+For a provider whose accounts are ChatGPT sign-ins, set `auth = "chatgpt"`. The
+sign-in reads its settings from the `[chatgpt]` table, which is optional: the
+issuer defaults to `https://auth.openai.com` and `client_id` has no default, so
+the config loads without it. No client id is shipped with torii; set your own.
+OpenAI may restrict this sign-in to its own tools. A changed `[chatgpt]` table
+is applied by `torii reload`, which names `chatgpt` among the changed settings.
+
+Point a tool at such a provider with the gateway key as its API key and
+`http://<gateway>/p/<provider>/backend-api/codex` as its base address (with a
+`base_url` of `https://chatgpt.com`). Only paths that begin with
+`/backend-api/codex/` at the provider are forwarded; any other gets 403, because
+the access token opens the whole ChatGPT account. torii sets `authorization` and
+`chatgpt-account-id` from the account and drops the caller's own
+`chatgpt-account-id`. An account whose kind does not fit the provider's `auth`
+(after a config change) is skipped and listed as `disabled`; reload the old
+config and it serves again.
 
 ## Readiness and stopping
 
@@ -923,6 +952,11 @@ pbpaste | torii account add my-provider first
 torii account add my-provider second < secret-file
 torii account add my-provider third    # asks for it; typing is not echoed
 torii account list
+# A provider with `auth = "chatgpt"` takes a sign-in instead of a secret. torii
+# prints a code, which you enter at the address it shows; only do so for a
+# sign-in you started yourself. It needs `chatgpt.client_id` in the config, and
+# there is none shipped: give torii a sign-in of its own.
+torii account login codex first
 torii account order my-provider third second first
 torii account disable 1
 torii account enable 1        # also ends a cooldown
@@ -999,7 +1033,7 @@ reply has reached the caller.
 | Reply from the provider | Effect |
 |---|---|
 | 429 or 402 | The account rests for the provider's `retry-after` (at most 1 hour), else 5 minutes, doubling each time up to 1 hour. The next account is tried. |
-| 401 | The next account is tried. The first rests (5 minutes, doubling to 1 hour) only if a later account then succeeds. |
+| 401 | A `chatgpt` account first gets one retry (see below). The next account is tried. The first rests (5 minutes, doubling to 1 hour) only if a later account then succeeds. |
 | 403 | Passed back unchanged. Nothing else happens. |
 | 5xx, connect error, no headers within the idle timeout | The account rests 30 seconds. The next account is tried. |
 | Anything else | Passed back to the caller. |
@@ -1028,6 +1062,55 @@ only by the operator, or when its stored secret is unusable. Rest periods are
 kept in memory and end at a restart.
 
 A body larger than 32 MB is sent to one account only, with no retry.
+
+A 401 from a `chatgpt` account may mean the access token was revoked early, so
+the request is sent once more: with a newer sign-in if one has been stored, else
+after a refresh, but only when the tokens were obtained more than 10 minutes ago
+and no refresh of them failed in the last 30 seconds. The retry needs the body
+to be resendable, so a body over the size limit above, or a streamed one, is not
+retried. A retry that gets no reply rests the account. Otherwise the 401 is
+handled as for any account.
+
+### Refreshing a ChatGPT sign-in
+
+Before a request uses a `chatgpt` account, torii looks at how long its tokens
+have left. With more than 5 minutes they are used; otherwise they are refreshed
+at the issuer first, and the new tokens are stored before any request sends
+them.
+
+- One refresh of an account runs at a time. Requests that need it meanwhile wait
+  for it and use its tokens. Instances on one PostgreSQL database share a claim
+  for 90 seconds; an instance that waits for another's claim looks again every
+  250 ms for up to 30 seconds. Before asking the issuer, the holder durably
+  fences the exact stored sign-in. This fence does not expire: peers cannot
+  select its tokens or take over an unresolved issuer exchange. Ordinary claims
+  that have not reached this step still expire after 90 seconds.
+- A refresh goes on when its caller leaves.
+- A sign-in stored while a refresh is under way wins over it.
+- When the database refuses the new tokens, the write is tried again every
+  second for up to 30 seconds. After that, or when the master key has changed,
+  they are dropped and the account must be signed in again.
+- A stop waits up to 5 seconds, beside storing the last usage rows, for a
+  refresh that has asked the issuer; no refresh starts after a stop has begun.
+- When the issuer refuses the refresh for good, the sign-in has ended: torii
+  records that for every instance, disables the account and tries the next one.
+  Every forwarding path also checks process-local refusal memory against the
+  exact selected secret; this memory lasts only for this process. The shared
+  pre-issuer fence protects peers even if recording the refusal and disabling
+  both fail. Each write is tried for 30 seconds in the foreground, then any
+  unfinished writes are retried every second in the background while this
+  process lives. A replacement sign-in always wins over these writes.
+  A crash or an unreleasable fence leaves the sign-in unavailable, even after
+  database recovery; a restart does not reconcile it. The fence or refusal
+  record stays until a new sign-in replaces the secret; enabling the account
+  does not clear it. Run `torii account login <provider> <name>` to recover.
+  Requests that selected credentials before fencing may already be in flight.
+- When a refresh fails for now (the issuer cannot be reached, answers with an
+  error, or the database or another instance's claim is in the way), no other
+  refresh of the same tokens is tried for 30 seconds. Tokens that have not yet
+  expired are used as they are. Expired ones rest the account for a short
+  while and the next account is tried; if none serves the request, the caller
+  gets 502.
 
 ### Sticky sessions
 

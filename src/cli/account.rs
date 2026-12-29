@@ -16,6 +16,11 @@ pub enum AccountCommand {
         provider: String,
         name: String,
     },
+    /// Sign in with a ChatGPT account, with a code entered in a browser
+    Login {
+        provider: String,
+        name: String,
+    },
     /// Give an account a new secret, one line on stdin, and enable it
     Replace {
         id: i64,
@@ -47,6 +52,9 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
             };
             let added: AccountInfo = client.send(Method::POST, "/accounts", &new).await?;
             eprintln!("added account {}", added.id);
+        }
+        AccountCommand::Login { provider, name } => {
+            return super::login::run(provider, name, client).await;
         }
         AccountCommand::Replace { id } => {
             let new = NewSecret {

@@ -11,12 +11,16 @@ use super::Refusal;
 use super::body::{RequestBody, Streamed, unreadable};
 use super::forward::filter_request_headers;
 use super::stream::IdleTimeout;
+use super::unauthorized::{self, Call, Retry};
 use crate::AppState;
-use crate::auth::{KeyHeader, apply_credential};
+use crate::auth::{CHATGPT_ACCOUNT_ID, KeyHeader, apply_chatgpt, apply_credential};
+use crate::chatgpt::refresh;
 use crate::config::{AuthStyle, ProviderConfig};
 use crate::pool::{Outcome, SessionKey, Taken, classify_at};
-use crate::store::{Account, StoreError, log_unrecorded};
+use crate::store::{Account, AccountKind, StoreError, log_unrecorded};
 use crate::wire::GatewayErrorKind;
+
+const UNUSABLE_TOKENS: &str = "stored sign-in is not usable";
 
 const UNUSABLE_SECRET: &str = "stored secret is not usable as a header value";
 const UNOPENED_SECRET: &str = "stored secret could not be opened";
@@ -39,6 +43,10 @@ pub(super) fn forwarded_headers(provider: &ProviderConfig, mut headers: HeaderMa
     // A caller must never be able to supply the credential header itself.
     if let AuthStyle::Header(name) = &provider.auth {
         headers.remove(name.as_str());
+    }
+    // The account's own id is set later.
+    if provider.auth == AuthStyle::ChatGpt {
+        headers.remove(CHATGPT_ACCOUNT_ID);
     }
     filter_request_headers(&mut headers);
     headers.insert(
@@ -66,15 +74,48 @@ async fn credentialed(
     outbound: &Outbound<'_>,
     account: &Account,
     taken: Taken,
-) -> Result<Option<HeaderMap>, Refusal> {
+    rested: &mut bool,
+) -> Result<Option<(HeaderMap, Option<Vec<u8>>, Taken)>, Refusal> {
     let sealed = state.store.account_secret(account.id).await?;
     // No secret, which the listing says; not worth a line for every request.
     if sealed.is_empty() {
         return Ok(None);
     }
+    // Skipped, not disabled: the config may change back. Before the secret is
+    // opened, so tokens are never sent as an API key, nor a key as tokens.
+    if !fits(outbound.provider, account) {
+        return Ok(None);
+    }
     // Skipped as if it were not there. Asked after the read: an account is
     // marked before its secret is written, so a new one is not missed.
     if state.secret_is_for_elsewhere(outbound.provider, account) {
+        return Ok(None);
+    }
+    let mut headers = outbound.headers.clone();
+    if outbound.provider.auth == AuthStyle::ChatGpt {
+        // Refreshed first when they are near their end.
+        let (tokens, used, taken) =
+            match refresh::tokens_for(state, outbound.provider, account, sealed, taken).await? {
+                refresh::Pick::Use(tokens, used, taken) => (tokens, used, taken),
+                refresh::Pick::Next => return Ok(None),
+                refresh::Pick::Rest => {
+                    report(state, outbound, taken, &Outcome::Transient);
+                    *rested = true;
+                    return Ok(None);
+                }
+            };
+        if state.chatgpt.refreshes.locally_ended(account.id, &used) {
+            return Ok(None);
+        }
+        if apply_chatgpt(&mut headers, &tokens.access_token, &tokens.account_id).is_ok() {
+            return Ok(Some((headers, Some(used), taken)));
+        }
+        // Not disabled: a new sign-in may renew what is stored.
+        tracing::error!(
+            account_id = account.id,
+            reason = UNUSABLE_TOKENS,
+            "skipping the account"
+        );
         return Ok(None);
     }
     let Ok(secret) = state.master.open(&sealed) else {
@@ -85,13 +126,12 @@ async fn credentialed(
         );
         return Ok(None);
     };
-    let mut headers = outbound.headers.clone();
     let applied = String::from_utf8(secret).ok().is_some_and(|secret| {
         let auth = &outbound.provider.auth;
         apply_credential(&mut headers, auth, outbound.used, &secret).is_ok()
     });
     if applied {
-        return Ok(Some(headers));
+        return Ok(Some((headers, None, taken)));
     }
     // Enabled since this request took it, or made ready for a destination no
     // longer in use: the next one judges it anew.
@@ -111,6 +151,11 @@ async fn credentialed(
     Ok(None)
 }
 
+/// Whether the account's kind is the one the provider's `auth` takes.
+pub(crate) fn fits(provider: &ProviderConfig, account: &Account) -> bool {
+    (provider.auth == AuthStyle::ChatGpt) == (account.kind == AccountKind::ChatGpt)
+}
+
 /// Recording what happened to an account must not cost the caller the reply.
 fn log_failure(recorded: Result<(), StoreError>, provider: &str) {
     if let Err(error) = recorded {
@@ -127,7 +172,7 @@ fn report(state: &AppState, outbound: &Outbound<'_>, taken: Taken, outcome: &Out
 }
 
 /// Why an attempt brought no reply.
-enum Failure {
+pub(super) enum Failure {
     /// The caller's body broke off.
     Caller,
     /// A streamed body's upload shares the wait with the provider, so either
@@ -153,7 +198,7 @@ fn cause_chain(error: &dyn std::error::Error, host: Option<&str>) -> Option<Stri
 }
 
 /// Waits for the reply's status and headers, for at most the idle timeout.
-async fn send(
+pub(super) async fn send(
     request: RequestBuilder,
     host: Option<String>,
     idle: Duration,
@@ -211,12 +256,13 @@ pub(super) async fn run(
             break;
         }
         let taken = state.pool.taken(account.id);
-        let headers = match credentialed(state, outbound, &account, taken).await {
-            Ok(Some(headers)) => headers,
-            Ok(None) => continue,
-            // A reply in hand is not given up because the store then fails.
-            Err(refusal) => return last.ok_or(refusal),
-        };
+        let (headers, used, mut taken) =
+            match credentialed(state, outbound, &account, taken, &mut unreachable).await {
+                Ok(Some(headers)) => headers,
+                Ok(None) => continue,
+                // A reply in hand is not given up because the store then fails.
+                Err(refusal) => return last.ok_or(refusal),
+            };
         let request = state
             .http
             .request(outbound.method.clone(), outbound.url.clone())
@@ -226,9 +272,46 @@ pub(super) async fn run(
 
         let host = outbound.url.host_str().map(str::to_string);
         match send(request, host, idle, streamed, provider, account.id).await {
-            Ok(reply) => {
+            Ok(mut reply) => {
                 let now = state.clock.now();
-                let outcome = classify_at(Some(reply.status()), reply.headers(), now);
+                let mut outcome = classify_at(Some(reply.status()), reply.headers(), now);
+                if outcome == Outcome::AuthRejected && body.can_resend() {
+                    let again = match &used {
+                        Some(used) => {
+                            let call = Call {
+                                state,
+                                outbound,
+                                account: &account,
+                                idle,
+                            };
+                            unauthorized::retry(&call, used, &mut body, attempts).await
+                        }
+                        None => Ok(Retry::Stand),
+                    };
+                    match again {
+                        Ok(Retry::Stand) => {}
+                        Ok(Retry::Next) => {
+                            last = Some((reply, account.id));
+                            continue;
+                        }
+                        Ok(Retry::NoReply(again)) => {
+                            // The 401 is still the latest reply.
+                            taken = again.unwrap_or(taken);
+                            report(state, outbound, taken, &Outcome::Transient);
+                            unreachable = true;
+                            last = Some((reply, account.id));
+                            continue;
+                        }
+                        Ok(Retry::Reply(second, again)) => {
+                            taken = again.unwrap_or(taken);
+                            let now = state.clock.now();
+                            outcome = classify_at(Some(second.status()), second.headers(), now);
+                            reply = second;
+                        }
+                        // A reply in hand is not given up because the store fails.
+                        Err(_) => return Ok((reply, account.id)),
+                    }
+                }
                 report(state, outbound, taken, &outcome);
                 if outcome == Outcome::Ok && !state.superseded(outbound.provider) {
                     state.pool.confirm_rejected(&rejected);

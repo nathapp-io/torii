@@ -4,6 +4,8 @@ use super::*;
 use crate::testdb::TestDb;
 use futures_util::future::join_all;
 
+mod sign_in;
+
 async fn store_with(names: &[&str]) -> (TestDb, Store) {
     let db = TestDb::temporary().await;
     let s = db.store().await;
@@ -315,7 +317,10 @@ async fn an_account_without_a_secret_cannot_be_enabled() {
 
     let result = s.set_account_enabled(1, true, None).await;
 
-    assert!(matches!(result, Err(StoreError::NoSecret)), "{result:?}");
+    assert!(
+        matches!(result, Err(StoreError::NoSecret(AccountKind::ApiKey))),
+        "{result:?}"
+    );
     let account = s.list_accounts(None).await.unwrap().remove(0);
     assert_eq!(
         (account.enabled, account.disabled_reason.as_deref()),

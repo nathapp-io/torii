@@ -8,6 +8,8 @@ const GATEWAY_KEY_PREFIX: &str = "torii_";
 const GATEWAY_HEADER_PREFIX: &str = "x-torii-";
 const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 const X_GOOG_API_KEY: HeaderName = HeaderName::from_static("x-goog-api-key");
+/// The header that names a ChatGPT account.
+pub const CHATGPT_ACCOUNT_ID: HeaderName = HeaderName::from_static("chatgpt-account-id");
 
 /// The header a caller sent its key in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,6 +51,8 @@ pub enum CredentialError {
     UnusableSecret,
     #[error("configured credential header name is not valid")]
     BadHeaderName,
+    #[error("this provider takes a ChatGPT sign-in, not a stored secret")]
+    ChatGptSignIn,
 }
 
 /// Deliberately not `Debug`: it holds a secret.
@@ -108,6 +112,8 @@ pub fn apply_credential(
                 .map_err(|_| CredentialError::BadHeaderName)?;
             return insert_sensitive(headers, name, secret);
         }
+        // A sign-in's tokens are not applied from a stored API key.
+        AuthStyle::ChatGpt => return Err(CredentialError::ChatGptSignIn),
         AuthStyle::None => return Ok(()),
     };
     match header {
@@ -116,6 +122,25 @@ pub fn apply_credential(
             insert_sensitive(headers, header.name(), secret)
         }
     }
+}
+
+/// Sets a sign-in's two headers: the bearer token and the account's id. The
+/// caller's own `chatgpt-account-id` is replaced. On an error `headers` is
+/// left unchanged.
+pub fn apply_chatgpt(
+    headers: &mut HeaderMap,
+    access_token: &str,
+    account_id: &str,
+) -> Result<(), CredentialError> {
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {access_token}"))
+        .map_err(|_| CredentialError::UnusableSecret)?;
+    let mut account =
+        HeaderValue::from_str(account_id).map_err(|_| CredentialError::UnusableSecret)?;
+    bearer.set_sensitive(true);
+    account.set_sensitive(true);
+    headers.insert(AUTHORIZATION, bearer);
+    headers.insert(CHATGPT_ACCOUNT_ID, account);
+    Ok(())
 }
 
 fn insert_sensitive(
@@ -152,6 +177,14 @@ mod tests {
         let mut map = HeaderMap::new();
         assert_eq!(apply_credential(&mut map, &style, used, "sk-real"), Ok(()));
         map
+    }
+
+    #[test]
+    fn both_chatgpt_credential_headers_are_sensitive() {
+        let mut map = HeaderMap::new();
+        apply_chatgpt(&mut map, "access", "account").unwrap();
+        assert!(map[AUTHORIZATION].is_sensitive());
+        assert!(map[CHATGPT_ACCOUNT_ID].is_sensitive());
     }
 
     #[test]
@@ -288,6 +321,17 @@ mod tests {
             );
             assert_eq!(map, before, "{style:?}");
         }
+    }
+
+    #[test]
+    fn chatgpt_style_takes_no_stored_secret() {
+        let mut map = headers(&[("authorization", "kept")]);
+        let before = map.clone();
+
+        let applied = apply_credential(&mut map, &AuthStyle::ChatGpt, KeyHeader::Bearer, "sk-real");
+
+        assert_eq!(applied, Err(CredentialError::ChatGptSignIn));
+        assert_eq!(map, before);
     }
 
     #[test]

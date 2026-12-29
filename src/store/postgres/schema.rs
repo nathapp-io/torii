@@ -91,6 +91,13 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (provider, session)
     );
     CREATE INDEX sessions_by_use ON sessions (used_at);"#,
+    // 4: who may refresh an account's tokens now, and until when (ms). Only
+    // adds, so `oldest_compatible` stays 2.
+    r#"CREATE TABLE refresh_claims (
+        account_id BIGINT PRIMARY KEY,
+        holder     TEXT   NOT NULL,
+        until      BIGINT NOT NULL
+    );"#,
 ];
 
 /// Applies the pending steps, all in one transaction that one process at a

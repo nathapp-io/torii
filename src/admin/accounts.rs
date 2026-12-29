@@ -10,14 +10,20 @@ use super::{
     finished, id,
 };
 use crate::AppState;
+use crate::config::AuthStyle;
 use crate::pool::CoolingReason;
+use crate::proxy::fits;
 use crate::store::{Account, StoreError};
 
 const NO_SUCH_ACCOUNT: &str = "no such account";
 const UNKNOWN_PROVIDER: &str = "`provider` is not configured";
 const BY_OPERATOR: &str = "disabled by operator";
 const UNREADABLE: &str = "stored secret could not be opened";
+const NOT_FITTING: &str = "the provider's `auth` does not fit this account";
 pub(crate) const NO_SECRET: &str = "the account has no secret";
+const SIGNED_IN: &str = "a ChatGPT account is signed in with `torii account login`";
+const SIGNED_IN_AGAIN: &str =
+    "a ChatGPT account is given a new sign-in with `torii account login`, not a new secret";
 
 pub(super) async fn add(
     State(state): State<AppState>,
@@ -31,8 +37,11 @@ pub(crate) async fn add_account(
     new: NewAccount,
     by: &'static str,
 ) -> Result<AccountInfo, ApiError> {
-    if !state.config.providers.contains_key(&new.provider) {
+    let Some(provider) = state.config.providers.get(&new.provider) else {
         return Err(ApiError::not_found(UNKNOWN_PROVIDER));
+    };
+    if provider.auth == AuthStyle::ChatGpt {
+        return Err(ApiError::invalid(SIGNED_IN));
     }
     check_name("name", &new.name)?;
     check_secret(&new.secret)?;
@@ -81,7 +90,11 @@ pub(crate) async fn replace_secret(
         state
             .store
             .replace_account_secret(id, &sealed, check)
-            .await?;
+            .await
+            .map_err(|error| match error {
+                StoreError::ChatGptAccount => ApiError::invalid(SIGNED_IN_AGAIN),
+                other => ApiError::from(other),
+            })?;
         state.pool.clear(id);
         tracing::info!(account_id = id, by, "account secret replaced");
         Ok(())
@@ -113,6 +126,13 @@ pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountIn
     let (kind, until, reason) = if opens.is_none() {
         let reason = account.disabled_reason.unwrap_or_else(|| NO_SECRET.into());
         ("disabled", None, Some(reason))
+    } else if state
+        .config
+        .providers
+        .get(&account.provider)
+        .is_some_and(|provider| !fits(provider, &account))
+    {
+        ("disabled", None, Some(NOT_FITTING.to_string()))
     } else if opens == Some(false) {
         ("unreadable", None, Some(UNREADABLE.to_string()))
     } else if !account.enabled {
@@ -131,6 +151,7 @@ pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountIn
         until,
         reason,
         enabled: account.enabled,
+        kind: account.kind,
     })
 }
 

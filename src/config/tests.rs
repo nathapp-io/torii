@@ -101,6 +101,14 @@ fn rejects_unknown_wire_and_auth() {
 }
 
 #[test]
+fn an_unknown_auth_value_lists_chatgpt_among_the_allowed() {
+    let message = error_of(&provider("auth = \"basic\""));
+
+    assert!(message.contains("chatgpt"), "{message}");
+    assert!(!message.contains("basic"), "{message}");
+}
+
+#[test]
 fn listen_defaults_to_loopback_8060() {
     let c = Config::parse(&provider("")).unwrap();
     assert_eq!(c.listen, "127.0.0.1:8060".parse().unwrap());

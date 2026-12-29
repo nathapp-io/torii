@@ -33,6 +33,8 @@ pub struct TestGateway {
     pub gateway: Gateway,
     /// The config in use, as a reload replaces it.
     pub live: Arc<Live>,
+    /// The original state, for driving refreshes independently of a request.
+    pub state: AppState,
     providers_toml: String,
     server: JoinHandle<()>,
     operator: JoinHandle<()>,
@@ -125,11 +127,12 @@ impl TestGateway {
             pool: pool.clone(),
             http: http_client().unwrap(),
             slowdown: Arc::default(),
+            chatgpt: Arc::default(),
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (admin_listener, socket) = admin::socket::bind(&paths.admin_sock()).unwrap();
-        let gateway = Gateway::new(state, live.clone());
+        let gateway = Gateway::new(state.clone(), live.clone());
         let admin_app = admin::build_admin_app(gateway.clone());
         let operator = tokio::spawn(async move {
             let _socket = socket;
@@ -150,6 +153,7 @@ impl TestGateway {
             app,
             gateway,
             live,
+            state,
             providers_toml: providers_toml.to_string(),
             server,
             operator,

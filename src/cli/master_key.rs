@@ -10,6 +10,7 @@ use super::table;
 use crate::Setup;
 use crate::reset::{KeySource, Outcome, reset};
 use crate::secret::MasterKey;
+use crate::store::AccountKind;
 
 /// What a run that was not told to discard anything ends with.
 const DRY_RUN: u8 = 2;
@@ -23,7 +24,8 @@ pub enum MasterKeyCommand {
     #[command(long_about = "\
 For a lost master key. The database takes the key torii has now; each account \
 whose secret that key cannot open loses it and is disabled, and all else is \
-kept. `torii account replace` then gives each such account a new secret.
+kept. `torii account replace` then gives each such account a new secret, and \
+`torii account login` signs in again to a ChatGPT account.
 
 Stop torii first, and run this with the environment `serve` runs with. Without \
 --discard-secrets it only says what would be lost, and exits with status 2. \
@@ -158,12 +160,20 @@ fn report_done(outcome: &Outcome) {
     if outcome.accounts.is_empty() {
         return;
     }
-    eprintln!("start torii, then give each account a new secret, which is read from stdin:");
+    eprintln!("start torii, then give each account a new secret with the command shown:");
+    let clean = |text: &str| text.replace(char::is_control, "?");
     for account in &outcome.accounts {
-        // A comment, so that the line can be pasted as it is.
-        let name = format!("{} {}", account.provider, account.name);
-        let name = name.replace(char::is_control, "?");
-        println!("torii account replace {}  # {name}", account.id);
+        match account.kind {
+            AccountKind::ChatGpt => {
+                let (provider, name) = (clean(&account.provider), clean(&account.name));
+                println!("torii account login {provider} {name}");
+            }
+            // A comment, so that the line can be pasted as it is.
+            AccountKind::ApiKey => {
+                let name = clean(&format!("{} {}", account.provider, account.name));
+                println!("torii account replace {}  # {name}", account.id);
+            }
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod chatgpt;
 pub mod cli;
 pub mod clock;
 pub mod config;
@@ -32,6 +33,10 @@ mod testdb;
 #[cfg(test)]
 #[path = "../tests/common/link.rs"]
 mod testlink;
+#[cfg(test)]
+#[path = "../tests/common/upstream.rs"]
+#[allow(dead_code)]
+mod testupstream;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -65,7 +70,7 @@ const KEPT_PER_HOST: usize = 16;
 /// stops. The gateway's own waits are those of `[stop]` in the config.
 const DRAIN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long storing the last usage rows may take after that, also well inside
-/// the `ExitTimeOut`.
+/// the `ExitTimeOut`. A refresh that has asked the issuer gets as long.
 const FLUSH_DEADLINE: Duration = Duration::from_secs(5);
 
 /// What every request handler shares.
@@ -82,6 +87,8 @@ pub struct AppState {
     pub pool: Arc<Pool>,
     pub http: reqwest::Client,
     pub slowdown: Arc<proxy::Slowdown>,
+    /// What this instance remembers about ChatGPT sign-ins.
+    pub chatgpt: Arc<chatgpt::logins::ChatGptState>,
 }
 
 impl AppState {
@@ -184,6 +191,7 @@ pub async fn serve_with(
     let (rush, rushed) = watch::channel(false);
     let store = state.store.clone();
     let pool = state.pool.clone();
+    let chatgpt = state.chatgpt.clone();
     let gateway = Gateway::new(state, live.clone());
     let stopping = gateway.stopping().clone();
     let ui = gateway.ui().clone();
@@ -220,8 +228,10 @@ pub async fn serve_with(
         // Only the operator can open its socket.
         None,
     );
+    let refreshes = chatgpt.clone();
     let signalled = async move {
         shutdown.await;
+        refreshes.refreshes.stop();
         // Both waits are the ones in the config in use when the signal came.
         let StopConfig { wait, finish } = live.current().stop;
         stopping.leave();
@@ -255,10 +265,20 @@ pub async fn serve_with(
     // Every request has ended, so its row has been taken. The last binding
     // before the process ends is stored first, as a stop may come before its
     // write has ended.
-    pool.settled(SETTLE_WAIT).await;
-    if !store.flush(FLUSH_DEADLINE).await {
+    // A used refresh token is lost unless its successor is stored: a refresh
+    // that asked is waited for beside the flush, and none asks from now on.
+    chatgpt.refreshes.stop();
+    let flushed = async {
+        pool.settled(SETTLE_WAIT).await;
+        store.flush(FLUSH_DEADLINE).await
+    };
+    let (refreshed, flushed) = tokio::join!(chatgpt.refreshes.settled(FLUSH_DEADLINE), flushed);
+    if !flushed {
         let lost = store.unstored_rows();
         tracing::error!(lost, "stopping before all usage rows were stored");
+    }
+    if !refreshed {
+        tracing::error!("stopping before a refreshed sign-in was stored");
     }
     Ok(())
 }
@@ -292,6 +312,7 @@ async fn start(
         clock,
         http: http_client().context("cannot build the upstream client")?,
         slowdown: Arc::default(),
+        chatgpt: Arc::default(),
     };
     let listen = state.config.listen;
     let listener = data_listener(&state.config, None)
