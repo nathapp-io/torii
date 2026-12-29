@@ -160,13 +160,7 @@ async fn claimed(
     if let Some(outcome) = changed(state, id, from).await {
         return outcome;
     }
-    let Some(client_id) = state.config.chatgpt.client_id.as_deref() else {
-        tracing::warn!(
-            account_id = id,
-            "cannot refresh: `chatgpt.client_id` is not set"
-        );
-        return Outcome::FailedForNow;
-    };
+    let client_id = state.config.chatgpt.client_id.as_str();
     match state
         .store
         .fence_refresh(id, holder, from, millis(state.clock.now()))

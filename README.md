@@ -854,7 +854,7 @@ enabled = false                  # default
 listen = "127.0.0.1:8061"        # default
 
 # [chatgpt]                      # for providers with auth = "chatgpt"
-# client_id = "example-client-id"  # no default: no client id is shipped
+# client_id = "example-client-id"  # default: the public one of the Codex CLI
 # issuer = "https://auth.openai.com"  # default
 
 [providers.my-provider]          # id: a-z, 0-9 and "-"
@@ -880,7 +880,7 @@ cache_write = 0.6                # default 0
 | `stop.finish_secs` | How long the replies in flight have to end, counted from when the stop takes no new request. Default `3`, from `1` to `86400`. The web UI's own connections always have 3 seconds. |
 | `ui.enabled` | Whether the [Web UI](#web-ui) is served. Default `false`. |
 | `ui.listen` | The UI's address: loopback only by default, and not on the port of `listen`. `0.0.0.0` or `[::]` also works when `allow_non_loopback = true`. |
-| `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Unset by default: no client id is shipped. 1 to 128 visible ASCII characters, without a space. |
+| `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
 | `chatgpt.issuer` | The issuer a ChatGPT sign-in talks to. Default `https://auth.openai.com`. `http` or `https`, no user name, password, query or fragment; plain `http` only to a loopback host, and there is no `allow_insecure_http` for it. A trailing slash makes no difference. |
 | `base_url` | Where `/p/<id>/<rest>` goes: `<base_url>/<rest>`. `http` or `https`, no credentials, query or fragment. |
 | `wire` | `auto`, `anthropic-messages`, `openai-chat`, `openai-responses` or `opaque`. `auto` reads the path: `/messages`, `/chat/completions`, `/responses`, else `opaque`. It decides how usage is read and the shape of gateway errors. |
@@ -897,12 +897,17 @@ For an Anthropic API provider, set `auth = "x-api-key"`. With the default
 make torii send the Anthropic key as Bearer too, which Anthropic rejects for API
 keys.
 
-For a provider whose accounts are ChatGPT sign-ins, set `auth = "chatgpt"`. The
-sign-in reads its settings from the `[chatgpt]` table, which is optional: the
-issuer defaults to `https://auth.openai.com` and `client_id` has no default, so
-the config loads without it. No client id is shipped with torii; set your own.
-OpenAI may restrict this sign-in to its own tools. A changed `[chatgpt]` table
-is applied by `torii reload`, which names `chatgpt` among the changed settings.
+The provider `openai-codex` is built in, for ChatGPT sign-ins: it has the
+`base_url` `https://chatgpt.com` and `auth = "chatgpt"`, and serves nothing until
+you sign in with `torii account login openai-codex`. It has no prices, so its
+usage does not count toward cost limits. A `[providers.openai-codex]` table of
+your own replaces it whole, so give `base_url` and `auth` there too.
+
+For another provider whose accounts are ChatGPT sign-ins, set `auth = "chatgpt"`.
+The sign-in reads its settings from the `[chatgpt]` table, which is optional. By
+default torii signs in as the Codex CLI does, with its public client id. OpenAI
+may restrict this sign-in to its own tools. A changed `[chatgpt]` table is
+applied by `torii reload`, which names `chatgpt` among the changed settings.
 
 Point a tool at such a provider with the gateway key as its API key and
 `http://<gateway>/p/<provider>/backend-api/codex` as its base address (with a
@@ -952,11 +957,12 @@ pbpaste | torii account add my-provider first
 torii account add my-provider second < secret-file
 torii account add my-provider third    # asks for it; typing is not echoed
 torii account list
-# A provider with `auth = "chatgpt"` takes a sign-in instead of a secret. torii
+# ChatGPT takes a sign-in instead of a secret, and needs no config. torii
 # prints a code, which you enter at the address it shows; only do so for a
-# sign-in you started yourself. It needs `chatgpt.client_id` in the config, and
-# there is none shipped: give torii a sign-in of its own.
-torii account login codex first
+# sign-in you started yourself. The account is called `main`. For a second one
+# add a name; signing in again under a name replaces its sign-in.
+torii account login openai-codex
+torii account login openai-codex second
 torii account order my-provider third second first
 torii account disable 1
 torii account enable 1        # also ends a cooldown

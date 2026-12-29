@@ -85,10 +85,7 @@ async fn a_reloaded_chatgpt_client_id_is_in_use() {
 
     assert_eq!(printed, "settings: chatgpt\n");
     let current = gateway.live.current();
-    assert_eq!(
-        current.chatgpt.client_id.as_deref(),
-        Some("example-client-id")
-    );
+    assert_eq!(current.chatgpt.client_id, "example-client-id");
 }
 
 #[tokio::test]

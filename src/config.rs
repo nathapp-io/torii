@@ -18,7 +18,7 @@ mod chatgpt;
 mod proxies;
 mod stop;
 mod ui;
-pub use chatgpt::ChatGptConfig;
+pub use chatgpt::{CODEX_CLIENT_ID, ChatGptConfig};
 pub use proxies::TrustedProxies;
 pub use stop::StopConfig;
 pub use ui::UiConfig;
@@ -106,6 +106,8 @@ pub struct ProviderConfig {
     /// Sent upstream in place of the caller's `user-agent`.
     pub user_agent: Option<HeaderValue>,
     pub prices: HashMap<String, Price>,
+    /// Not from the file: a provider torii has without being told.
+    pub built_in: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -160,11 +162,15 @@ impl Config {
         let stop = stop::read(raw.stop)?;
         let trusted_proxies = proxies::read(raw.trusted_proxies)?;
         let chatgpt = chatgpt::read(raw.chatgpt)?;
-        let providers = raw
+        let mut providers: BTreeMap<_, _> = raw
             .providers
             .into_iter()
             .map(|(id, raw)| Ok((id.clone(), provider(id, raw)?)))
             .collect::<Result<_, ConfigError>>()?;
+        // The file's own table of this name replaces it whole.
+        providers
+            .entry(chatgpt::CODEX_PROVIDER.to_string())
+            .or_insert_with(chatgpt::codex);
         Ok(Config {
             listen,
             ui,
@@ -300,6 +306,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         idle_timeout_secs: raw.idle_timeout_secs.unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS),
         user_agent,
         prices: raw.prices,
+        built_in: false,
     })
 }
 

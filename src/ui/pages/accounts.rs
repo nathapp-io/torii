@@ -54,16 +54,15 @@ fn providers(
     for account in accounts {
         by.entry(&account.provider).or_default().push(account);
     }
-    if by.is_empty() {
-        return html! {
+    let none = accounts.is_empty() && configured.values().all(|config| config.built_in);
+    let today = humantime::format_rfc3339_seconds(view.listed.state.clock.now()).to_string();
+    html! {
+        @if none {
             p class="empty" {
                 "No provider is configured. Add one in config.toml and run "
                 code { "torii reload" } "."
             }
-        };
-    }
-    let today = humantime::format_rfc3339_seconds(view.listed.state.clock.now()).to_string();
-    html! {
+        }
         p class="muted" {
             "A provider's accounts are tried in the order shown. "
             "Secrets are never entered here."

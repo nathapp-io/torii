@@ -51,21 +51,16 @@ fn tokens() -> Canned {
     reply(200, body)
 }
 
-fn config(issuer: &str, client_id: bool) -> String {
-    let id = if client_id {
-        "client_id = \"test-client\"\n"
-    } else {
-        ""
-    };
+fn config(issuer: &str) -> String {
     format!(
-        "[chatgpt]\n{id}issuer = \"{issuer}\"\n\
+        "[chatgpt]\nclient_id = \"test-client\"\nissuer = \"{issuer}\"\n\
          [providers.codex]\nbase_url = \"http://127.0.0.1:9\"\nauth = \"chatgpt\"\n\
          [providers.plain]\nbase_url = \"http://127.0.0.1:9\"\n"
     )
 }
 
 async fn gateway_for(upstream: &FakeUpstream) -> TestGateway {
-    TestGateway::start(&config(&format!("http://{}", upstream.addr), true)).await
+    TestGateway::start(&config(&format!("http://{}", upstream.addr))).await
 }
 
 struct Ran {
@@ -193,19 +188,6 @@ async fn login_for_a_disabled_account_keeps_its_id_and_enables_it() {
 }
 
 #[tokio::test]
-async fn login_without_a_client_id_is_refused_before_the_issuer_is_asked() {
-    let upstream = FakeUpstream::start().await;
-    let toml = config(&format!("http://{}", upstream.addr), false);
-    let gateway = TestGateway::start(&toml).await;
-
-    let ran = login(&gateway, "first").await;
-
-    assert_eq!(ran.code, Some(1));
-    assert!(ran.stderr.contains("chatgpt.client_id"), "{}", ran.stderr);
-    assert!(upstream.seen().is_empty());
-}
-
-#[tokio::test]
 async fn login_for_another_kind_of_provider_says_to_use_add() {
     let upstream = FakeUpstream::start().await;
     let gateway = gateway_for(&upstream).await;
@@ -222,7 +204,7 @@ async fn login_with_an_issuer_that_cannot_be_reached_stores_nothing() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = closed.local_addr().unwrap();
     drop(closed);
-    let gateway = TestGateway::start(&config(&format!("http://{address}"), true)).await;
+    let gateway = TestGateway::start(&config(&format!("http://{address}"))).await;
 
     let ran = login(&gateway, "first").await;
 

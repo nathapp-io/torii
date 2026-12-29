@@ -227,6 +227,8 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         idle_timeout_secs,
         user_agent,
         prices,
+        // No setting of the operator's.
+        built_in: _,
     } = old;
     let settings = [
         ("base_url", *base_url != new.base_url),

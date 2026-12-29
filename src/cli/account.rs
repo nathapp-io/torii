@@ -18,7 +18,10 @@ pub enum AccountCommand {
     },
     /// Sign in with a ChatGPT account, with a code entered in a browser
     Login {
+        /// `openai-codex` needs no config
         provider: String,
+        /// Signing in again under a name replaces its sign-in
+        #[arg(default_value = "main")]
         name: String,
     },
     /// Give an account a new secret, one line on stdin, and enable it

@@ -1,7 +1,8 @@
 //! The rules that keys and projects share.
 
 use super::ApiError;
-use crate::config::Config;
+use crate::AppState;
+use crate::config::{Config, ProviderConfig};
 use crate::limits::{self, LimitRule, Metric, parse_rule};
 use crate::store::Providers;
 
@@ -67,8 +68,8 @@ pub(super) fn limit_rules(texts: &[String]) -> Result<Vec<LimitRule>, ApiError> 
 
 /// What could make these rules count less than the operator expects, for
 /// requests to the `allowed` providers; `None` is all of them.
-pub(super) fn warnings(
-    config: &Config,
+pub(super) async fn warnings(
+    state: &AppState,
     allowed: Option<&[String]>,
     rules: &[LimitRule],
 ) -> Vec<String> {
@@ -78,19 +79,29 @@ pub(super) fn warnings(
         warnings.push(UNDER_COUNT.to_string());
     }
     if has(Metric::CostUsd) {
-        let unpriced = config.providers.values().filter(|provider| {
+        for provider in state.config.providers.values() {
             let reachable = allowed.is_none_or(|list| list.contains(&provider.id));
-            reachable && provider.prices.is_empty()
-        });
-        warnings.extend(unpriced.map(|provider| {
-            format!(
+            if !reachable || !provider.prices.is_empty() {
+                continue;
+            }
+            if allowed.is_none() && unused(state, provider).await {
+                continue;
+            }
+            warnings.push(format!(
                 "provider {} has no prices configured, so its usage will not count toward a \
                  cost limit",
                 provider.id
-            )
-        }));
+            ));
+        }
     }
     warnings
+}
+
+/// Whether this is a built-in provider without an account, which the operator
+/// may not know of. One that cannot be looked up counts as used.
+async fn unused(state: &AppState, provider: &ProviderConfig) -> bool {
+    provider.built_in
+        && matches!(state.store.list_accounts(Some(&provider.id)).await, Ok(found) if found.is_empty())
 }
 
 /// A list as the listings give it; one that cannot be read is shown as that.

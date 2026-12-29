@@ -1,4 +1,5 @@
-use crate::config::{AuthStyle, Config};
+use super::CODEX_CLIENT_ID;
+use crate::config::{AuthStyle, Config, WireSetting};
 
 fn provider(body: &str) -> String {
     format!("[providers.p]\nbase_url = \"https://example.test\"\n{body}\n")
@@ -9,10 +10,36 @@ fn error_of(text: &str) -> String {
 }
 
 #[test]
-fn client_id_is_unset_by_default() {
-    let config = Config::parse("").unwrap();
+fn client_id_defaults_to_the_codex_one_and_the_file_wins() {
+    let default = Config::parse("").unwrap();
+    let own = Config::parse("[chatgpt]\nclient_id = \"example-client-id\"").unwrap();
 
-    assert_eq!(config.chatgpt.client_id, None);
+    assert_eq!(default.chatgpt.client_id, CODEX_CLIENT_ID);
+    assert_eq!(own.chatgpt.client_id, "example-client-id");
+}
+
+#[test]
+fn openai_codex_is_there_without_being_configured() {
+    let config = Config::parse(&provider("")).unwrap();
+
+    let codex = &config.providers["openai-codex"];
+    assert!(codex.built_in);
+    assert_eq!(codex.id, "openai-codex");
+    assert_eq!(codex.base_url.as_str(), "https://chatgpt.com/");
+    assert_eq!(codex.auth, AuthStyle::ChatGpt);
+    assert_eq!(codex.wire, WireSetting::Auto);
+    assert!(!config.providers["p"].built_in);
+}
+
+#[test]
+fn a_table_for_openai_codex_replaces_the_built_in_one_whole() {
+    let text = "[providers.openai-codex]\nbase_url = \"https://own.example.test\"";
+    let config = Config::parse(text).unwrap();
+
+    let codex = &config.providers["openai-codex"];
+    assert!(!codex.built_in);
+    assert_eq!(codex.base_url.as_str(), "https://own.example.test/");
+    assert_eq!(codex.auth, AuthStyle::Mirror);
 }
 
 #[test]
@@ -27,7 +54,6 @@ fn the_auth_style_is_read_without_a_chatgpt_table() {
     let config = Config::parse(&provider("auth = \"chatgpt\"")).unwrap();
 
     assert_eq!(config.providers["p"].auth, AuthStyle::ChatGpt);
-    assert_eq!(config.chatgpt.client_id, None);
 }
 
 #[test]

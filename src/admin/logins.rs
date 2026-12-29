@@ -17,8 +17,6 @@ use crate::store::{AccountKind, StoreError};
 
 const UNKNOWN_PROVIDER: &str = "`provider` is not configured";
 const NO_SUCH_LOGIN: &str = "no such sign-in";
-const NO_CLIENT_ID: &str = "`chatgpt.client_id` is not set in config.toml; set it and run \
-                            `torii reload` before signing in";
 const NOT_CHATGPT: &str =
     "the provider does not use `auth = \"chatgpt\"`; use `torii account add` for it";
 const RUN_OUT: &str = "the code has run out; start the sign-in again";
@@ -70,9 +68,7 @@ pub(super) async fn start(
     if provider.auth != AuthStyle::ChatGpt {
         return Err(ApiError::new(StatusCode::CONFLICT, NOT_CHATGPT));
     }
-    let Some(client_id) = state.config.chatgpt.client_id.as_deref() else {
-        return Err(ApiError::new(StatusCode::CONFLICT, NO_CLIENT_ID));
-    };
+    let client_id = state.config.chatgpt.client_id.as_str();
     let accounts = state.store.list_accounts(Some(&new.provider)).await?;
     if accounts
         .iter()

@@ -99,7 +99,7 @@ pub(crate) async fn create_project(
         tracing::info!(project_id = project.id, by, "project created");
         Ok(CreatedProject {
             id: project.id,
-            warnings: warnings(&state.config, providers, &rules),
+            warnings: warnings(&state, providers, &rules).await,
         })
     })
     .await
@@ -163,7 +163,7 @@ pub(crate) async fn set_project_limits(
         tracing::info!(project_id = id, by, "project limits set");
         // With a list that cannot be read, any provider may be meant.
         let allowed = project.providers.ok().flatten();
-        Ok(warnings(&state.config, allowed.as_deref(), &rules))
+        Ok(warnings(&state, allowed.as_deref(), &rules).await)
     })
     .await
 }

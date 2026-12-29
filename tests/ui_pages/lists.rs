@@ -202,7 +202,10 @@ async fn a_new_install_has_words_for_empty_lists() {
     assert!(project.contains("No usage in this time."), "{project}");
     assert!(project.contains("No shared limit"), "{project}");
     let accounts = browser.page("accounts").await;
-    assert_eq!(accounts.matches("No account yet.").count(), 2, "{accounts}");
+    // The two of the config, and the built-in one with its command.
+    assert_eq!(accounts.matches("No account yet.").count(), 3, "{accounts}");
+    let command = "torii account login openai-codex";
+    assert!(accounts.contains(command), "{accounts}");
     let usage = browser.page("usage").await;
     assert!(usage.contains("No usage in this time."), "{usage}");
 }

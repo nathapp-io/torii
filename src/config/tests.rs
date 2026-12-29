@@ -23,6 +23,11 @@ fn provider(body: &str) -> String {
     format!("[providers.p]\nbase_url = \"https://example.test\"\n{body}\n")
 }
 
+/// How many providers the file names.
+fn configured(config: &Config) -> usize {
+    config.providers.values().filter(|p| !p.built_in).count()
+}
+
 fn error_of(text: &str) -> String {
     Config::parse(text).unwrap_err().to_string()
 }
@@ -181,7 +186,7 @@ fn load_reads_a_file_and_reports_a_missing_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, SAMPLE).unwrap();
-    assert_eq!(Config::load(&path).unwrap().providers.len(), 3);
+    assert_eq!(configured(&Config::load(&path).unwrap()), 3);
 
     let error = Config::load(&dir.path().join("absent.toml")).unwrap_err();
     assert!(error.to_string().contains("absent.toml"));
@@ -190,7 +195,7 @@ fn load_reads_a_file_and_reports_a_missing_one() {
 #[test]
 fn example_file_parses() {
     let c = Config::parse(include_str!("../../config.example.toml")).unwrap();
-    assert_eq!(c.providers.len(), 3);
+    assert_eq!(configured(&c), 3);
 }
 
 #[test]

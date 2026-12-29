@@ -47,7 +47,7 @@ pub(crate) async fn create_key(
         Ok(CreatedKey {
             id: key.id,
             key: plain,
-            warnings: warnings(&state.config, allowed.as_deref(), &rules),
+            warnings: warnings(&state, allowed.as_deref(), &rules).await,
         })
     })
     .await
@@ -238,7 +238,7 @@ pub(crate) async fn set_key_limits(
         // With a list that cannot be read, any provider may be meant.
         let own = key.providers.ok().flatten();
         let allowed = reachable(own.as_deref(), allowed);
-        Ok(warnings(&state.config, allowed.as_deref(), &rules))
+        Ok(warnings(&state, allowed.as_deref(), &rules).await)
     })
     .await
 }

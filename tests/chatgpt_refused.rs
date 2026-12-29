@@ -35,14 +35,9 @@ fn renewed(access: &str, refresh: &str) -> Canned {
     )
 }
 
-fn config(issuer: &FakeUpstream, upstream: &FakeUpstream, client_id: bool) -> String {
-    let client = if client_id {
-        "client_id = \"test-client\"\n"
-    } else {
-        ""
-    };
+fn config(issuer: &FakeUpstream, upstream: &FakeUpstream) -> String {
     format!(
-        "[chatgpt]\n{client}issuer = \"http://{}\"\n\
+        "[chatgpt]\nclient_id = \"test-client\"\nissuer = \"http://{}\"\n\
          [providers.codex]\nbase_url = \"http://{}\"\nauth = \"chatgpt\"\n",
         issuer.addr, upstream.addr
     )
@@ -107,10 +102,10 @@ struct Setup {
     key: String,
 }
 
-async fn setup_with(client_id: bool) -> Setup {
+async fn setup() -> Setup {
     let issuer = FakeUpstream::start().await;
     let upstream = FakeUpstream::start().await;
-    let gateway = TestGateway::start(&config(&issuer, &upstream, client_id)).await;
+    let gateway = TestGateway::start(&config(&issuer, &upstream)).await;
     let key = gateway.key("caller").await;
     Setup {
         issuer,
@@ -118,10 +113,6 @@ async fn setup_with(client_id: bool) -> Setup {
         gateway,
         key,
     }
-}
-
-async fn setup() -> Setup {
-    setup_with(true).await
 }
 
 async fn send(gateway: &TestGateway, key: &str) -> u16 {
@@ -307,27 +298,6 @@ async fn a_request_after_thirty_seconds_makes_the_issuer_receive_another_refresh
 
     assert_eq!(refreshes(&s.issuer), 2);
     assert_eq!(bearers(&s.upstream), [format!("Bearer {new}")]);
-}
-
-#[tokio::test]
-async fn without_a_client_id_expired_tokens_get_a_502_and_the_account_stays() {
-    // A sign-in needs the client id, so a second gateway without one serves
-    // the same database.
-    let s = setup().await;
-    sign_in(&s.gateway, &s.issuer, "one", "old", 3600).await;
-    let bare = s
-        .gateway
-        .second(&config(&s.issuer, &s.upstream, false))
-        .await;
-    bare.clock.advance(EXPIRED);
-    let before = s.issuer.seen().len();
-
-    // AC-9
-    assert_eq!(send(&bare, &s.key).await, 502);
-
-    assert!(account(&bare, "one").await.enabled);
-    assert_eq!(s.issuer.seen().len(), before);
-    assert!(s.upstream.seen().is_empty());
 }
 
 #[tokio::test]

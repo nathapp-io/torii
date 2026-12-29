@@ -1,20 +1,30 @@
 //! The `[chatgpt]` table: the client id a sign-in uses and the issuer it talks
-//! to. No client id is shipped, so the default is none.
+//! to, and the provider those sign-ins are for. All of it has a default, so
+//! that signing in needs no setting.
+
+use std::collections::HashMap;
 
 use serde::Deserialize;
 use url::Url;
 
-use super::{ConfigError, is_loopback};
+use super::{
+    AuthStyle, ConfigError, DEFAULT_IDLE_TIMEOUT_SECS, ProviderConfig, WireSetting, is_loopback,
+};
 
 /// The issuer used when the file names none.
 const DEFAULT_ISSUER: &str = "https://auth.openai.com";
+/// The public client id of the Codex CLI, whose sign-in this is. It names the
+/// application, not a user, and is no secret.
+pub const CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+/// The provider that is there without a table in the file.
+pub(super) const CODEX_PROVIDER: &str = "openai-codex";
+const CODEX_BASE_URL: &str = "https://chatgpt.com";
 const CLIENT_ID_MAX_CHARS: usize = 128;
 
-/// The settings a ChatGPT sign-in reads. `client_id` has no default; `issuer`
-/// defaults to OpenAI's.
+/// The settings a ChatGPT sign-in reads. The defaults are the Codex CLI's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatGptConfig {
-    pub client_id: Option<String>,
+    pub client_id: String,
     pub issuer: Url,
 }
 
@@ -39,9 +49,24 @@ pub(crate) fn read(raw: Option<RawChatGpt>) -> Result<ChatGptConfig, ConfigError
                     "must be 1 to 128 visible ASCII characters without a space",
                 ))
         })
-        .transpose()?;
+        .transpose()?
+        .unwrap_or_else(|| CODEX_CLIENT_ID.to_string());
     let issuer = issuer(raw.issuer.as_deref().unwrap_or(DEFAULT_ISSUER))?;
     Ok(ChatGptConfig { client_id, issuer })
+}
+
+/// The built-in provider. Without an account it serves nothing.
+pub(super) fn codex() -> ProviderConfig {
+    ProviderConfig {
+        id: CODEX_PROVIDER.to_string(),
+        base_url: Url::parse(CODEX_BASE_URL).expect("a constant URL"),
+        wire: WireSetting::Auto,
+        auth: AuthStyle::ChatGpt,
+        idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+        user_agent: None,
+        prices: HashMap::new(),
+        built_in: true,
+    }
 }
 
 /// Visible ASCII, without a space, 1 to 128 characters.

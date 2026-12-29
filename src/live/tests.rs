@@ -64,7 +64,7 @@ base_url = "https://d.test"
     }
     let current = live.current();
     let ids: Vec<&String> = current.providers.keys().collect();
-    assert_eq!(ids, ["b", "c", "d"]);
+    assert_eq!(ids, ["b", "c", "d", "openai-codex"]);
 }
 
 #[test]
