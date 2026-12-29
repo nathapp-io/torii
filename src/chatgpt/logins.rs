@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use reqwest::Url;
 
+use super::browser::Browser;
 use super::issuer::DeviceCode;
 
 /// How long a code is good for, from the start of its sign-in.
@@ -22,12 +23,20 @@ pub struct ChatGptState {
     pub refreshes: super::refresh::Refreshes,
 }
 
+/// How the operator approves a sign-in.
+pub enum Way {
+    /// By entering a code; the gateway polls.
+    Code(DeviceCode),
+    /// In a browser that comes back with the authorization.
+    Browser(Browser),
+}
+
 /// A sign-in that has been started. It has no `Debug`: the code is a secret.
 pub struct Login {
     pub id: String,
     pub provider: String,
     pub name: String,
-    pub code: DeviceCode,
+    pub way: Way,
     /// The issuer and client id that started it: its codes go nowhere else.
     pub issuer: Url,
     pub client_id: String,
@@ -117,17 +126,20 @@ impl Logins {
         &self,
         provider: &str,
         name: &str,
-        code: DeviceCode,
+        way: Way,
         issuer: (&Url, &str),
         now: SystemTime,
-    ) -> (String, Duration) {
+    ) -> String {
         let id = format!("{:032x}", rand::random::<u128>());
-        let interval = code.interval;
+        let interval = match &way {
+            Way::Code(code) => code.interval,
+            Way::Browser(_) => Duration::ZERO,
+        };
         let login = Login {
             id: id.clone(),
             provider: provider.to_string(),
             name: name.to_string(),
-            code,
+            way,
             issuer: issuer.0.clone(),
             client_id: issuer.1.to_string(),
             interval: Mutex::new(interval),
@@ -140,7 +152,7 @@ impl Logins {
         while kept.len() > MAX_KEPT {
             kept.remove(0);
         }
-        (id, interval)
+        id
     }
 
     pub fn find(&self, id: &str, now: SystemTime) -> Found {

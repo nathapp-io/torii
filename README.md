@@ -903,6 +903,10 @@ you sign in with `torii account login openai-codex`. It has no prices, so its
 usage does not count toward cost limits. A `[providers.openai-codex]` table of
 your own replaces it whole, so give `base_url` and `auth` there too.
 
+The issuer sends the browser back to `http://localhost:1455`, where the command
+waits for up to 15 minutes. So the browser must run on the same machine as the
+command, and the port must be free: the Codex CLI uses the same one.
+
 For another provider whose accounts are ChatGPT sign-ins, set `auth = "chatgpt"`.
 The sign-in reads its settings from the `[chatgpt]` table, which is optional. By
 default torii signs in as the Codex CLI does, with its public client id. OpenAI
@@ -957,12 +961,14 @@ pbpaste | torii account add my-provider first
 torii account add my-provider second < secret-file
 torii account add my-provider third    # asks for it; typing is not echoed
 torii account list
-# ChatGPT takes a sign-in instead of a secret, and needs no config. torii
-# prints a code, which you enter at the address it shows; only do so for a
-# sign-in you started yourself. The account is called `main`. For a second one
+# ChatGPT takes a sign-in instead of a secret, and needs no config. Press Enter
+# and approve it in the browser. The account is called `main`. For a second one
 # add a name; signing in again under a name replaces its sign-in.
 torii account login openai-codex
 torii account login openai-codex second
+# On a machine without a browser: prints a code, which you enter at the address
+# it shows, on any machine. Only do so for a sign-in you started yourself.
+torii account login openai-codex --device-code
 torii account order my-provider third second first
 torii account disable 1
 torii account enable 1        # also ends a cooldown

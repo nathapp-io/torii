@@ -231,3 +231,23 @@ fn json_body_over_8mb_is_default() {
     let got = tap(Wire::AnthropicMessages, JSON, &[&body, b" "]);
     assert_eq!(got, Usage::default());
 }
+
+/// Some servers name no type for a stream.
+#[test]
+fn a_reply_without_a_content_type_is_read_by_its_first_character() {
+    let done = r#"{"type":"response.completed","response":{"model":"m","usage":{"input_tokens":18,"output_tokens":6}}}"#;
+    let stream = format!("\r\nevent: response.completed\ndata: {done}\n\n");
+    let body = r#" {"model":"m","usage":{"input_tokens":18,"output_tokens":6}}"#;
+
+    for reply in [stream.as_str(), body] {
+        for size in [1, 7, reply.len()] {
+            let mut tap = UsageTap::new(Wire::OpenAiResponses, None, None);
+            for chunk in reply.as_bytes().chunks(size) {
+                tap.feed(chunk);
+            }
+            let usage = tap.finish();
+            assert_eq!(usage.model.as_deref(), Some("m"), "{size}: {reply}");
+            assert_eq!((usage.input, usage.output), (Some(18), Some(6)));
+        }
+    }
+}

@@ -85,7 +85,11 @@ async fn cli(gateway: &TestGateway, args: &[&str]) -> Ran {
 }
 
 async fn login(gateway: &TestGateway, name: &str) -> Ran {
-    cli(gateway, &["account", "login", "codex", name]).await
+    cli(
+        gateway,
+        &["account", "login", "codex", name, "--device-code"],
+    )
+    .await
 }
 
 /// A call to the admin router, without a socket.
@@ -192,7 +196,11 @@ async fn login_for_another_kind_of_provider_says_to_use_add() {
     let upstream = FakeUpstream::start().await;
     let gateway = gateway_for(&upstream).await;
 
-    let ran = cli(&gateway, &["account", "login", "plain", "first"]).await;
+    let ran = cli(
+        &gateway,
+        &["account", "login", "plain", "first", "--device-code"],
+    )
+    .await;
 
     assert_eq!(ran.code, Some(1));
     assert!(ran.stderr.contains("torii account add"), "{}", ran.stderr);

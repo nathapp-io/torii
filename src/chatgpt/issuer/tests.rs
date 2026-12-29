@@ -66,6 +66,7 @@ fn authorized() -> Authorized {
     Authorized {
         authorization_code: "auth-code".into(),
         code_verifier: "verifier-1".into(),
+        redirect_uri: "http://localhost:1455/auth/callback".into(),
     }
 }
 
@@ -211,13 +212,7 @@ async fn the_exchange_sends_the_callback_and_the_verifier() {
     assert_eq!(field("client_id"), "client-x");
     assert_eq!(field("code"), "auth-code");
     assert_eq!(field("code_verifier"), "verifier-1");
-    assert_eq!(
-        field("redirect_uri"),
-        format!(
-            "{}/deviceauth/callback",
-            s.base.as_str().trim_end_matches('/')
-        )
-    );
+    assert_eq!(field("redirect_uri"), "http://localhost:1455/auth/callback");
     assert_eq!(got.account_id, "acct-1");
     assert_eq!(got.expires_at, NOW as i64 + 60);
     assert_eq!(got.obtained_at, NOW as i64);

@@ -328,7 +328,12 @@ async fn a_sign_in_after_a_reset_keeps_the_account_id_and_enables_it() {
     upstream.enqueue(started("dev-1"));
     upstream.enqueue(approved());
     upstream.enqueue(tokens());
-    let first = run(home.path(), &db, &["account", "login", "codex", "first"]).await;
+    let first = run(
+        home.path(),
+        &db,
+        &["account", "login", "codex", "first", "--device-code"],
+    )
+    .await;
     assert_eq!(first.code, Some(0), "{}", first.stderr);
     let id = db.store().await.list_accounts(None).await.unwrap()[0].id;
     served.stop();
@@ -357,7 +362,12 @@ async fn a_sign_in_after_a_reset_keeps_the_account_id_and_enables_it() {
     upstream.enqueue(started("dev-2"));
     upstream.enqueue(approved());
     upstream.enqueue(tokens());
-    let again = run(home.path(), &db, &["account", "login", "codex", "first"]).await;
+    let again = run(
+        home.path(),
+        &db,
+        &["account", "login", "codex", "first", "--device-code"],
+    )
+    .await;
     let after = db.store().await.list_accounts(None).await.unwrap();
     let secret = db.store().await.account_secret(id).await.unwrap();
     served.stop();

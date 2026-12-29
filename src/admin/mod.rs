@@ -27,7 +27,9 @@ pub(crate) use accounts::{NO_SECRET, accounts, disable_account, enable_account, 
 pub(crate) use keys::{
     create_key, delete_key, edit_key, keys, replace_key, set_key_enabled, set_key_limits,
 };
-pub use logins::{NewLogin, PolledLogin, StartedLogin};
+pub use logins::{
+    BrowserBack, NewBrowserLogin, NewLogin, PolledLogin, StartedBrowserLogin, StartedLogin,
+};
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
     create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,
@@ -337,6 +339,8 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/accounts/{id}/disable", post(accounts::disable))
         .route("/logins", post(logins::start))
         .route("/logins/{id}/poll", post(logins::poll))
+        .route("/logins/browser", post(logins::start_browser))
+        .route("/logins/{id}/finish", post(logins::finish_browser))
         .route("/providers/{id}/order", put(accounts::order))
         .route("/status", get(report::status))
         .route("/usage", get(report::usage))

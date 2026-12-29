@@ -29,6 +29,8 @@ pub struct Usage {
 type Reader = fn(&Value, &mut Usage);
 
 enum Source {
+    /// No type was named: the first character tells which it is.
+    Unnamed,
     Stream(SseSplitter),
     Body(Vec<u8>),
     Unread,
@@ -51,6 +53,8 @@ impl UsageTap {
         let plain = content_encoding.is_none_or(|e| e.trim().eq_ignore_ascii_case("identity"));
         let source = if reader.is_none() || !plain {
             Source::Unread
+        } else if content_type.is_none() {
+            Source::Unnamed
         } else if content_type.is_some_and(is_event_stream) {
             Source::Stream(SseSplitter::default())
         } else {
@@ -65,6 +69,16 @@ impl UsageTap {
 
     /// Takes the next bytes of the reply, split at any point.
     pub fn feed(&mut self, chunk: &[u8]) {
+        if matches!(self.source, Source::Unnamed) {
+            // White space before it means nothing to either.
+            let Some(first) = chunk.iter().find(|byte| !byte.is_ascii_whitespace()) else {
+                return;
+            };
+            self.source = match first {
+                b'{' | b'[' => Source::Body(Vec::new()),
+                _ => Source::Stream(SseSplitter::default()),
+            };
+        }
         match &mut self.source {
             Source::Stream(splitter) => {
                 for event in splitter.feed(chunk) {
@@ -78,7 +92,7 @@ impl UsageTap {
                 body.extend_from_slice(chunk);
             }
             Source::Body(_) => self.source = Source::Unread,
-            Source::Unread => {}
+            Source::Unnamed | Source::Unread => {}
         }
     }
 

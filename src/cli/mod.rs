@@ -46,6 +46,15 @@ pub enum CliError {
     Provider,
     #[error("{}", PROJECT_NAME_RULE)]
     ProjectName,
+    #[error(
+        "port {0} on this machine is in use, perhaps by another sign-in; end that one, or \
+         use --device-code"
+    )]
+    CallbackPort(u16),
+    #[error("the sign-in was refused in the browser")]
+    BrowserRefused,
+    #[error("the browser did not come back within 15 minutes; start the sign-in again")]
+    BrowserLate,
     /// The gateway's own message.
     #[error("{0}\nthe config in use is unchanged")]
     NotReloaded(String),

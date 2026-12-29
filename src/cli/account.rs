@@ -16,13 +16,19 @@ pub enum AccountCommand {
         provider: String,
         name: String,
     },
-    /// Sign in with a ChatGPT account, with a code entered in a browser
+    /// Sign in with a ChatGPT account, in the browser of this machine
     Login {
         /// `openai-codex` needs no config
         provider: String,
         /// Signing in again under a name replaces its sign-in
         #[arg(default_value = "main")]
         name: String,
+        /// Enter a code in a browser on any machine instead
+        #[arg(long)]
+        device_code: bool,
+        /// For tests: OpenAI sends the browser back to this port only
+        #[arg(long, hide = true, default_value_t = 1455)]
+        callback_port: u16,
     },
     /// Give an account a new secret, one line on stdin, and enable it
     Replace {
@@ -56,9 +62,18 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
             let added: AccountInfo = client.send(Method::POST, "/accounts", &new).await?;
             eprintln!("added account {}", added.id);
         }
-        AccountCommand::Login { provider, name } => {
-            return super::login::run(provider, name, client).await;
-        }
+        AccountCommand::Login {
+            provider,
+            name,
+            device_code: true,
+            ..
+        } => return super::login::with_code(provider, name, client).await,
+        AccountCommand::Login {
+            provider,
+            name,
+            callback_port,
+            ..
+        } => return super::login::browser::run(provider, name, callback_port, client).await,
         AccountCommand::Replace { id } => {
             let new = NewSecret {
                 secret: read_secret()?,

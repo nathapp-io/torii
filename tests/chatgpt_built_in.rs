@@ -54,7 +54,11 @@ async fn one_command_signs_in_without_any_setting() {
     approve(&issuer);
     let gateway = gateway_for(&issuer).await;
 
-    ok(&gateway, &["account", "login", "openai-codex"]).await;
+    ok(
+        &gateway,
+        &["account", "login", "openai-codex", "--device-code"],
+    )
+    .await;
 
     let accounts = gateway.store.list_accounts(None).await.unwrap();
     assert_eq!(accounts.len(), 1);
@@ -75,7 +79,11 @@ async fn a_cost_limit_warns_about_openai_codex_only_once_it_is_used() {
     let before = ok(&gateway, &create("before")).await;
     let named = [&create("named")[..], &["--providers", "openai-codex"]].concat();
     let named = ok(&gateway, &named).await;
-    ok(&gateway, &["account", "login", "openai-codex"]).await;
+    ok(
+        &gateway,
+        &["account", "login", "openai-codex", "--device-code"],
+    )
+    .await;
     let after = ok(&gateway, &create("after")).await;
 
     assert!(!before.contains(UNPRICED), "{before}");

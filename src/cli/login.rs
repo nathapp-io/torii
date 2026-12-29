@@ -1,6 +1,9 @@
-//! `torii account login`: starts a sign-in, shows the code, and asks the
-//! gateway again after each interval until it ends. Stopping the command ends
-//! it, and nothing is stored before the last answer.
+//! `torii account login`: with the browser of this machine, or with a code. For
+//! a code it starts a sign-in, shows the code, and asks the gateway again after
+//! each interval until it ends. Stopping the command ends it either way, and
+//! nothing is stored before the last answer.
+
+pub(super) mod browser;
 
 use std::time::Duration;
 
@@ -10,7 +13,11 @@ use super::CliError;
 use crate::admin::client::Client;
 use crate::admin::{NewLogin, PolledLogin, StartedLogin};
 
-pub(super) async fn run(provider: String, name: String, client: &Client) -> Result<(), CliError> {
+pub(super) async fn with_code(
+    provider: String,
+    name: String,
+    client: &Client,
+) -> Result<(), CliError> {
     let new = NewLogin { provider, name };
     let started: StartedLogin = client.send(Method::POST, "/logins", &new).await?;
     println!(

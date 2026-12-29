@@ -44,6 +44,8 @@ pub struct DeviceCode {
 pub struct Authorized {
     pub authorization_code: String,
     pub code_verifier: String,
+    /// The one the authorization was asked for with.
+    pub redirect_uri: String,
 }
 
 pub enum Poll {
@@ -207,6 +209,7 @@ impl Issuer<'_> {
                 Ok(Poll::Ready(Authorized {
                     authorization_code: text("authorization_code").ok_or_else(unreadable)?,
                     code_verifier: text("code_verifier").ok_or_else(unreadable)?,
+                    redirect_uri: join(self.base, "/deviceauth/callback"),
                 }))
             }
             _ if reply.error_code().as_deref() == Some("slow_down") => Ok(Poll::Pending(
@@ -224,7 +227,6 @@ impl Issuer<'_> {
         clock: &dyn Clock,
     ) -> Result<ChatGptTokens, IssuerError> {
         let step = "exchange";
-        let redirect = join(self.base, "/deviceauth/callback");
         let request = self.form(
             "/oauth/token",
             &[
@@ -232,7 +234,7 @@ impl Issuer<'_> {
                 ("client_id", self.client_id),
                 ("code", authorized.authorization_code.as_str()),
                 ("code_verifier", authorized.code_verifier.as_str()),
-                ("redirect_uri", redirect.as_str()),
+                ("redirect_uri", authorized.redirect_uri.as_str()),
             ],
         );
         let reply = self.send(step, request, SIGN_IN_TIMEOUT).await?;
