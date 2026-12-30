@@ -51,7 +51,7 @@ install_service() {
     plutil -replace StandardOutPath -string "$home/logs/torii.out.log" "$plist"
     plutil -replace StandardErrorPath -string "$home/logs/torii.err.log" "$plist"
     launchctl bootstrap "$domain" "$plist"
-    echo "installed $label; binary $home/bin/torii, logs $home/logs/"
+    echo "installed $label, $("$home/bin/torii" --version); binary $home/bin/torii, logs $home/logs/"
 }
 
 uninstall_service() {

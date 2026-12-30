@@ -63,6 +63,7 @@ pub enum CliError {
 #[derive(Parser)]
 #[command(
     name = "torii",
+    version = crate::VERSION,
     about = "A pass-through gateway between tools and LLM providers",
     override_usage = "torii serve\n       torii <COMMAND>"
 )]
@@ -110,7 +111,10 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
         Ok(cli) => return Ok(cli.command),
         Err(error) => error,
     };
-    let asked_for_help = error.kind() == ErrorKind::DisplayHelp;
+    let asked_for_help = matches!(
+        error.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+    );
     // The parser quotes what it did not expect, which here may be a secret.
     if takes_secret && !asked_for_help {
         eprintln!("{SECRET_USAGE}");

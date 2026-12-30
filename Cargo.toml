@@ -5,6 +5,8 @@ description = "A small pass-through LLM gateway: one gateway key in front of poo
 license = "MIT"
 repository = "https://github.com/nathapp-io/torii"
 edition = "2024"
+# The name belongs to another crate on crates.io.
+publish = false
 
 [dependencies]
 anyhow = "1.0.105"

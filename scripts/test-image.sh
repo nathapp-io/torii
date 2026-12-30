@@ -56,7 +56,12 @@ wire = "opaque"
 auth = "none"
 EOF
 
-docker build --quiet -t "$image" .
+docker build --quiet --build-arg TORII_COMMIT=abc123def -t "$image" .
+version="$(docker run --rm "$image" --version)"
+case "$version" in
+    "torii "*" (abc123def)") ;;
+    *) echo "the image says it is '$version'" >&2; exit 1 ;;
+esac
 docker network create "$network" >/dev/null
 docker run -d --name "$provider" --network "$network" --network-alias provider \
     -v "$tmp:/cert:ro" -v "$tmp/https.py:/https.py:ro" python:3-alpine python /https.py >/dev/null

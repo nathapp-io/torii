@@ -159,6 +159,8 @@ async fn the_log_has_no_colour_codes_when_stderr_is_not_a_terminal() {
     let log = served.stop();
     assert!(up && log.contains("listening"), "{log}");
     assert!(!log.contains('\u{1b}'), "{log:?}");
+    let version = format!("version=\"{}\"", torii::VERSION);
+    assert!(log.contains(&version), "{log}");
     let database = match db.is_postgres() {
         true => "database=\"postgresql\"",
         false => "database=\"sqlite\"",

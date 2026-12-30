@@ -1,0 +1,41 @@
+# Changelog
+
+## 0.1.0 - unreleased
+
+The first release.
+
+### Forwarding
+
+- One gateway key in front of several providers. Requests and replies pass
+  through unchanged, streams included.
+- Several accounts of one provider used as one: a request moves to the next
+  account on a refused key, a used-up quota or a failure, before the reply starts.
+- Requests of one conversation stay on one account.
+- Sign in to ChatGPT with `torii account login openai-codex`, as an account like
+  any other.
+
+### Control
+
+- Gateway keys limited to chosen providers, and projects whose keys share limits.
+- Limits on requests, tokens and cost, and a ledger of what was used.
+- A web UI on its own port, off unless the config turns it on.
+- `torii reload` applies the config file without a restart.
+- `torii --version` names the release and the commit of the build.
+
+### Running it
+
+- SQLite, or PostgreSQL for several instances behind a load balancer.
+- A launchd service for macOS; examples for systemd, Docker Compose and
+  Kubernetes.
+- Account secrets are sealed with a master key, which can be reset when lost.
+
+### Known limits
+
+- Limits are advisory: requests at the same moment can overshoot one, a reply
+  that reports no usage does not count toward token and cost limits, and a model
+  without a price in the config does not count toward cost limits.
+- Bodies are not converted between API formats, and there is no fallback from
+  one provider to another.
+- There is no command to delete an account; disable it instead.
+- On macOS, do not open the web UI on every address: a program started later can
+  take the loopback address in front of it.

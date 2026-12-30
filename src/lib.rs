@@ -62,6 +62,9 @@ use server::turned_true;
 pub use setup::{Setup, SetupError};
 use store::{PgTarget, Store, StoreError};
 
+/// The release, and the commit of the build where it is known.
+pub const VERSION: &str = env!("TORII_VERSION");
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Finished connections kept to each provider for the next requests. Each takes
 /// a descriptor, and after a burst there would be one for every request.
@@ -198,7 +201,7 @@ pub async fn serve_with(
     // Also when this future is dropped.
     let closing = ui::Closing(ui.clone());
     ui.start(&config.ui, &gateway).await;
-    tracing::info!(%listen, database, "listening");
+    tracing::info!(%listen, database, version = VERSION, "listening");
     let data_app = build_app(gateway.clone());
     let data = server::run(
         listener,

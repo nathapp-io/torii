@@ -25,9 +25,8 @@ are not followed.
 Not built yet:
 
 - Claude API access without a stored key (workload identity federation).
-- ChatGPT/Codex sign-in.
 
-Every account today holds an API key.
+An account holds an API key or a ChatGPT sign-in.
 
 ## Install
 
@@ -43,7 +42,10 @@ overwrites one), and installs the launchd user service `io.torii`, which starts
 at login and is restarted if it exits. The example config names placeholder
 providers: edit it, then run the script again. Running it again is safe.
 
-Put `~/.torii/bin` on your `PATH` to use the `torii` command.
+Put `~/.torii/bin` on your `PATH` to use the `torii` command. `torii --version`
+names the release and the commit it was built from, with `-modified` after it if
+the source had other changes. It speaks of the command, not of a service that is
+already running: that one names its own version in the log when it starts.
 
 To run it by hand instead: `cargo run --release -- serve`.
 
@@ -521,7 +523,7 @@ one that others can read. `.env` holds `TORII_A_IMAGE` and `TORII_B_IMAGE`, and
 nothing secret. From a checkout of this repository, on the Docker host:
 
 ```sh
-docker build -t torii:0.1.0 .
+docker build -t torii:0.1.0 --build-arg TORII_COMMIT="$(git rev-parse --short=9 HEAD)" .
 [ -e deploy/compose/.env ] || cp deploy/compose/example.env deploy/compose/.env
 
 # The master key and the database address live in files, which only the
@@ -630,7 +632,7 @@ load it (`kind load docker-image torii:0.1.0`). From a checkout of this
 repository:
 
 ```sh
-docker build -t torii:0.1.0 .
+docker build -t torii:0.1.0 --build-arg TORII_COMMIT="$(git rev-parse --short=9 HEAD)" .
 
 # The master key and the database address live only in the Secret. Keep a copy
 # of the key: it is the one the database was set up with. Both are made in a
@@ -1484,7 +1486,7 @@ A port whose connections are all in use is one line, at most once a minute, with
 writes a line.
 
 The line written when `serve` starts listening names the database, `sqlite` or
-`postgresql`, never its address.
+`postgresql`, never its address, and the version of torii.
 
 The ledger holds one row for each forwarded request (see [Limits](#limits) for
 what is not counted): time, key id, tag, provider, account id, wire, model (as
