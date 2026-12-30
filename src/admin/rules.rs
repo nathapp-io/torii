@@ -89,7 +89,7 @@ pub(super) async fn warnings(
             }
             warnings.push(format!(
                 "provider {} has no prices configured, so its usage will not count toward a \
-                 cost limit",
+                 cost limit, except for replies that say what was billed",
                 provider.id
             ));
         }

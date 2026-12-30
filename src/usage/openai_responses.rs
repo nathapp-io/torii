@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{Usage, set_count, set_model, set_openai_input};
+use super::{Usage, billed, set_count, set_model, set_openai_input};
 
 pub(super) fn read(document: &Value, usage: &mut Usage) {
     let response = document.get("response").unwrap_or(document);
@@ -14,4 +14,5 @@ pub(super) fn read(document: &Value, usage: &mut Usage) {
         &counts["input_tokens_details"]["cached_tokens"],
     );
     set_count(&mut usage.output, &counts["output_tokens"]);
+    billed::read(counts, usage);
 }

@@ -3,6 +3,7 @@
 //! changes the bytes and never fails: what it cannot read stays unknown.
 
 mod anthropic;
+mod billed;
 mod openai_chat;
 mod openai_responses;
 pub mod sse;
@@ -23,6 +24,8 @@ pub struct Usage {
     pub output: Option<u64>,
     pub cache_read: Option<u64>,
     pub cache_write: Option<u64>,
+    /// The cost in USD, where the reply says what was billed.
+    pub billed: Option<f64>,
 }
 
 /// Merges one JSON document (a stream event or a whole body) into the usage.

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The cost of a request is what OpenRouter says it billed, where the reply has
+  it, and the configured price only otherwise.
+
 ## 0.1.0 - 2026-12-30
 
 The first release.

@@ -890,7 +890,7 @@ cache_write = 0.6                # default 0
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
 | `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body over 32 MB, which is streamed, that includes the whole upload. A reply that keeps coming has no overall deadline. |
-| `prices` | Per model, matched against the model name the reply reports. |
+| `prices` | Per model, matched against the model name the reply reports. Not used for a reply that says what was billed, as those of OpenRouter do. |
 
 Proxy variables in the environment are ignored.
 
@@ -994,7 +994,9 @@ torii usage --by key --since 24h   # key, project, provider, account, model or t
 
 The `COST_USD` of `torii usage` is worked out from the token counts and the
 model's price when a request is stored; a price set later changes no earlier
-row. It reads:
+row. Where the reply says what was billed, that is the cost instead, with or
+without a price. OpenRouter's replies do; for a request made with your own
+provider key there, the cost includes what that provider bills. It reads:
 
 - a number, such as `1.2345`: the cost of the group;
 - the number and `(partial)`: some requests with token counts have no cost, so
@@ -1298,7 +1300,8 @@ Monday, from the first of the month. For a request held to both, see
 - Limits are checked before forwarding. Requests already in flight can overshoot.
 - A reply that reports no usage adds nothing toward token and cost limits. An
   OpenAI chat stream reports usage only when the caller asks for it.
-- A model without a configured price adds nothing toward cost limits.
+- A model without a configured price adds nothing toward cost limits, unless the
+  reply says what was billed.
 - Every forwarded request counts toward a requests limit, also one that no
   account could answer (502, 503). Requests refused before forwarding (see
   below) are not counted, nor is one answered 503 because the database could not
@@ -1311,7 +1314,7 @@ warnings when they apply:
 - `a token or cost limit can under-count when a provider reports no usage; add a
   requests limit`
 - `provider <id> has no prices configured, so its usage will not count toward a
-  cost limit`
+  cost limit, except for replies that say what was billed`
 
 `torii usage` shows how many successful requests had unknown usage.
 
