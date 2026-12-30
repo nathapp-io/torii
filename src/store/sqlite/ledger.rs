@@ -96,7 +96,8 @@ impl Sqlite {
             ),
             GroupBy::Provider => ("l.provider", "l.provider"),
             GroupBy::Account => (
-                "COALESCE(a.provider || '/' || a.name, '#' || l.account_id, '-')",
+                "CASE WHEN a.deleted THEN a.provider || '/' || a.name || ' (deleted)'
+                     ELSE COALESCE(a.provider || '/' || a.name, '#' || l.account_id, '-') END",
                 "l.account_id",
             ),
             GroupBy::Model => ("COALESCE(l.model, '-')", "l.model"),

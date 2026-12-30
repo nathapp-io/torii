@@ -95,6 +95,25 @@ async fn a_refreshed_secret_replaces_the_old_one_only() {
 }
 
 #[tokio::test]
+async fn a_refresh_read_before_account_deletion_is_discarded() {
+    let (_db, s) = store_with(&[]).await;
+    let check = checked(&s).await;
+    let account = s
+        .sign_in_account("openai", "me", b"old", Some(&check))
+        .await
+        .unwrap();
+    let read = s.account_secret(account.id).await.unwrap();
+    s.delete_account(account.id).await.unwrap();
+
+    assert!(
+        !s.refreshed(account.id, &read, b"new", Some(&check))
+            .await
+            .unwrap()
+    );
+    assert!(s.account_secret(account.id).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_refresh_leaves_a_disabled_account_disabled() {
     let (_db, s) = store_with(&[]).await;
     let check = checked(&s).await;

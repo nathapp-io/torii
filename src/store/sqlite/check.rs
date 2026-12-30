@@ -41,7 +41,7 @@ impl Sqlite {
         self.run(move |conn| {
             conn.execute(
                 "UPDATE meta SET value = ?2
-                 WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM accounts)",
+                 WHERE name = ?1 AND NOT EXISTS (SELECT 1 FROM accounts WHERE deleted = 0)",
                 params![NAME, value],
             )?;
             Ok(())

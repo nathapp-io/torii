@@ -97,8 +97,9 @@ impl Postgres {
             ),
             GroupBy::Provider => ("l.provider", "l.provider"),
             GroupBy::Account => (
-                "COALESCE(a.provider || '/' || a.name, '#' || l.account_id, '-')",
-                "l.account_id, a.provider, a.name",
+                "CASE WHEN a.deleted THEN a.provider || '/' || a.name || ' (deleted)'
+                     ELSE COALESCE(a.provider || '/' || a.name, '#' || l.account_id, '-') END",
+                "l.account_id, a.provider, a.name, a.deleted",
             ),
             GroupBy::Model => ("COALESCE(l.model, '-')", "l.model"),
             GroupBy::Tag => ("COALESCE(l.tag, '-')", "l.tag"),
