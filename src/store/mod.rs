@@ -32,6 +32,7 @@ pub use postgres::{PgTarget, TargetError};
 pub use projects::{DEFAULT_PROJECT, Project, Providers};
 pub use reset::{Cleared, Reset};
 pub(crate) use sessions::{LIFETIME, REFRESH, SharedSessions};
+pub use uncounted::Uncounted;
 #[cfg(test)]
 pub(crate) use {
     postgres::{CALL_TIME, REPORT_TIME},

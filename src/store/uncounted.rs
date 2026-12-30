@@ -1,12 +1,30 @@
 //! The setting that stops a key's requests when one of them is not counted.
 //! It is the time from which such a request stops the key; no time allows them
 //! all. Nothing of its own says that a key is stopped: it follows from the
-//! ledger, the setting and the time, as a reached limit does.
+//! ledger, the setting and the time, as a reached limit does. Here too is how
+//! many requests of a scope are uncounted, which is what the setting is read
+//! against.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::ledger::millis;
-use super::{Backend, Store, StoreError};
+use super::{Backend, Scope, Store, StoreError};
+
+/// How many requests are uncounted: those that may be billed and report no
+/// token count, and those that report no cost.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Uncounted {
+    pub tokens: u64,
+    pub cost: u64,
+}
+
+impl Uncounted {
+    /// Adds one row's numbers to these.
+    fn add(&mut self, row: Uncounted) {
+        self.tokens = self.tokens.saturating_add(row.tokens);
+        self.cost = self.cost.saturating_add(row.cost);
+    }
+}
 
 impl Store {
     /// Sets the time from which a request of the key that is not counted stops
@@ -38,6 +56,40 @@ impl Store {
             Backend::Postgres(db) => db.set_project_uncounted(name, since).await?,
         };
         found.ok_or(StoreError::NoSuchProject)
+    }
+
+    /// One result for each pair, in its order: how many requests at or after
+    /// that time are uncounted toward tokens, and how many toward cost. As
+    /// `totals`, the rows that still wait are counted, and none is counted
+    /// twice.
+    pub async fn uncounted(
+        &self,
+        of: &[(Scope, SystemTime)],
+    ) -> Result<Vec<Uncounted>, StoreError> {
+        if of.is_empty() {
+            return Ok(Vec::new());
+        }
+        let scopes: Vec<Scope> = of.iter().map(|&(scope, _)| scope).collect();
+        let of: Vec<(Scope, i64)> = of
+            .iter()
+            .map(|&(scope, since)| (scope, millis(since)))
+            .collect();
+        // Copied before the database is read, which leaves these rows out of
+        // its numbers: so each is counted once, whenever it is stored.
+        let waiting = self.queue.waiting_for(&scopes);
+        let except: Vec<String> = waiting.iter().map(|(uid, _)| uid.clone()).collect();
+        let mut counts = match &*self.backend {
+            Backend::Sqlite(db) => db.uncounted(of.clone(), except).await?,
+            Backend::Postgres(db) => db.uncounted(of.clone(), except).await?,
+        };
+        for (_, row) in waiting {
+            for (count, &(scope, since)) in counts.iter_mut().zip(&of) {
+                if row.is_in(scope) && row.at >= since {
+                    count.add(row.uncounted());
+                }
+            }
+        }
+        Ok(counts)
     }
 }
 

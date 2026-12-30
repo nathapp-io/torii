@@ -3,6 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::store::{Store, StoreError};
 use crate::testdb::TestDb;
 
+mod requests;
+
 /// A time of whole milliseconds since 1970, as the store keeps them.
 const WHEN: u64 = 1_800_000_000_123;
 

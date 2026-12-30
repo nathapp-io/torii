@@ -1,16 +1,68 @@
-//! The SQL of the setting that stops a key's uncounted requests.
+//! The SQL of the setting that stops a key's uncounted requests, and of the
+//! numbers of the requests that are uncounted.
 
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::Sqlite;
-use crate::store::StoreError;
+use crate::store::{Scope, StoreError, Uncounted};
 
 /// The step that added the setting. A version from before it would let a
 /// stopped key go on, so a database in which the setting is set may not be used
 /// by one.
 const STEP: i64 = 8;
 
+/// The columns `uncounted` reads: the rows that may be billed and report no
+/// token count, and those of them that report no cost. A row from before there
+/// was a mark has none, so neither filter holds for it.
+pub(in crate::store) const UNCOUNTED: &str = "COUNT(*) FILTER (WHERE l.billable = 1
+        AND COALESCE(l.input_tokens, l.output_tokens,
+                     l.cache_read_tokens, l.cache_write_tokens) IS NULL),
+    COUNT(*) FILTER (WHERE l.billable = 1 AND l.cost_usd IS NULL)";
+
 impl Sqlite {
+    /// `of` holds at least one scope and start time, in milliseconds. `except`
+    /// lists the uids to leave out.
+    pub(in crate::store) async fn uncounted(
+        &self,
+        of: Vec<(Scope, i64)>,
+        except: Vec<String>,
+    ) -> Result<Vec<Uncounted>, StoreError> {
+        let except = serde_json::to_string(&except)?;
+        self.run(move |conn| {
+            let mut values = vec![Value::from(except)];
+            // One select for each pair, numbered to keep their order.
+            let selects: Vec<String> = of
+                .into_iter()
+                .enumerate()
+                .map(|(n, (scope, since))| {
+                    let id_at = values.len() + 1;
+                    let (of_scope, id) = scope.condition(&format!("?{id_at}"));
+                    values.extend([Value::from(id), Value::from(since)]);
+                    let start = id_at + 1;
+                    // Rows from before there were uids have none.
+                    format!(
+                        "SELECT {n} AS n, {UNCOUNTED} FROM ledger l
+                         WHERE {of_scope} AND l.at >= ?{start}
+                             AND (l.uid IS NULL
+                                 OR l.uid NOT IN (SELECT value FROM json_each(?1)))"
+                    )
+                })
+                .collect();
+            let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
+            let mut statement = conn.prepare(&sql)?;
+            let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
+                let count = |column| row.get::<_, i64>(column).map(i64::unsigned_abs);
+                Ok(Uncounted {
+                    tokens: count(1)?,
+                    cost: count(2)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
     /// Returns false when there is no such key, or it is deleted.
     pub(in crate::store) async fn set_key_uncounted(
         &self,
