@@ -219,6 +219,7 @@ async fn the_routes_of_projects_and_keys_answer_with_the_store_s_words() {
     let p = json!({
         "id": 2, "name": "p", "enabled": true, "keys": 1,
         "providers": ["prov"], "limits": [],
+        "uncounted": "allow", "stopped_until": null,
     });
     assert_eq!(listed[1], p);
 }

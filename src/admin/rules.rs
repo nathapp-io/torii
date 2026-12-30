@@ -79,22 +79,31 @@ pub(super) async fn warnings(
         warnings.push(UNDER_COUNT.to_string());
     }
     if has(Metric::CostUsd) {
-        for provider in state.config.providers.values() {
-            let reachable = allowed.is_none_or(|list| list.contains(&provider.id));
-            if !reachable || !provider.prices.is_empty() {
-                continue;
-            }
-            if allowed.is_none() && unused(state, provider).await {
-                continue;
-            }
+        for id in unpriced(state, allowed).await {
             warnings.push(format!(
-                "provider {} has no prices configured, so its usage will not count toward a \
-                 cost limit, except for replies that say what was billed",
-                provider.id
+                "provider {id} has no prices configured, so its usage will not count toward a \
+                 cost limit, except for replies that say what was billed"
             ));
         }
     }
     warnings
+}
+
+/// The providers among `allowed` that it can reach and that have no prices
+/// configured; `None` is all of them.
+pub(super) async fn unpriced(state: &AppState, allowed: Option<&[String]>) -> Vec<String> {
+    let mut found = Vec::new();
+    for provider in state.config.providers.values() {
+        let reachable = allowed.is_none_or(|list| list.contains(&provider.id));
+        if !reachable || !provider.prices.is_empty() {
+            continue;
+        }
+        if allowed.is_none() && unused(state, provider).await {
+            continue;
+        }
+        found.push(provider.id.clone());
+    }
+    found
 }
 
 /// Whether this is a built-in provider without an account, which the operator

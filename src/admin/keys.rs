@@ -9,11 +9,11 @@ use super::rules::{
     shown_providers, warnings,
 };
 use super::{
-    ApiError, BY_CLI, CreatedKey, Done, Input, KeyEdit, KeyInfo, NewKey, NewLimits, Warnings,
-    check_name, finished, id,
+    ApiError, BY_CLI, CreatedKey, Done, Input, KeyEdit, KeyInfo, NewKey, NewLimits, Uncounted,
+    Warnings, check_name, finished, id, stopped,
 };
 use crate::AppState;
-use crate::store::{DEFAULT_PROJECT, KeyChange, StoreError};
+use crate::store::{DEFAULT_PROJECT, KeyChange, Scope, StoreError};
 
 const NO_SUCH_KEY: &str = "no such key";
 
@@ -54,7 +54,7 @@ pub(crate) async fn create_key(
 }
 
 /// The project's providers; `None`, for any, also when they cannot be read.
-async fn project_providers(
+pub(super) async fn project_providers(
     state: &AppState,
     name: &str,
 ) -> Result<Option<Vec<String>>, StoreError> {
@@ -64,13 +64,20 @@ async fn project_providers(
 }
 
 pub(super) async fn list(State(state): State<AppState>) -> Result<Json<Vec<KeyInfo>>, ApiError> {
-    keys(&state).await.map(Json)
+    let mut listed = keys(&state).await?;
+    // Only this listing reads the ledger for what is stopped now.
+    let stopped = stopped(&state, &listed, &[]).await?;
+    for key in &mut listed {
+        key.stopped_until = stopped.get(&Scope::Key(key.id)).cloned();
+    }
+    Ok(Json(listed))
 }
 
 /// The keys that are not deleted.
 pub(crate) async fn keys(state: &AppState) -> Result<Vec<KeyInfo>, ApiError> {
     let mut listed = Vec::new();
     for key in state.store.key_listing().await? {
+        let uncounted = Uncounted::of(key.uncounted_since);
         listed.push(KeyInfo {
             id: key.id,
             label: key.label,
@@ -78,6 +85,9 @@ pub(crate) async fn keys(state: &AppState) -> Result<Vec<KeyInfo>, ApiError> {
             enabled: key.enabled,
             limits: shown_limits(key.limits),
             project: key.project,
+            uncounted,
+            stopped_until: None,
+            uncounted_since: key.uncounted_since,
         });
     }
     Ok(listed)

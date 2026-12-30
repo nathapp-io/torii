@@ -1,6 +1,8 @@
 //! Projects. As for keys, the handlers call functions that hold the rules and
 //! are told who asks.
 
+use std::time::SystemTime;
+
 use axum::extract::{Path, State};
 use axum::response::Json;
 use serde::{Deserialize, Serialize};
@@ -9,9 +11,12 @@ use super::rules::{
     NOTHING_TO_CHANGE, configured, limit_rules, providers_change, shown_limits, shown_providers,
     warnings,
 };
-use super::{ApiError, BY_CLI, Done, Input, NewLimits, Warnings, check_project_name, finished};
+use super::{
+    ApiError, BY_CLI, Done, Input, NewLimits, Uncounted, Warnings, check_project_name, finished,
+    stopped,
+};
 use crate::AppState;
-use crate::store::StoreError;
+use crate::store::{Scope, StoreError};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,24 +57,44 @@ pub struct ProjectInfo {
     pub keys: u64,
     pub providers: Option<Vec<String>>,
     pub limits: Vec<String>,
+    /// As `KeyInfo::uncounted`.
+    #[serde(default)]
+    pub uncounted: Uncounted,
+    /// As `KeyInfo::stopped_until`.
+    pub stopped_until: Option<String>,
+    /// As `KeyInfo::uncounted_since`.
+    #[serde(skip)]
+    pub uncounted_since: Option<SystemTime>,
 }
 
 pub(super) async fn list(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ProjectInfo>>, ApiError> {
-    projects(&state).await.map(Json)
+    let mut listed = projects(&state).await?;
+    // Only this listing reads the ledger for what is stopped now.
+    let stopped = stopped(&state, &[], &listed).await?;
+    for project in &mut listed {
+        project.stopped_until = stopped.get(&Scope::Project(project.id)).cloned();
+    }
+    Ok(Json(listed))
 }
 
 /// The projects that are not deleted.
 pub(crate) async fn projects(state: &AppState) -> Result<Vec<ProjectInfo>, ApiError> {
     let projects = state.store.project_listing().await?.into_iter();
-    let listed = projects.map(|project| ProjectInfo {
-        id: project.id,
-        name: project.name,
-        enabled: project.enabled,
-        keys: project.keys,
-        providers: shown_providers(project.providers),
-        limits: shown_limits(project.limits),
+    let listed = projects.map(|project| {
+        let uncounted = Uncounted::of(project.uncounted_since);
+        ProjectInfo {
+            id: project.id,
+            name: project.name,
+            enabled: project.enabled,
+            keys: project.keys,
+            providers: shown_providers(project.providers),
+            limits: shown_limits(project.limits),
+            uncounted,
+            stopped_until: None,
+            uncounted_since: project.uncounted_since,
+        }
     });
     Ok(listed.collect())
 }

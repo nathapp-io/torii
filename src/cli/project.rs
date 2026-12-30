@@ -3,10 +3,12 @@
 use clap::{ArgGroup, Subcommand};
 use hyper::Method;
 
-use super::{CliError, limits_cell, providers_cell, table, warn};
+use super::{
+    CliError, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
+};
 use crate::admin::client::Client;
 use crate::admin::{
-    CreatedProject, Done, NewLimits, NewProject, ProjectEdit, ProjectInfo, Warnings,
+    CreatedProject, Done, NewLimits, NewProject, NewUncounted, ProjectEdit, ProjectInfo, Warnings,
     is_project_name,
 };
 
@@ -41,6 +43,12 @@ pub enum ProjectCommand {
         name: String,
         #[arg(value_name = "RULE")]
         rules: Vec<String>,
+    },
+    /// Stop the project's keys when a request cannot be counted, or let them go on
+    Uncounted {
+        name: String,
+        #[arg(value_parser = ["allow", "refuse"])]
+        setting: String,
     },
     /// Let a project's keys in again
     Enable { name: String },
@@ -87,6 +95,14 @@ pub(super) async fn run(command: ProjectCommand, client: &Client) -> Result<(), 
             let set: Warnings = client.send(Method::PUT, &target, &new).await?;
             warn(&set.warnings);
         }
+        ProjectCommand::Uncounted { name, setting } => {
+            let target = path(&name, "/uncounted")?;
+            let new = NewUncounted {
+                uncounted: uncounted_setting(&setting),
+            };
+            let set: Warnings = client.send(Method::PUT, &target, &new).await?;
+            warn(&set.warnings);
+        }
         ProjectCommand::Enable { name } => {
             client.post::<Done>(&path(&name, "/enable")?).await?;
         }
@@ -114,6 +130,7 @@ async fn list(client: &Client) -> Result<(), CliError> {
         .into_iter()
         .map(|project| {
             let enabled = if project.enabled { "yes" } else { "no" };
+            let uncounted = uncounted_cell(project.uncounted, project.stopped_until.as_deref());
             [
                 project.id.to_string(),
                 project.name,
@@ -121,10 +138,19 @@ async fn list(client: &Client) -> Result<(), CliError> {
                 project.keys.to_string(),
                 providers_cell(project.providers),
                 limits_cell(project.limits),
+                uncounted,
             ]
         })
         .collect();
-    let header = ["ID", "NAME", "ENABLED", "KEYS", "PROVIDERS", "LIMITS"];
+    let header = [
+        "ID",
+        "NAME",
+        "ENABLED",
+        "KEYS",
+        "PROVIDERS",
+        "LIMITS",
+        "UNCOUNTED",
+    ];
     print!("{}", table(header, &rows, "there are no projects"));
     Ok(())
 }

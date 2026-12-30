@@ -17,6 +17,8 @@ mod replace;
 mod socket;
 #[path = "admin_cli/support.rs"]
 mod support;
+#[path = "admin_cli/uncounted.rs"]
+mod uncounted;
 
 use std::time::Duration;
 
@@ -389,9 +391,9 @@ async fn key_list_prints_limits_as_key_limit_takes_them() {
     let stored = gateway.store.key_limits(1).await.unwrap();
 
     let list = ok(&gateway, &["key", "list"]).await;
-    // The last cell is the project.
+    // The last cell is the setting, and the one before it the project.
     let cells = row(&list.stdout, "a");
-    let printed = cells[4..cells.len() - 1].to_vec();
+    let printed = cells[4..cells.len() - 2].to_vec();
     ok(&gateway, &["key", "limit", "1"]).await;
     let mut args = vec!["key", "limit", "1"];
     args.extend(printed.iter().map(String::as_str));
