@@ -90,6 +90,23 @@ fn every_setting_is_compared_and_listed_in_order() {
     assert_eq!(settings, expected);
 }
 
+#[test]
+fn a_change_within_a_price_tier_is_seen() {
+    let with = |above: u32, input: f64| {
+        let text = format!(
+            "[providers.p]\nbase_url = \"https://a.test\"\n[providers.p.prices.m]\n\
+             input = 1.0\noutput = 1.0\n\
+             tiers = [{{ above_tokens = {above}, input = {input:.1}, output = 2.0 }}]"
+        );
+        Config::parse(&text).unwrap()
+    };
+    assert!(changes(&with(5, 2.0), &with(5, 2.0)).changed.is_empty());
+    for new in [with(6, 2.0), with(5, 3.0)] {
+        let settings = changes(&with(5, 2.0), &new).changed.remove(0).settings;
+        assert_eq!(settings, ["prices"]);
+    }
+}
+
 /// The settings that belong to no provider, in the order they are listed.
 #[test]
 fn a_setting_of_no_provider_is_listed_by_its_name() {

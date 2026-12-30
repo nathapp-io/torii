@@ -179,7 +179,7 @@ indented = "".join(
     "    " + line if line.strip() else line for line in config.splitlines(keepends=True)
 )
 out = head + marker + indented + "".join(tail)
-out = out.replace("          image: torii:0.1.0", "          image: " + image)
+out = out.replace("          image: torii:0.2.0", "          image: " + image)
 # The database of this test speaks no TLS; the example itself asks for it.
 probe = "          readinessProbe:\n"
 if out.count(probe) != 1:
