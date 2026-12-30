@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::date_from_days;
-use crate::store::{Scope, Store, StoreError, Totals};
+use crate::store::{Scope, Store, StoreError, Totals, Uncounted};
 
 const DAY_SECS: u64 = 86_400;
 /// From any first of a month, this many days on is inside the next month.
@@ -58,6 +58,15 @@ impl Window {
             Window::Day => "day",
             Window::Week => "week",
             Window::Month => "month",
+        }
+    }
+
+    /// The shorter window first, to break a tie between rules.
+    fn length(self) -> u8 {
+        match self {
+            Window::Day => 0,
+            Window::Week => 1,
+            Window::Month => 2,
         }
     }
 }
@@ -223,6 +232,80 @@ pub async fn check(
         scope,
         rule: rule.clone(),
     }))
+}
+
+/// A scope whose uncounted requests stop it, and its rules.
+pub struct Watched<'a> {
+    pub scope: Scope,
+    pub rules: &'a [LimitRule],
+    pub since: SystemTime,
+}
+
+/// For each of `watched`, the rule that stops it at `now`, if one does.
+///
+/// A token rule stops its scope when there is a row uncounted toward tokens at
+/// or after both the start of the rule's window and the setting, and a cost
+/// rule when there is one uncounted toward cost; a requests rule never does.
+/// When several rules stop a scope, it is the one whose window ends last; of
+/// those that end together, tokens come before cost, and then the shorter
+/// window.
+pub async fn stops(
+    store: &Store,
+    watched: &[Watched<'_>],
+    now: SystemTime,
+) -> Result<Vec<Option<LimitRule>>, StoreError> {
+    // One pair for each scope and time that a token or cost rule asks about.
+    let mut asked: Vec<(Scope, SystemTime)> = Vec::new();
+    for watch in watched {
+        for rule in watch.rules {
+            if rule.metric == Metric::Requests {
+                continue;
+            }
+            let since = counting_from(rule.window, watch.since, now);
+            if !asked.contains(&(watch.scope, since)) {
+                asked.push((watch.scope, since));
+            }
+        }
+    }
+    if asked.is_empty() {
+        return Ok(vec![None; watched.len()]);
+    }
+    let counts = store.uncounted(&asked).await?;
+    let counts: HashMap<(Scope, SystemTime), Uncounted> = asked.into_iter().zip(counts).collect();
+    let stopped = watched
+        .iter()
+        .map(|watch| {
+            watch
+                .rules
+                .iter()
+                .filter(|rule| {
+                    let at = counting_from(rule.window, watch.since, now);
+                    let Some(count) = counts.get(&(watch.scope, at)) else {
+                        return false;
+                    };
+                    match rule.metric {
+                        Metric::Requests => false,
+                        Metric::Tokens => count.tokens > 0,
+                        Metric::CostUsd => count.cost > 0,
+                    }
+                })
+                .min_by_key(|rule| {
+                    (
+                        Reverse(window_end(rule.window, now)),
+                        rule.metric,
+                        rule.window.length(),
+                    )
+                })
+                .cloned()
+        })
+        .collect();
+    Ok(stopped)
+}
+
+/// The time from which a rule counts the rows of its scope: both the start of
+/// its window and the setting.
+fn counting_from(window: Window, since: SystemTime, now: SystemTime) -> SystemTime {
+    window_start(window, now).max(since)
 }
 
 #[cfg(test)]

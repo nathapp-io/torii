@@ -6,6 +6,8 @@ use crate::testdb::TestDb;
 use crate::usage::Usage;
 use crate::wire::Wire;
 
+mod stopped;
+
 fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
 }

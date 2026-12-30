@@ -150,7 +150,7 @@ pub async fn handle(
         let FoundKey {
             key,
             limits,
-            uncounted_since: _,
+            uncounted_since,
             project,
         } = found;
         log.key_id = Some(key.id);
@@ -170,7 +170,9 @@ pub async fn handle(
         }
         // Before the body is read or an account is touched.
         let project_id = project.id;
-        if let Some(refused) = over_limit(&state, key.id, limits, project, wire).await? {
+        if let Some(refused) =
+            over_limit(&state, key.id, limits, uncounted_since, project, wire).await?
+        {
             return Err(Answer::Ready(refused));
         }
         Ok(Admitted {
