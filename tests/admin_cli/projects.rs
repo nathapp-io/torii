@@ -285,7 +285,8 @@ async fn project_limits_that_can_under_count_are_warned_about() {
     let under = "warning: a token or cost limit can under-count when a provider reports \
                  no usage; add a requests limit\n";
     let unpriced = "warning: provider other has no prices configured, so its usage will \
-                    not count toward a cost limit\n";
+                    not count toward a cost limit, except for replies that say what \
+                    was billed\n";
 
     let made = run(&gateway, "project create a --limit day:cost=1").await;
     assert_eq!(made.stderr, format!("created project 2\n{under}{unpriced}"));

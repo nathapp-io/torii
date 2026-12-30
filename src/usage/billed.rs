@@ -4,6 +4,10 @@ use serde_json::Value;
 
 use super::Usage;
 
+/// More than any request costs. A larger amount is a mistake, and sums of such
+/// could leave the range of the database's numbers.
+const MAX_USD: f64 = 1_000_000.0;
+
 /// Reads the `usage` object of a reply. A later cost replaces an earlier one.
 pub(super) fn read(counts: &Value, usage: &mut Usage) {
     usage.billed = billed(counts).or(usage.billed);
@@ -18,7 +22,7 @@ fn billed(counts: &Value) -> Option<f64> {
         // The provider bills its own part to the operator's key there.
         true => cost + upstream(&counts["cost_details"])?,
     };
-    total.is_finite().then_some(total)
+    (total <= MAX_USD).then_some(total)
 }
 
 fn upstream(details: &Value) -> Option<f64> {

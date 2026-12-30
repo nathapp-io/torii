@@ -300,6 +300,7 @@ fn a_cost_that_is_not_plainly_what_was_billed_is_left_out() {
         r#"{"cost":0.25,"is_byok":true,"cost_details":{"upstream_inference_cost":null}}"#,
         r#"{"cost":0.25,"is_byok":true,"cost_details":{"upstream_inference_cost":-1}}"#,
         r#"{"cost":1e308,"is_byok":true,"cost_details":{"upstream_inference_cost":1e308}}"#,
+        r#"{"cost":1000001,"is_byok":false}"#,
     ];
     for usage in unclear {
         assert_eq!(billed(usage), [None; 3], "{usage}");
@@ -315,4 +316,27 @@ fn a_billed_cost_in_a_stream_outlives_a_later_report_without_one() {
     );
     let got = tap(Wire::OpenAiChat, SSE, &[stream.as_bytes()]);
     assert_eq!((got.billed, got.input), (Some(0.2), Some(1000)));
+}
+
+#[test]
+fn a_billed_cost_is_read_from_the_last_event_of_the_other_streams() {
+    let responses = r#"data: {"type":"response.created","response":{"model":"m","usage":null}}
+
+data: {"type":"response.completed","response":{"model":"m","usage":{"input_tokens":8,"output_tokens":5,"cost":0.25,"is_byok":false}}}
+
+"#;
+    let messages = r#"data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":12,"output_tokens":0}}}
+
+data: {"type":"message_delta","usage":{"output_tokens":4,"cost":0.25,"is_byok":false}}
+
+data: {"type":"message_stop"}
+
+"#;
+    for (wire, stream) in [
+        (Wire::OpenAiResponses, responses),
+        (Wire::AnthropicMessages, messages),
+    ] {
+        let got = tap(wire, SSE, &[stream.as_bytes()]);
+        assert_eq!(got.billed, Some(0.25), "{stream}");
+    }
 }
