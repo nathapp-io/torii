@@ -1,7 +1,7 @@
 FROM rust:1-bookworm AS build
 WORKDIR /build
 COPY . .
-# The checkout is not in the build: `--build-arg TORII_COMMIT=$(git rev-parse --short=9 HEAD)`.
+# The checkout is not in the build, so its commit is told; the README has the command.
 ARG TORII_COMMIT
 RUN cargo build --release --locked && mkdir /torii-state
 

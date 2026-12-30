@@ -22,10 +22,15 @@ fn main() {
 /// The commit a build without a checkout is told, such as that of the image.
 fn given() -> Option<String> {
     let commit = std::env::var("TORII_COMMIT").ok()?;
-    let usable = !commit.is_empty()
-        && commit
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if commit.is_empty() {
+        return None;
+    }
+    let usable = commit
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !usable {
+        println!("cargo::warning=TORII_COMMIT is not a commit hash and is ignored");
+    }
     usable.then_some(commit)
 }
 
@@ -35,11 +40,20 @@ fn checked_out() -> Option<String> {
     if !Path::new(".git").exists() {
         return None;
     }
-    // Written on every commit and checkout.
-    let log = git(&["rev-parse", "--git-path", "logs/HEAD"])?;
-    if Path::new(&log).exists() {
-        println!("cargo::rerun-if-changed={log}");
+    let commit = described();
+    if commit.is_none() {
+        println!("cargo::warning=git cannot read this checkout, so the build names no commit");
+        // Never there, which makes the next build ask again.
+        println!("cargo::rerun-if-changed=.git/torii-no-commit");
     }
+    commit
+}
+
+fn described() -> Option<String> {
+    // Written on every commit and checkout. Where git keeps no such log, the
+    // missing file makes every build ask again.
+    let log = git(&["rev-parse", "--git-path", "logs/HEAD"])?;
+    println!("cargo::rerun-if-changed={log}");
     let commit = git(&["rev-parse", "--short=9", "HEAD"])?;
     let changes = git(&[&["status", "--porcelain", "--"], &SOURCES[..]].concat())?;
     Some(match changes.is_empty() {

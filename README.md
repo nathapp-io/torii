@@ -523,7 +523,7 @@ one that others can read. `.env` holds `TORII_A_IMAGE` and `TORII_B_IMAGE`, and
 nothing secret. From a checkout of this repository, on the Docker host:
 
 ```sh
-docker build -t torii:0.1.0 --build-arg TORII_COMMIT="$(git rev-parse --short=9 HEAD)" .
+docker build -t torii:0.1.0 --build-arg TORII_COMMIT="$(git describe --always --abbrev=9 --exclude='*' --dirty=-modified)" .
 [ -e deploy/compose/.env ] || cp deploy/compose/example.env deploy/compose/.env
 
 # The master key and the database address live in files, which only the
@@ -632,7 +632,7 @@ load it (`kind load docker-image torii:0.1.0`). From a checkout of this
 repository:
 
 ```sh
-docker build -t torii:0.1.0 --build-arg TORII_COMMIT="$(git rev-parse --short=9 HEAD)" .
+docker build -t torii:0.1.0 --build-arg TORII_COMMIT="$(git describe --always --abbrev=9 --exclude='*' --dirty=-modified)" .
 
 # The master key and the database address live only in the Secret. Keep a copy
 # of the key: it is the one the database was set up with. Both are made in a
