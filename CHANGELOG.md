@@ -3,7 +3,7 @@
 ## Unreleased
 
 - An account can be deleted, with `torii account delete <id>` on the command
-  line and on its page in the web UI. Its name can be used again, and its usage
+  line and on the Accounts page of the web UI. Its name can be used again, and its usage
   stays in the reports as `prov/one#1 (deleted)`. The key or sign-in stays valid
   at the provider until it is revoked there. A version from before this one
   shows a deleted account as a disabled one under its name with `#` and its id;

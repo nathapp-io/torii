@@ -263,9 +263,8 @@ one without a secret, under its name followed by `#` and its id, such as
 `one#1`: it sends no request to it and refuses to enable it. Such an account
 must not be given a secret there with `torii account replace <id>`, also when a
 reset of the master key lists it, as that version would use it again.
-`torii account order` there must name such an account too, as it did before the
-deletion, or it refuses the order. This version goes on treating the account as
-deleted.
+`torii account order` there must name such an account too, by that name, or it
+refuses the order. This version goes on treating the account as deleted.
 
 A version without the [Web UI](#web-ui) does not start with a `[ui]` table in
 `config.toml`, whatever it says. Remove the table before you go back to one.
@@ -1034,8 +1033,8 @@ where other calls to the database get 5 s.
 
 Account names, key labels and project names are 1 to 64 of `a-z 0-9 . _ -`; a
 project name starts with a letter or digit. Changes take effect at once. An
-account can be deleted for good, with `torii account delete <id>` or on its page
-in the web UI; disable it instead if you may want it back. torii empties the
+account can be deleted for good, with `torii account delete <id>` or on the
+Accounts page of the web UI; disable it instead if you may want it back. torii empties the
 stored secret, and no command brings the account back: add a new one.
 
 `key replace` keeps the key's id, label, project, providers, limits and usage,
