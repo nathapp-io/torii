@@ -144,6 +144,27 @@ impl Postgres {
         .await
     }
 
+    /// The project of each of these keys, as it is now; a key that is not
+    /// there is left out.
+    pub(in crate::store) async fn key_projects(
+        &self,
+        ids: Vec<i64>,
+    ) -> Result<Vec<(i64, i64)>, StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                let rows =
+                    sqlx::query("SELECT id, project_id FROM gateway_keys WHERE id = ANY($1)")
+                        .bind(ids)
+                        .fetch_all(conn)
+                        .await?;
+                rows.iter()
+                    .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+                    .collect()
+            })
+        })
+        .await
+    }
+
     pub(in crate::store) async fn set_key_enabled(
         &self,
         id: i64,

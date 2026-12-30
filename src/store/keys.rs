@@ -1,5 +1,6 @@
 //! Gateway keys. Only the SHA-256 of a key is stored.
 
+use std::collections::HashMap;
 use std::time::SystemTime;
 
 use base64::Engine;
@@ -205,6 +206,17 @@ impl Store {
             Backend::Postgres(db) => db.key_limits(id).await?,
         };
         read_limits(stored)
+    }
+
+    /// The project each of these keys is in now. A key that is not there is
+    /// left out, so its rows count for no project, as the stored ones do.
+    pub(super) async fn key_projects(&self, ids: &[i64]) -> Result<HashMap<i64, i64>, StoreError> {
+        let ids = ids.to_vec();
+        let rows = match &*self.backend {
+            Backend::Sqlite(db) => db.key_projects(ids).await?,
+            Backend::Postgres(db) => db.key_projects(ids).await?,
+        };
+        Ok(rows.into_iter().collect())
     }
 }
 

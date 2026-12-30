@@ -3,7 +3,7 @@
 use super::*;
 
 use crate::store::sqlite::UNCOUNTED;
-use crate::store::{LedgerRow, Scope, Uncounted};
+use crate::store::{KeyChange, LedgerRow, Scope, Uncounted};
 use crate::usage::Usage;
 use crate::wire::Wire;
 
@@ -186,6 +186,75 @@ async fn a_project_counts_the_requests_of_every_key_in_it() {
     let got = both(&s, Scope::Project(app), at(0)).await;
 
     assert_eq!(got, Uncounted { tokens: 2, cost: 2 });
+}
+
+/// A key that is moved takes the row that waits along. The move is made before
+/// the row is recorded: SQLite locks the whole database against writers while
+/// the ledger is held, so a move cannot be made in between there, as
+/// `a_key_moved_while_its_row_waits_takes_it_along` does on a server.
+#[tokio::test]
+async fn a_key_that_was_moved_takes_the_row_that_still_waits_with_it() {
+    let (db, s) = fresh().await;
+    let app = s.create_project("app", None, &[]).await.unwrap().id;
+    let away = s.create_project("away", None, &[]).await.unwrap().id;
+    let (key, _) = s.create_key_in("app", "a", None, &[]).await.unwrap();
+    // The request arrived while the key was in `app`, and the key was moved
+    // before its row was stored: the row it left still names `app`.
+    let moved = KeyChange {
+        project: Some("away".to_string()),
+        ..KeyChange::default()
+    };
+    s.edit_key(key.id, moved).await.unwrap();
+    let ledger = db.hold_ledger().await;
+    s.record(LedgerRow {
+        project_id: app,
+        ..billable(key.id, 1_000)
+    });
+
+    let in_app = uncounted(&s, Scope::Project(app), at(0)).await;
+    let in_away = uncounted(&s, Scope::Project(away), at(0)).await;
+    ledger.release().await;
+    stored(&s).await;
+    let after_app = uncounted(&s, Scope::Project(app), at(0)).await;
+    let after_away = uncounted(&s, Scope::Project(away), at(0)).await;
+
+    assert_eq!(in_app, Uncounted::default());
+    assert_eq!(in_away, Uncounted { tokens: 1, cost: 1 });
+    assert_eq!((after_app, after_away), (in_app, in_away));
+}
+
+/// The same, with the move made while the row still waits: a server holds the
+/// ledger alone against writers, so the key can be moved in between.
+#[tokio::test]
+async fn a_key_moved_while_its_row_waits_takes_it_along() {
+    let (db, s) = fresh().await;
+    if !db.is_postgres() {
+        return;
+    }
+    let app = s.create_project("app", None, &[]).await.unwrap().id;
+    let away = s.create_project("away", None, &[]).await.unwrap().id;
+    let (key, _) = s.create_key_in("app", "a", None, &[]).await.unwrap();
+    let ledger = db.hold_ledger().await;
+    s.record(LedgerRow {
+        project_id: app,
+        ..billable(key.id, 1_000)
+    });
+    let moved = KeyChange {
+        project: Some("away".to_string()),
+        ..KeyChange::default()
+    };
+    s.edit_key(key.id, moved).await.unwrap();
+
+    let in_app = uncounted(&s, Scope::Project(app), at(0)).await;
+    let in_away = uncounted(&s, Scope::Project(away), at(0)).await;
+    ledger.release().await;
+    stored(&s).await;
+    let after_app = uncounted(&s, Scope::Project(app), at(0)).await;
+    let after_away = uncounted(&s, Scope::Project(away), at(0)).await;
+
+    assert_eq!(in_app, Uncounted::default());
+    assert_eq!(in_away, Uncounted { tokens: 1, cost: 1 });
+    assert_eq!((after_app, after_away), (in_app, in_away));
 }
 
 #[tokio::test]

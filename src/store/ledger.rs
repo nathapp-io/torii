@@ -80,7 +80,9 @@ impl Scope {
 /// totals it adds to.
 #[derive(Clone, Copy)]
 pub(super) struct Counted {
-    key_id: i64,
+    /// Read by `uncounted` too, which counts a row that waits for the project
+    /// its key is in now, not the one the row names.
+    pub(super) key_id: i64,
     project_id: i64,
     /// Milliseconds since 1970. Read by `uncounted` too, which counts a row
     /// that waits only from the time it asks for.

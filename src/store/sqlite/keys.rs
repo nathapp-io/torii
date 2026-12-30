@@ -160,6 +160,24 @@ impl Sqlite {
         .await
     }
 
+    /// The project of each of these keys, as it is now; a key that is not
+    /// there is left out.
+    pub(in crate::store) async fn key_projects(
+        &self,
+        ids: Vec<i64>,
+    ) -> Result<Vec<(i64, i64)>, StoreError> {
+        let ids = serde_json::to_string(&ids)?;
+        self.run(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, project_id FROM gateway_keys
+                 WHERE id IN (SELECT value FROM json_each(?1))",
+            )?;
+            let rows = statement.query_map([ids], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
     pub(in crate::store) async fn set_key_enabled(
         &self,
         id: i64,
