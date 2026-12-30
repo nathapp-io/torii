@@ -258,6 +258,9 @@ account has been signed in, the way back is the copy made before the upgrade.
 A version without the [Web UI](#web-ui) does not start with a `[ui]` table in
 `config.toml`, whatever it says. Remove the table before you go back to one.
 
+Version 0.1.0 and those before it do not start with `tiers` in a price. Remove
+them before you go back to one.
+
 #### Before the upgrade: the copy
 
 For SQLite (`~/.torii` here and below stands for the home):
@@ -895,7 +898,7 @@ tiers = [
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
 | `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body over 32 MB, which is streamed, that includes the whole upload. A reply that keeps coming has no overall deadline. |
 | `prices` | Per model, matched against the model name the reply reports. Not used for a reply that says what was billed, as those of OpenRouter do in the formats torii reads. |
-| `prices.<model>.tiers` | Prices for long prompts. The tier with the highest `above_tokens` that the prompt is above prices the whole request, the reply too. The size of a prompt includes the tokens read from and written to the cache. A cache price left out is 0, not that of the model. |
+| `prices.<model>.tiers` | Prices for long prompts. The tier with the highest `above_tokens` that the prompt is above prices the whole request, the reply too. The size of a prompt includes the tokens read from and written to the cache. A cache price that the model has must be given again in each tier. |
 
 Proxy variables in the environment are ignored.
 

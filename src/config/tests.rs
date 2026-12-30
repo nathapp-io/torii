@@ -172,6 +172,7 @@ fn errors_never_echo_config_values() {
         provider("api_key = \"sk-very-secret"),
         provider("idle_timeout_secs = \"sk-very-secret\""),
         provider("[providers.p.prices.m]\ninput = \"sk-very-secret\"\noutput = 1.0"),
+        tiered("{ above_tokens = \"sk-very-secret\", input = 1.0, output = 1.0 }"),
         "providers = \"sk-very-secret\"\n".to_string(),
     ];
     for text in cases {
@@ -534,7 +535,10 @@ fn a_price_may_have_tiers_for_long_prompts() {
     assert_eq!(tiers.len(), 2);
     assert_eq!(tiers[0].above_tokens, 272_000);
     assert_eq!((tiers[0].input, tiers[0].output), (2.0, 3.0));
-    assert_eq!((tiers[0].cache_read, tiers[0].cache_write), (0.2, 0.0));
+    assert_eq!(
+        (tiers[0].cache_read, tiers[0].cache_write),
+        (Some(0.2), None)
+    );
     let plain = Config::parse(&provider(
         "[providers.p.prices.m]\ninput = 1.0\noutput = 2.0",
     ));
@@ -563,5 +567,21 @@ fn tiers_that_cannot_be_meant_are_refused() {
     for (tiers, reason) in cases {
         let message = error_of(&tiered(&tiers));
         assert!(message.contains(reason), "{tiers}: {message}");
+    }
+}
+
+/// It would read as 0, so that a longer prompt cost less.
+#[test]
+fn a_tier_without_a_cache_price_the_model_has_is_refused() {
+    for field in ["cache_read", "cache_write"] {
+        let price = |tier: &str| {
+            provider(&format!(
+                "[providers.p.prices.m]\ninput = 1.0\noutput = 1.0\n{field} = 0.1\n\
+                 tiers = [{{ above_tokens = 5, input = 2.0, output = 2.0{tier} }}]"
+            ))
+        };
+        let message = error_of(&price(""));
+        assert!(message.contains("cache prices"), "{field}: {message}");
+        Config::parse(&price(&format!(", {field} = 0.0"))).unwrap();
     }
 }

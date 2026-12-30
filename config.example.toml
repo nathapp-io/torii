@@ -67,5 +67,6 @@ idle_timeout_secs = 120
 [providers.openrouter.prices."z-ai/glm"]
 input = 0.5
 output = 2.0
-# Other prices for a request whose prompt has more tokens than this:
+# Other prices for a request whose prompt has more tokens than this. A cache
+# price above must be given again in each tier.
 # tiers = [{ above_tokens = 200000, input = 1.0, output = 3.0 }]

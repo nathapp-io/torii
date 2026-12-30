@@ -91,8 +91,8 @@ fn a_long_prompt_is_priced_at_the_highest_tier_it_is_above() {
         above_tokens,
         input: rate,
         output: rate,
-        cache_read: rate,
-        cache_write: rate,
+        cache_read: Some(rate),
+        cache_write: Some(rate),
     };
     // The order in the config does not matter.
     let price = Price {

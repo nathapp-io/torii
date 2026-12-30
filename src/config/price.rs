@@ -24,10 +24,9 @@ pub struct Tier {
     pub above_tokens: u64,
     pub input: f64,
     pub output: f64,
-    #[serde(default)]
-    pub cache_read: f64,
-    #[serde(default)]
-    pub cache_write: f64,
+    /// May be left out only where the model has none either.
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
 }
 
 /// The four prices that apply to one request.
@@ -63,6 +62,14 @@ impl Price {
         if !rates.all(|rates| rates.is_valid()) {
             return Some("must be finite and not negative");
         }
+        // Taken as 0, it would make a longer prompt the cheaper one.
+        let forgotten = self.tiers.iter().any(|tier| {
+            (tier.cache_read.is_none() && self.cache_read > 0.0)
+                || (tier.cache_write.is_none() && self.cache_write > 0.0)
+        });
+        if forgotten {
+            return Some("must give the cache prices of the model again in each tier");
+        }
         let mut sizes: Vec<u64> = self.tiers.iter().map(|tier| tier.above_tokens).collect();
         if sizes.contains(&0) {
             return Some("must have `above_tokens` of at least 1 in each tier");
@@ -78,8 +85,8 @@ impl Tier {
         Rates {
             input: self.input,
             output: self.output,
-            cache_read: self.cache_read,
-            cache_write: self.cache_write,
+            cache_read: self.cache_read.unwrap_or(0.0),
+            cache_write: self.cache_write.unwrap_or(0.0),
         }
     }
 }
