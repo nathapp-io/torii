@@ -159,6 +159,7 @@ fn ledger_row() -> LedgerRow {
             ..Usage::default()
         },
         cost_usd: Some(1.0),
+        billable: false,
     }
 }
 

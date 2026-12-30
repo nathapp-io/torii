@@ -28,6 +28,11 @@ pub struct LedgerRow {
     pub completed: bool,
     pub usage: Usage,
     pub cost_usd: Option<f64>,
+    /// Whether the provider may bill for this request: a `POST` that costs
+    /// something, sent to an account, answered with success or left by the
+    /// caller before a reply. A billable row that reports no use is a request
+    /// whose use is unknown, not one that cost nothing.
+    pub billable: bool,
 }
 
 #[derive(Default, PartialEq, Debug)]

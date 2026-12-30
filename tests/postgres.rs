@@ -31,6 +31,7 @@ fn row(key_id: i64, at: SystemTime, tag: Option<&str>) -> LedgerRow {
         completed: true,
         usage: Usage::default(),
         cost_usd: None,
+        billable: false,
     }
 }
 

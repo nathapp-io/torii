@@ -18,6 +18,8 @@ pub struct Row {
     pub completed: bool,
     pub tokens: [Option<i64>; 4],
     pub cost_usd: Option<f64>,
+    /// `None` when the row was stored without the mark.
+    pub billable: Option<bool>,
 }
 
 /// Waits for the gateway to store the rows it has taken.
@@ -29,7 +31,7 @@ pub async fn rows(gateway: &TestGateway) -> Vec<Row> {
     stored(gateway).await;
     let sql = "SELECT at, key_id, tag, provider, account_id, wire, model, status, latency_ms,
                       completed, input_tokens, output_tokens, cache_read_tokens,
-                      cache_write_tokens, cost_usd
+                      cache_write_tokens, cost_usd, billable
                FROM ledger ORDER BY id";
     let rows = gateway.db.rows(sql).await;
     rows.iter().map(|cells| row(cells)).collect()
@@ -51,6 +53,7 @@ fn row(cells: &[Cell]) -> Row {
         completed: number(9) != 0,
         tokens: [10, 11, 12, 13].map(|index: usize| cells[index].int()),
         cost_usd: cells[14].real(),
+        billable: cells[15].int().map(|mark| mark != 0),
     }
 }
 

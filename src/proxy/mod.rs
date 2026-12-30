@@ -67,6 +67,8 @@ pub struct RequestMeta {
     pub provider: String,
     /// The account whose reply the caller received, if any was.
     pub account_id: Option<i64>,
+    /// Whether the request's method and path allow a provider to bill for it.
+    pub may_bill: bool,
 }
 
 /// Why the gateway answers a request itself. The message goes to the caller.
@@ -314,6 +316,7 @@ async fn relay(
             return response;
         }
     };
+    let may_bill = record::may_bill(&head.method, &rest);
     let outbound = Outbound {
         provider,
         used: caller.header,
@@ -329,6 +332,7 @@ async fn relay(
         tag,
         provider: provider.id.clone(),
         account_id: None,
+        may_bill,
     };
     let mut recorder = Recorder::new(state.clone(), log, meta, wire);
     match attempt::run(state, &outbound, body, recorder.attempts()).await {

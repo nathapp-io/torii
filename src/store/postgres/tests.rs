@@ -39,6 +39,7 @@ fn queued(uid: &str) -> Queued {
             completed: true,
             usage: Usage::default(),
             cost_usd: None,
+            billable: false,
         },
     }
 }

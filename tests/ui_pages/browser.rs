@@ -89,6 +89,7 @@ impl Browser {
             completed: true,
             usage: Usage::default(),
             cost_usd: None,
+            billable: false,
         }
     }
 }
