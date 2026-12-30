@@ -1,9 +1,12 @@
 //! Gateway keys. Only the SHA-256 of a key is stored.
 
+use std::time::SystemTime;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 
+use super::uncounted::time;
 use super::{Backend, DEFAULT_PROJECT, Providers, Store, StoreError};
 use crate::limits::{self, LimitRule};
 
@@ -37,12 +40,17 @@ pub struct FoundProject {
     pub enabled: bool,
     /// As `FoundKey::limits`.
     pub limits: Result<Vec<LimitRule>, StoreError>,
+    /// As `FoundKey::uncounted_since`.
+    pub uncounted_since: Option<SystemTime>,
 }
 
 pub struct FoundKey {
     pub key: GatewayKey,
     /// An unreadable stored list is an error here, never an absence of limits.
     pub limits: Result<Vec<LimitRule>, StoreError>,
+    /// The time from which a request of the key that is not counted stops it;
+    /// `None` allows them all.
+    pub uncounted_since: Option<SystemTime>,
     pub project: FoundProject,
 }
 
@@ -54,6 +62,8 @@ pub(super) struct KeyRow {
     pub providers: Result<Option<String>, StoreError>,
     pub enabled: bool,
     pub limits: Result<Option<String>, StoreError>,
+    /// Milliseconds since 1970, as the store keeps them.
+    pub uncounted_since: Option<i64>,
 }
 
 /// A key and its project as a backend found them. Each stored list of a key,
@@ -64,6 +74,7 @@ pub(super) struct FoundRow {
     pub project_providers: Option<String>,
     pub project_enabled: bool,
     pub project_limits: Result<Option<String>, StoreError>,
+    pub project_uncounted_since: Option<i64>,
 }
 
 impl Store {
@@ -294,14 +305,17 @@ fn gateway_key(row: KeyRow) -> Result<GatewayKey, StoreError> {
 
 fn found_key(mut row: FoundRow) -> Result<FoundKey, StoreError> {
     let limits = std::mem::replace(&mut row.key.limits, Ok(None));
+    let uncounted = row.key.uncounted_since;
     Ok(FoundKey {
         key: gateway_key(row.key)?,
         limits: limits.and_then(read_limits),
+        uncounted_since: uncounted.map(time),
         project: FoundProject {
             id: row.project_id,
             providers: read_providers(row.project_providers)?,
             enabled: row.project_enabled,
             limits: row.project_limits.and_then(read_limits),
+            uncounted_since: row.project_uncounted_since.map(time),
         },
     })
 }

@@ -148,6 +148,7 @@ pub async fn handle(
         let FoundKey {
             key,
             limits,
+            uncounted_since: _,
             project,
         } = found;
         log.key_id = Some(key.id);

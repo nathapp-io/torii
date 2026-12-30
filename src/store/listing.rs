@@ -1,7 +1,10 @@
 //! What the operator lists. A stored list that cannot be read is an error of
 //! its own field and hides nothing else, so that it can be set anew.
 
+use std::time::SystemTime;
+
 use super::keys::{read_limits, read_providers};
+use super::uncounted::time;
 use super::{Backend, Store, StoreError};
 use crate::limits::LimitRule;
 
@@ -14,6 +17,8 @@ pub struct ListedKey {
     pub providers: Result<Option<Vec<String>>, StoreError>,
     pub limits: Result<Vec<LimitRule>, StoreError>,
     pub enabled: bool,
+    /// As `FoundKey::uncounted_since`.
+    pub uncounted_since: Option<SystemTime>,
 }
 
 /// A project that is not deleted.
@@ -26,6 +31,8 @@ pub struct ListedProject {
     pub enabled: bool,
     /// How many of its keys are not deleted.
     pub keys: u64,
+    /// As `FoundKey::uncounted_since`.
+    pub uncounted_since: Option<SystemTime>,
 }
 
 impl Store {
@@ -42,6 +49,7 @@ impl Store {
             providers: row.providers.and_then(read_providers),
             limits: row.limits.and_then(read_limits),
             enabled: row.enabled,
+            uncounted_since: row.uncounted_since.map(time),
         });
         Ok(listed.collect())
     }
@@ -59,6 +67,7 @@ impl Store {
             limits: row.limits.and_then(read_limits),
             enabled: row.enabled,
             keys: row.keys.unsigned_abs(),
+            uncounted_since: row.uncounted_since.map(time),
         });
         Ok(listed.collect())
     }

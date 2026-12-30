@@ -15,6 +15,7 @@ mod reports;
 mod reset;
 mod sessions;
 mod sqlite;
+mod uncounted;
 
 use std::path::Path;
 use std::sync::Arc;

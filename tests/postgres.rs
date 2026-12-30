@@ -96,20 +96,21 @@ async fn a_newer_database_opens_while_marked_compatible() {
         let sql = format!("UPDATE meta SET value = '{value}' WHERE name = '{name}'");
         db.execute(&sql, &sql).await;
     };
-    mark("schema_version", "6").await;
+    mark("schema_version", "7").await;
 
     let compatible = Store::connect(db.target().unwrap()).await;
-    mark("oldest_compatible", "6").await;
+    mark("oldest_compatible", "7").await;
     let incompatible = Store::connect(db.target().unwrap()).await;
 
     assert!(compatible.is_ok(), "{:?}", compatible.err());
-    assert!(matches!(incompatible, Err(StoreError::NewerSchema(6))));
+    assert!(matches!(incompatible, Err(StoreError::NewerSchema(7))));
 }
 
-/// The step that marks a deleted account only adds: a version that does not
-/// know the column goes on using the database beside this one.
+/// The steps that mark a deleted account and keep the setting of uncounted
+/// requests only add: a version that knows neither goes on using the database
+/// beside this one.
 #[tokio::test]
-async fn the_schema_is_at_version_five_and_version_two_may_go_on_using_it() {
+async fn the_schema_is_at_version_six_and_version_two_may_go_on_using_it() {
     let db = TestDb::temporary().await;
     if !db.is_postgres() {
         return;
@@ -123,7 +124,7 @@ async fn the_schema_is_at_version_five_and_version_two_may_go_on_using_it() {
         .rows("SELECT value FROM meta WHERE name = 'oldest_compatible'")
         .await;
 
-    assert_eq!(marks[0][0].text().unwrap(), "5");
+    assert_eq!(marks[0][0].text().unwrap(), "6");
     assert_eq!(oldest[0][0].text().unwrap(), "2");
 }
 
@@ -173,7 +174,8 @@ async fn an_unreachable_server_is_unavailable_and_unnamed() {
     );
 }
 
-/// A database one step behind keeps its accounts and gains the claims.
+/// A database from before the claims keeps its accounts and takes the steps
+/// after them.
 #[tokio::test]
 async fn a_database_before_the_claims_keeps_its_accounts_and_takes_claims() {
     let db = TestDb::temporary().await;
@@ -185,6 +187,9 @@ async fn a_database_before_the_claims_keeps_its_accounts_and_takes_claims() {
     for sql in [
         "DROP TABLE refresh_claims",
         "ALTER TABLE accounts DROP COLUMN deleted",
+        "ALTER TABLE gateway_keys DROP COLUMN uncounted_since",
+        "ALTER TABLE projects DROP COLUMN uncounted_since",
+        "ALTER TABLE ledger DROP COLUMN billable",
         "UPDATE meta SET value = '3' WHERE name = 'schema_version'",
     ] {
         db.execute(sql, sql).await;

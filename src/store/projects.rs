@@ -34,6 +34,8 @@ pub(super) struct ProjectRow {
     pub limits: Result<Option<String>, StoreError>,
     /// How many of its keys are not deleted.
     pub keys: i64,
+    /// Milliseconds since 1970, as the store keeps them.
+    pub uncounted_since: Option<i64>,
 }
 
 impl Store {
