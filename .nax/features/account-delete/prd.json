@@ -3,7 +3,7 @@
   "feature": "account-delete",
   "branchName": "feat/account-delete",
   "createdAt": "2026-12-30T09:38:04.945Z",
-  "updatedAt": "2026-12-30T10:47:19.110Z",
+  "updatedAt": "2026-12-30T11:00:38.007Z",
   "userStories": [
     {
       "id": "US-001",
@@ -325,14 +325,20 @@
       "dependencies": [
         "US-003"
       ],
-      "status": "pending",
-      "passes": false,
+      "status": "passed",
+      "passes": true,
       "attempts": 0,
       "escalations": [],
       "routing": {
         "complexity": "complex",
         "testStrategy": "test-after",
-        "reasoning": "compiled from the spec: 14 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)"
+        "reasoning": "compiled from the spec: 14 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "complex",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
       },
       "contextFiles": [
         "src/ui/pages/forms/accounts.rs",
@@ -388,7 +394,8 @@
         },
         "costUsd": 0.000025242,
         "decidedAt": "2026-12-30T09:47:18.328Z"
-      }
+      },
+      "storyGitRef": "843875f677e6575b5e2fbbc79836a9b732407295"
     },
     {
       "id": "US-005",
