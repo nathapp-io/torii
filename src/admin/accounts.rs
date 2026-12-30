@@ -235,6 +235,30 @@ pub(crate) async fn disable_account(
     .await
 }
 
+pub(super) async fn delete(
+    State(state): State<AppState>,
+    path: Path<String>,
+) -> Result<Json<Done>, ApiError> {
+    delete_account(&state, id(path, NO_SUCH_ACCOUNT)?, BY_CLI).await?;
+    Ok(Json(Done {}))
+}
+
+/// Deletes the account for good, whether or not its provider is still in the
+/// config. An account already deleted is `no such account`.
+pub(crate) async fn delete_account(
+    state: &AppState,
+    id: i64,
+    by: &'static str,
+) -> Result<(), ApiError> {
+    let store = state.store.clone();
+    finished(async move {
+        store.delete_account(id).await?;
+        tracing::info!(account_id = id, by, "account deleted");
+        Ok(())
+    })
+    .await
+}
+
 pub(super) async fn order(
     State(state): State<AppState>,
     Path(provider): Path<String>,

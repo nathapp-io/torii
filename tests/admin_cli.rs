@@ -3,6 +3,8 @@
 #[path = "admin_cli/api.rs"]
 mod api;
 mod common;
+#[path = "admin_cli/delete.rs"]
+mod delete;
 #[path = "admin_cli/keys.rs"]
 mod keys;
 #[path = "admin_cli/projects.rs"]

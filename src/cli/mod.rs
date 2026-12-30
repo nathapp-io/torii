@@ -26,6 +26,8 @@ torii: usage: torii account add <provider> <name>
 the secret is read from stdin, never from the command line; <id> is the number that
 `torii account list` shows";
 
+const ACCOUNT_DELETE_USAGE: &str = "torii: usage: torii account delete <id>";
+
 const KEY_USAGE: &str = "\
 torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--limit RULE]...
               torii key list
@@ -103,6 +105,9 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
     let takes_secret = args
         .windows(2)
         .any(|pair| pair[0] == "account" && (pair[1] == "add" || pair[1] == "replace"));
+    let deletes_account = args
+        .windows(2)
+        .any(|pair| pair[0] == "account" && pair[1] == "delete");
     let mut words = args
         .iter()
         .filter(|arg| !arg.starts_with('-') && *arg != "help");
@@ -118,6 +123,11 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
     // The parser quotes what it did not expect, which here may be a secret.
     if takes_secret && !asked_for_help {
         eprintln!("{SECRET_USAGE}");
+        return Err(ExitCode::from(2));
+    }
+    // A secret typed where an id belongs, or beside it, would be quoted too.
+    if deletes_account && !asked_for_help {
+        eprintln!("{ACCOUNT_DELETE_USAGE}");
         return Err(ExitCode::from(2));
     }
     // A key pasted where an id belongs would be quoted too. The help that
