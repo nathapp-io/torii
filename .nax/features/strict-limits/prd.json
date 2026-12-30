@@ -3,7 +3,7 @@
   "feature": "strict-limits",
   "branchName": "feat/strict-limits",
   "createdAt": "2026-12-30T15:36:07.528Z",
-  "updatedAt": "2026-12-30T16:15:34.025Z",
+  "updatedAt": "2026-12-30T16:32:30.317Z",
   "userStories": [
     {
       "id": "US-001",
@@ -139,14 +139,20 @@
       "dependencies": [
         "US-001"
       ],
-      "status": "pending",
-      "passes": false,
+      "status": "passed",
+      "passes": true,
       "attempts": 0,
       "escalations": [],
       "routing": {
         "complexity": "medium",
         "testStrategy": "test-after",
-        "reasoning": "compiled from the spec: 9 criteria -> medium (1-4 simple, 5-9 medium, 10+ complex)"
+        "reasoning": "compiled from the spec: 9 criteria -> medium (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "medium",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
       },
       "contextFiles": [
         "src/proxy/record.rs",
@@ -243,7 +249,8 @@
         },
         "costUsd": 0.000035616000000000006,
         "decidedAt": "2026-12-30T15:45:20.283Z"
-      }
+      },
+      "storyGitRef": "95468675a52bedc0b8345a3d16a79c8ae09ae054"
     },
     {
       "id": "US-003",
