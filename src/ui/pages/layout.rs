@@ -1,16 +1,17 @@
 //! What every page is made in: for who is signed in a side list of the
 //! projects with the page beside it, and else a small card in the middle.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use axum::extract::FromRef;
 use axum::response::{Html, IntoResponse, Response};
 use maud::{DOCTYPE, Html as Markup, html};
 
-use super::figures::{Use, bar, count, rules};
+use super::figures::{Use, bar, count, refused_until, rules, stamp, time};
 use crate::AppState;
 use crate::admin::{self, ApiError, KeyInfo, ProjectInfo};
-use crate::limits::{Metric, Window};
+use crate::limits::{LimitRule, Metric, Window, window_end};
 use crate::store::Scope;
 use crate::ui::App;
 use crate::ui::numbers::Numbers;
@@ -117,6 +118,28 @@ impl<'a> View<'a> {
     }
 }
 
+impl View<'_> {
+    /// Until when the key's own limits and then its project's refuse it, in
+    /// RFC 3339; `None` when its own do not. RFC 3339 sorts by time.
+    pub fn key_refused_until(&self, key: &KeyInfo) -> Option<String> {
+        let now = self.listed.state.clock.now();
+        let until = |limits: &[String], scope| {
+            let limits = rules(limits).unwrap_or_default();
+            refused_until(&limits, scope, self.numbers, now)
+        };
+        let own = until(&key.limits, Scope::Key(key.id))?;
+        let shared = self
+            .project_of(key)
+            .and_then(|project| until(&project.limits, Scope::Project(project.id)));
+        Some(shared.map_or(own.clone(), |shared| shared.max(own)))
+    }
+
+    pub fn project_of(&self, key: &KeyInfo) -> Option<&ProjectInfo> {
+        let mut projects = self.listed.projects.iter();
+        projects.find(|project| project.name == key.project)
+    }
+}
+
 /// A signed-in page. The side list is in it twice: beside the page on a wide
 /// screen, and under a menu on a narrow one.
 pub(super) fn page(view: &View, title: &str, body: Markup) -> Html<String> {
@@ -126,7 +149,7 @@ pub(super) fn page(view: &View, title: &str, body: Markup) -> Html<String> {
             (brand(view))
             details class="menu" {
                 summary { "Menu" }
-                (side_list(view))
+                div class="list" { (side_list(view)) }
             }
         }
         header class="side" {
@@ -135,7 +158,7 @@ pub(super) fn page(view: &View, title: &str, body: Markup) -> Html<String> {
         }
         main id="content" {
             @if !view.notices.is_empty() {
-                div class="notice" role="status" {
+                div class="notice" role="status" tabindex="-1" autofocus {
                     @for notice in &view.notices {
                         p { (notice) }
                     }
@@ -145,6 +168,19 @@ pub(super) fn page(view: &View, title: &str, body: Markup) -> Html<String> {
         }
     };
     Html(document(title, "app", inside).into_string())
+}
+
+/// When the figures of a page were read. They do not change by themselves:
+/// asking again and again would keep a forgotten page signed in.
+pub(super) fn as_of(view: &View) -> Markup {
+    let now = stamp(view.listed.state.clock.now());
+    html! {
+        p class="muted as-of" {
+            span data-utc=(now) { "Figures as of " (time(&now, &now)) }
+            " "
+            a class="quiet" href="" { "Refresh" }
+        }
+    }
 }
 
 fn brand(view: &View) -> Markup {
@@ -161,6 +197,17 @@ fn current(view: &View, entry: Current) -> Option<&'static str> {
 fn side_list(view: &View) -> Markup {
     let base = view.base;
     html! {
+        nav aria-label="Pages" {
+            a href={ (base) "/" } aria-current=[current(view, Current::AllProjects)] {
+                "All projects"
+            }
+            a href={ (base) "/accounts" } aria-current=[current(view, Current::Accounts)] {
+                "Accounts"
+            }
+            a href={ (base) "/usage" } aria-current=[current(view, Current::Usage)] {
+                "Usage"
+            }
+        }
         nav aria-label="Projects" {
             p class="caption" { "Requests today" }
             @for project in &view.listed.projects {
@@ -171,32 +218,49 @@ fn side_list(view: &View) -> Markup {
                 "New project"
             }
         }
-        nav aria-label="Other pages" {
-            a href={ (base) "/" } aria-current=[current(view, Current::AllProjects)] {
-                "All projects"
-            }
-            a href={ (base) "/accounts" } aria-current=[current(view, Current::Accounts)] {
-                "Accounts"
-            }
-            a href={ (base) "/usage" } aria-current=[current(view, Current::Usage)] {
-                "Usage"
-            }
-            form method="post" action={ (base) "/sign-out" } {
-                input type="hidden" name="token" value=(view.token);
-                button type="submit" { "Sign out" }
-            }
+        form class="leave" method="post" action={ (base) "/sign-out" } {
+            input type="hidden" name="token" value=(view.token);
+            button type="submit" { "Sign out" }
         }
     }
 }
 
-/// A project of the side list: its requests today, and a bar for the fullest
-/// of its shared limits.
+/// The shared limit that an entry of the side list is about: of the reached
+/// ones the one that refuses longest, else the fullest.
+fn foremost(view: &View, project: &ProjectInfo) -> Option<(LimitRule, Use)> {
+    let scope = Scope::Project(project.id);
+    let now = view.listed.state.clock.now();
+    let limits = rules(&project.limits).unwrap_or_default();
+    let read = limits.into_iter().map(|rule| {
+        let used = Use::read(&rule, scope, view.numbers);
+        (rule, used)
+    });
+    let order = |(rule, used): &(LimitRule, Use)| {
+        let ends = used.reached.then(|| window_end(rule.window, now));
+        // The figure that is shown anyway wins a tie.
+        (ends, used.percent.unwrap_or_default(), is_daily(rule))
+    };
+    // An empty bar would read as nothing spent.
+    read.filter(|(_, used)| !used.unpriced && used.percent.is_some())
+        .max_by(|one, other| {
+            order(one)
+                .partial_cmp(&order(other))
+                .unwrap_or(Ordering::Equal)
+        })
+}
+
+fn is_daily(rule: &LimitRule) -> bool {
+    rule.window == Window::Day && rule.metric == Metric::Requests
+}
+
+/// A project of the side list: its requests today, and a bar for the foremost
+/// of its shared limits, named unless it is of the figure beside it.
 fn entry(view: &View, project: &ProjectInfo) -> Markup {
     let scope = Scope::Project(project.id);
     let limits = rules(&project.limits).unwrap_or_default();
-    let daily = limits
-        .iter()
-        .find(|rule| rule.window == Window::Day && rule.metric == Metric::Requests);
+    let foremost = foremost(view, project);
+    let other = foremost.as_ref().is_some_and(|(rule, _)| !is_daily(rule));
+    let daily = limits.iter().find(|rule| is_daily(rule) && !other);
     let shown = daily.map_or_else(
         || view.today(scope),
         |rule| {
@@ -204,13 +268,6 @@ fn entry(view: &View, project: &ProjectInfo) -> Markup {
             format!("{} / {}", today.used, today.ceiling)
         },
     );
-    let fullest = limits
-        .iter()
-        .map(|rule| Use::read(rule, scope, view.numbers))
-        // An empty bar would read as nothing spent.
-        .filter(|used| !used.unpriced)
-        .filter_map(|used| used.percent)
-        .max_by(f64::total_cmp);
     let name = project.name.as_str();
     html! {
         a class="project" href={ (view.base) "/projects/" (name) }
@@ -220,9 +277,28 @@ fn entry(view: &View, project: &ProjectInfo) -> Markup {
                 " "
                 span class="count" { (shown) }
             }
-            @if let Some(percent) = fullest {
-                (bar(percent, Some(&format!("fullest limit {percent:.0}% used"))))
+            @if !project.enabled {
+                " " span class="note" { "disabled" }
+            } @else if let Some((_, used)) = &foremost {
+                (fullness(used, other))
             }
+        }
+    }
+}
+
+fn fullness(used: &Use, other: bool) -> Markup {
+    let exact = used.percent.unwrap_or_default();
+    // Rounded down, so that only a reached limit reads as 100%.
+    let percent = exact.floor();
+    html! {
+        @if used.reached {
+            (bar(exact, None))
+            " " span class="note reached" { "Limit reached: " (used.limit) }
+        } @else if other {
+            (bar(exact, None))
+            " " span class="note" { (percent) "% of " (used.limit) }
+        } @else {
+            (bar(exact, Some(&format!("fullest limit {percent}% used"))))
         }
     }
 }

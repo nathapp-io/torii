@@ -1,9 +1,10 @@
 //! The fields that several forms share: which providers may be used, and the
 //! grid of limits.
 
+use axum::http::StatusCode;
 use maud::{Html as Markup, html};
 
-use super::Refusal;
+use super::{Refusal, wrong};
 use crate::config::Config;
 use crate::limits::{LimitRule, parse_rule};
 
@@ -70,20 +71,25 @@ impl Choice {
     /// The list a function is given, where `None` is every provider. `before`
     /// is what was ticked when the form was opened.
     pub fn wanted(&self, before: &Choice) -> Result<Option<Vec<String>>, Refusal> {
-        let new_tick = self.ticked.iter().any(|id| !before.ticked.contains(id));
         match self.all {
             None => Err(Refusal::invalid(
                 "providers",
                 "Choose which providers may be used.",
             )),
             // Ticks that would be dropped for every provider.
-            Some(true) if new_tick => Err(Refusal::invalid(
+            Some(true) if self.contradicts(before) => Err(Refusal::invalid(
                 "providers",
                 "Ticks count only with \"Only the ticked providers\". Choose it, or untick them.",
             )),
             Some(true) => Ok(None),
             Some(false) => Ok(Some(self.ticked.clone())),
         }
+    }
+
+    /// Whether a box was ticked that every provider would drop. One that was
+    /// ticked before is only left over.
+    pub fn contradicts(&self, before: &Choice) -> bool {
+        self.all == Some(true) && self.ticked.iter().any(|id| !before.ticked.contains(id))
     }
 
     /// Whether saving this would change the stored list. What is listed counts,
@@ -97,6 +103,17 @@ impl Choice {
         };
         let lists_differ = || sorted(&self.ticked) != sorted(&stored.ticked);
         stored.all != self.all || (self.all == Some(false) && lists_differ())
+    }
+}
+
+/// What was chosen, and why it cannot be, apart: the first is only of use
+/// when there is no reason in the second.
+pub(super) fn apart(
+    wanted: Result<Option<Vec<String>>, Refusal>,
+) -> (Option<Vec<String>>, Result<(), Refusal>) {
+    match wanted {
+        Ok(providers) => (providers, Ok(())),
+        Err(refusal) => (None, Err(refusal)),
     }
 }
 
@@ -198,11 +215,22 @@ impl Grid {
         self.cells().map(|(_, text)| text).collect()
     }
 
-    /// The first field whose number cannot be a limit.
-    pub fn failing(&self) -> Option<String> {
-        let mut cells = self.cells();
-        let failing = cells.find(|(_, text)| parse_rule(text).is_err());
-        failing.map(|(id, _)| id)
+    /// Refused with every field whose number cannot be a limit, by its name.
+    pub fn check(&self) -> Result<(), Refusal> {
+        let failing = self.cells().filter(|(_, text)| parse_rule(text).is_err());
+        let reasons: Vec<_> = failing
+            .map(|(id, _)| {
+                let message = format!("{} must be a number greater than 0.", heading(&id));
+                (message, Some(id))
+            })
+            .collect();
+        match reasons.is_empty() {
+            true => Ok(()),
+            false => Err(Refusal {
+                status: StatusCode::BAD_REQUEST,
+                reasons,
+            }),
+        }
     }
 
     /// Whether these are the stored rules. Stored ones that cannot be read are
@@ -219,6 +247,28 @@ impl Grid {
         }
     }
 }
+
+/// What the field with this id is called: `Requests per day`.
+fn heading(id: &str) -> String {
+    let all = WINDOWS.iter().flat_map(|(window, _, per)| {
+        METRICS
+            .iter()
+            .map(move |(metric, column)| (format!("{window}-{metric}"), format!("{column} {per}")))
+    });
+    let mut named = all.filter(|(of, _)| of == id);
+    named
+        .next()
+        .map_or_else(|| id.to_string(), |(_, name)| name)
+}
+
+/// Whether the stored limits cannot be read and the form says nothing of them.
+/// A change of its other fields then leaves them as they are.
+pub(super) fn untouched(grid: &Grid, stored: &[String], sent: &[(String, String)]) -> bool {
+    Grid::stored(stored).is_none() && grid.texts().is_empty() && value(sent, "remove").is_empty()
+}
+
+/// Said when `untouched` limits were left.
+pub(super) const LEFT: &str = "Its limits cannot be read and were left as they are.";
 
 /// Saving an empty grid over limits that cannot be read would remove rules
 /// that nobody has seen, so that takes a tick of its own.
@@ -262,7 +312,7 @@ fn number(text: &str) -> String {
     }
 }
 
-pub(super) fn limits(grid: &Grid, lost: bool, failing: Option<&str>) -> Markup {
+pub(super) fn limits(grid: &Grid, lost: bool, refusal: Option<&Refusal>) -> Markup {
     html! {
         fieldset id="limits" {
             legend { "Limits" }
@@ -281,7 +331,7 @@ pub(super) fn limits(grid: &Grid, lost: bool, failing: Option<&str>) -> Markup {
                     span class="row" aria-hidden="true" { (heading) }
                     @for ((metric, column), text) in METRICS.into_iter().zip(row) {
                         @let id = format!("{window}-{metric}");
-                        @let wrong = failing == Some(id.as_str());
+                        @let wrong = wrong(refusal, &id);
                         input type="text" inputmode="decimal" autocomplete="off"
                             id=(id) name={ (window) "." (metric) } value=(text)
                             aria-label={ (column) " " (per) }
@@ -302,7 +352,7 @@ pub(super) fn limits(grid: &Grid, lost: bool, failing: Option<&str>) -> Markup {
 
 /// A text field for a name, marked when the refusal is about it.
 pub(super) fn name_field(id: &str, words: &str, text: &str, refusal: Option<&Refusal>) -> Markup {
-    let wrong = refusal.is_some_and(|refusal| refusal.field.as_deref() == Some(id));
+    let wrong = wrong(refusal, id);
     html! {
         div class="field" {
             label for=(id) { (words) }

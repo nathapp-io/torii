@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use maud::{Html as Markup, html};
 
-use self::fields::{Grid, value};
+use self::fields::value;
 use super::layout::{Current, Listed, View, card, page};
 use super::tables::PROJECT_ID;
 use crate::admin::{ApiError, KeyInfo, ProjectInfo};
@@ -31,6 +31,9 @@ const UNFINISHED: &str = "torii could not finish this. Check the page before you
 
 /// Said when an edit form no longer shows what is stored.
 const STALE: &str = "This was changed in the meantime. Nothing was changed. Here is how it is now:";
+
+/// Said when what was asked for is so already.
+const UNCHANGED: &str = "Nothing was changed.";
 
 /// Said when a project's name has gone to another since the page was shown.
 const CHANGED: &str = "This project was changed in the meantime. Nothing was changed.";
@@ -103,43 +106,66 @@ fn id(text: &str) -> Option<i64> {
 /// Why a change was not made, as the page says it.
 struct Refusal {
     status: StatusCode,
-    message: String,
-    /// The id of the field it is about.
-    field: Option<String>,
+    /// Each with the id of the field it is about.
+    reasons: Vec<(String, Option<String>)>,
 }
 
 impl Refusal {
-    /// Said above the form as it is now.
-    fn stale() -> Refusal {
+    fn new(status: StatusCode, message: &str, field: Option<&str>) -> Refusal {
         Refusal {
-            status: StatusCode::CONFLICT,
-            message: STALE.to_string(),
-            field: None,
+            status,
+            reasons: vec![(message.to_string(), field.map(String::from))],
         }
     }
 
+    /// Said above the form as it is now.
+    fn stale() -> Refusal {
+        Refusal::new(StatusCode::CONFLICT, STALE, None)
+    }
+
     fn invalid(field: &str, message: &str) -> Refusal {
-        Refusal {
-            status: StatusCode::BAD_REQUEST,
-            message: message.to_string(),
-            field: Some(field.to_string()),
-        }
+        Refusal::new(StatusCode::BAD_REQUEST, message, Some(field))
     }
 
     /// The function's own words, but not where they cannot say whether the
     /// change was made.
     fn of(error: &ApiError) -> Refusal {
         let status = error.status();
-        let message = match status.is_server_error() {
-            true => UNFINISHED,
-            false => error.message(),
-        };
-        Refusal {
-            status,
-            message: message.to_string(),
-            field: field_of(message).map(String::from),
+        match status.is_server_error() {
+            true => Refusal::new(status, UNFINISHED, None),
+            false => Refusal::new(status, &said(error.message()), field_of(error.message())),
         }
     }
+
+    /// All of `checks` that failed as one, so that a form is mended in one go.
+    /// Each is of the form alone, before anything is changed.
+    fn all(checks: Vec<Result<(), Refusal>>) -> Result<(), Refusal> {
+        let failed = checks.into_iter().filter_map(Result::err);
+        let together = failed.reduce(|mut one, other| {
+            one.reasons.extend(other.reasons);
+            one
+        });
+        together.map_or(Ok(()), Err)
+    }
+
+    fn is_about(&self, id: &str) -> bool {
+        let mut fields = self.reasons.iter().map(|(_, field)| field.as_deref());
+        fields.any(|field| field == Some(id))
+    }
+}
+
+/// Whether the page marks the field as wrong.
+fn wrong(refusal: Option<&Refusal>, id: &str) -> bool {
+    refusal.is_some_and(|refusal| refusal.is_about(id))
+}
+
+/// The API's words as a sentence starts, without its marks around a field.
+fn said(message: &str) -> String {
+    let plain = message.replace('`', "");
+    let mut rest = plain.chars();
+    rest.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(rest).collect()
+    })
 }
 
 fn field_of(message: &str) -> Option<&'static str> {
@@ -153,15 +179,6 @@ fn field_of(message: &str) -> Option<&'static str> {
     }
 }
 
-/// A refusal, linked to the cell of the grid when it is about a limit.
-fn refused(error: &ApiError, grid: &Grid) -> Refusal {
-    let mut refusal = Refusal::of(error);
-    if refusal.message.starts_with("`limits`") {
-        refusal.field = grid.failing();
-    }
-    refusal
-}
-
 /// Whether the function found what the page is about gone.
 fn is_gone(error: &ApiError, what: &str) -> bool {
     error.message() == format!("no such {what}")
@@ -172,10 +189,12 @@ fn alert(refusal: Option<&Refusal>) -> Markup {
     html! {
         @if let Some(refusal) = refusal {
             div id="error" class="alert" role="alert" tabindex="-1" autofocus {
-                @if let Some(field) = &refusal.field {
-                    p { a href={ "#" (field) } { (refusal.message) } }
-                } @else {
-                    p { (refusal.message) }
+                @for (message, field) in &refusal.reasons {
+                    @if let Some(field) = field {
+                        p { a href={ "#" (field) } { (message) } }
+                    } @else {
+                        p { (message) }
+                    }
                 }
             }
         }
@@ -298,7 +317,7 @@ impl Context {
                     }
                     div class="actions" {
                         @if let Some(words) = question.button {
-                            button type="submit" { (words) }
+                            button type="submit" class="danger" { (words) }
                         }
                         a class="button plain" href={ (view.base) "/" (question.back) } {
                             "Cancel"
@@ -327,11 +346,7 @@ impl Context {
             return Err(self.gone("project").await);
         };
         if value(sent, PROJECT_ID) != project.id.to_string() {
-            let refusal = Refusal {
-                status: StatusCode::CONFLICT,
-                message: CHANGED.to_string(),
-                field: None,
-            };
+            let refusal = Refusal::new(StatusCode::CONFLICT, CHANGED, None);
             let back = format!("projects/{}", project.name);
             return Err(self.not_done(refusal, &back).await);
         }

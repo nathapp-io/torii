@@ -16,21 +16,32 @@ use crate::config::Config;
 /// The hidden field that carries it.
 pub(super) const FIELD: &str = "seen";
 
-/// Of the fields of a project's first form.
+/// Of the fields of a project's form.
 pub(super) fn project(config: &Config, project: &ProjectInfo) -> String {
     let providers = list(config, &project.providers);
-    digest(json!([project.id, project.name, providers]))
+    digest(json!([
+        project.id,
+        project.name,
+        providers,
+        limits(&project.limits)
+    ]))
 }
 
-/// Of the fields of a key's first form, its project by id.
+/// Of the fields of a key's form, its project by id.
 pub(super) fn key(config: &Config, key: &KeyInfo, project: Option<i64>) -> String {
     let providers = list(config, &key.providers);
-    digest(json!([key.id, key.label, providers, project]))
+    digest(json!([
+        key.id,
+        key.label,
+        providers,
+        project,
+        limits(&key.limits)
+    ]))
 }
 
-/// Of the limits a form shows, as the listings give them.
-pub(super) fn limits(texts: &[String]) -> String {
-    digest(json!(texts.iter().collect::<BTreeSet<_>>()))
+/// The limits as a set, as the listings give them.
+fn limits(texts: &[String]) -> Value {
+    json!(texts.iter().collect::<BTreeSet<_>>())
 }
 
 /// A provider list as a set; one that cannot be read is like no list.

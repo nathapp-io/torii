@@ -9,7 +9,7 @@ use super::fields::{self, Choice, Grid, value};
 use super::keys::submit;
 use super::project_questions::{deleting, disabling};
 use super::seen;
-use super::{Context, Named, Question, Refusal, Sent, alert, is_gone, named, refused};
+use super::{Context, Named, Question, Refusal, Sent, UNCHANGED, alert, is_gone, named};
 use crate::admin::{self, BY_UI, NewProject, ProjectEdit, ProjectInfo};
 use crate::store::DEFAULT_PROJECT;
 use crate::ui::App;
@@ -40,7 +40,7 @@ impl Details {
             all_providers: false,
         };
         let lost = fields::unreadable(&ctx.listed.state.config, &project.providers);
-        if lost || self.choice.differs(&stored.choice) {
+        if lost || self.choice.differs(&stored.choice) || self.choice.contradicts(&stored.choice) {
             edit.providers = self.choice.wanted(&stored.choice)?;
             edit.all_providers = edit.providers.is_none();
         }
@@ -75,24 +75,24 @@ pub(super) async fn create(
         choice: Choice::sent(&sent),
     };
     let grid = Grid::sent(&sent);
-    let refusal = match details.choice.wanted(&Choice::every()) {
-        Ok(providers) => {
-            let new = NewProject {
-                name: details.name.clone(),
-                providers,
-                limits: grid.texts(),
-            };
-            match admin::create_project(&ctx.listed.state, new, BY_UI).await {
-                Ok(made) => {
-                    let to = format!("projects/{}", details.name);
-                    return ctx.led_to(&to, made.warnings);
-                }
-                Err(error) => refused(&error, &grid),
-            }
-        }
-        Err(refusal) => refusal,
+    let named = admin::check_project_name(&details.name).map_err(|error| Refusal::of(&error));
+    let (providers, chosen) = fields::apart(details.choice.wanted(&Choice::every()));
+    if let Err(refusal) = Refusal::all(vec![named, chosen, grid.check()]) {
+        return new_page(&ctx, &details, &grid, Some(refusal)).await;
+    }
+    let new = NewProject {
+        name: details.name.clone(),
+        providers,
+        limits: grid.texts(),
     };
-    new_page(&ctx, &details, &grid, Some(refusal)).await
+    match admin::create_project(&ctx.listed.state, new, BY_UI).await {
+        Ok(made) => {
+            let mut notices = vec![format!("The project {} is created.", details.name)];
+            notices.extend(made.warnings);
+            ctx.led_to(&format!("projects/{}", details.name), notices)
+        }
+        Err(error) => new_page(&ctx, &details, &grid, Some(Refusal::of(&error))).await,
+    }
 }
 
 async fn new_page(
@@ -104,7 +104,6 @@ async fn new_page(
     let status = refusal.as_ref().map_or(StatusCode::OK, |r| r.status);
     let config = &ctx.listed.state.config;
     ctx.show(Current::NewProject, status, "New project", |view| {
-        let failing = refusal.as_ref().and_then(|r| r.field.as_deref());
         html! {
             h1 { "New project" }
             (alert(refusal.as_ref()))
@@ -112,7 +111,7 @@ async fn new_page(
                 input type="hidden" name="token" value=(view.token);
                 (fields::name_field("name", "Name", &details.name, refusal.as_ref()))
                 (fields::providers(config, &details.choice, &None))
-                (fields::limits(grid, false, failing))
+                (fields::limits(grid, false, refusal.as_ref()))
                 (submit(view, "Create project", ""))
             }
         }
@@ -131,7 +130,6 @@ pub(super) async fn edit_form(signed: SignedIn, State(app): State<App>, path: Na
     stored_page(&ctx, project, None).await
 }
 
-/// Both forms of a project's page, told apart by `part`.
 pub(super) async fn edit(
     signed: SignedIn,
     State(app): State<App>,
@@ -146,16 +144,8 @@ pub(super) async fn edit(
         Ok(project) => project,
         Err(refused) => return refused,
     };
-    let limits = value(&sent, "part") == "limits";
-    let stored = match limits {
-        true => seen::limits(&project.limits),
-        false => seen::project(&ctx.listed.state.config, project),
-    };
-    if value(&sent, seen::FIELD) != stored {
+    if value(&sent, seen::FIELD) != seen::project(&ctx.listed.state.config, project) {
         return stored_page(&ctx, project, Some(Refusal::stale())).await;
-    }
-    if limits {
-        return save_limits(&ctx, project, &sent).await;
     }
     // The form of `default` has no name to send.
     let name = match sent.iter().any(|(found, _)| found == "name") {
@@ -163,56 +153,81 @@ pub(super) async fn edit(
         false => project.name.clone(),
     };
     let choice = Choice::sent(&sent);
-    save_details(&ctx, project, Details { name, choice }).await
+    save(&ctx, project, Details { name, choice }, &sent).await
 }
 
-async fn save_details(ctx: &Context, project: &ProjectInfo, details: Details) -> Response {
-    let back = |name: &str| ctx.led_to(&format!("projects/{name}"), Vec::new());
-    let state = &ctx.listed.state;
-    let refusal = match details.edit(ctx, project) {
-        Ok(None) => return back(&project.name),
-        Ok(Some(edit)) => match admin::edit_project(state, &project.name, edit, BY_UI).await {
-            Ok(()) => return back(&details.name),
-            Err(error) if is_gone(&error, "project") => return ctx.gone("project").await,
-            Err(error) => Refusal::of(&error),
-        },
-        Err(refusal) => refusal,
-    };
-    let grid = Grid::stored(&project.limits).unwrap_or_default();
-    edit_page(ctx, project, &details, &grid, Some(refusal)).await
-}
-
-async fn save_limits(ctx: &Context, project: &ProjectInfo, sent: &Sent) -> Response {
+/// The form is checked whole before anything of it is written: the limits are
+/// a change of their own, and half of a form must not be saved for a typo.
+async fn save(ctx: &Context, project: &ProjectInfo, details: Details, sent: &Sent) -> Response {
     let grid = Grid::sent(sent);
-    if let Err(refusal) = fields::removal(&grid, &project.limits, sent) {
-        let details = Details::stored(ctx, project);
+    let named = match details.name == project.name {
+        true => Ok(()),
+        false => admin::check_project_name(&details.name).map_err(|error| Refusal::of(&error)),
+    };
+    let (edit, chosen) = match details.edit(ctx, project) {
+        Ok(edit) => (edit, Ok(())),
+        Err(refusal) => (None, Err(refusal)),
+    };
+    let left = edit.is_some() && fields::untouched(&grid, &project.limits, sent);
+    let removed = match left {
+        true => Ok(()),
+        false => fields::removal(&grid, &project.limits, sent),
+    };
+    if let Err(refusal) = Refusal::all(vec![named, chosen, grid.check(), removed]) {
         return edit_page(ctx, project, &details, &grid, Some(refusal)).await;
     }
-    let to = format!("projects/{}", project.name);
-    if grid.same_as(&project.limits) {
-        return ctx.led_to(&to, Vec::new());
+    let limited = !left && !grid.same_as(&project.limits);
+    let mut notices = vec![match edit.is_some() || limited {
+        true => format!("The project {} is saved.", details.name),
+        false => UNCHANGED.to_string(),
+    }];
+    if left {
+        notices.push(fields::LEFT.to_string());
     }
     let state = &ctx.listed.state;
-    match admin::set_project_limits(state, &project.name, &grid.texts(), BY_UI).await {
-        Ok(warnings) => ctx.led_to(&to, warnings),
-        Err(error) if is_gone(&error, "project") => ctx.gone("project").await,
-        Err(error) => {
-            let details = Details::stored(ctx, project);
-            let refusal = refused(&error, &grid);
-            edit_page(ctx, project, &details, &grid, Some(refusal)).await
+    let saved = edit.is_some();
+    if let Some(edit) = edit
+        && let Err(error) = admin::edit_project(state, &project.name, edit, BY_UI).await
+    {
+        if is_gone(&error, "project") {
+            return ctx.gone("project").await;
+        }
+        return edit_page(ctx, project, &details, &grid, Some(Refusal::of(&error))).await;
+    }
+    let to = format!("projects/{}", details.name);
+    if limited {
+        // Last, since they go by the new name.
+        match admin::set_project_limits(state, &details.name, &grid.texts(), BY_UI).await {
+            Ok(warnings) => notices.extend(warnings),
+            Err(error) if is_gone(&error, "project") => return ctx.gone("project").await,
+            // The form of the old name would lead nowhere.
+            Err(error) if saved => {
+                let said = format!(
+                    "The project {} is saved, but torii could not finish its limits. \
+                     Check them before you try again.",
+                    details.name
+                );
+                let refusal = Refusal::new(error.status(), &said, None);
+                return ctx.not_done(refusal, &to).await;
+            }
+            Err(error) => {
+                let refusal = Some(Refusal::of(&error));
+                return edit_page(ctx, project, &details, &grid, refusal).await;
+            }
         }
     }
+    ctx.led_to(&to, notices)
 }
 
-/// The forms as what they change is stored.
+/// The form as what it changes is stored.
 async fn stored_page(ctx: &Context, project: &ProjectInfo, refusal: Option<Refusal>) -> Response {
     let details = Details::stored(ctx, project);
     let grid = Grid::stored(&project.limits).unwrap_or_default();
     edit_page(ctx, project, &details, &grid, refusal).await
 }
 
-/// Both forms say what is stored as they show it, also after a refusal: what
-/// was typed is then still a change of that.
+/// The form says what is stored as it shows it, also after a refusal: what was
+/// typed is then still a change of that.
 async fn edit_page(
     ctx: &Context,
     project: &ProjectInfo,
@@ -227,14 +242,12 @@ async fn edit_page(
     ctx.show(Current::Project(&project.name), status, &title, |view| {
         let action = format!("{}/projects/{}/edit", view.base, project.name);
         let back = format!("projects/{}", project.name);
-        let failing = refusal.as_ref().and_then(|r| r.field.as_deref());
         html! {
             h1 { (title) }
             (alert(refusal.as_ref()))
             form class="stack" method="post" action=(action) {
                 input type="hidden" name="token" value=(view.token);
                 input type="hidden" name=(PROJECT_ID) value=(project.id);
-                input type="hidden" name="part" value="details";
                 input type="hidden" name=(seen::FIELD) value=(seen::project(config, project));
                 @if project.name == DEFAULT_PROJECT {
                     p class="muted" { "The project default cannot be renamed." }
@@ -242,19 +255,9 @@ async fn edit_page(
                     (fields::name_field("name", "Name", &details.name, refusal.as_ref()))
                 }
                 (fields::providers(config, &details.choice, &project.providers))
+                p class="muted" { "These limits are shared by all keys of the project." }
+                (fields::limits(grid, lost, refusal.as_ref()))
                 (submit(view, "Save project", &back))
-            }
-            form class="stack" method="post" action=(action) {
-                input type="hidden" name="token" value=(view.token);
-                input type="hidden" name=(PROJECT_ID) value=(project.id);
-                input type="hidden" name="part" value="limits";
-                input type="hidden" name=(seen::FIELD) value=(seen::limits(&project.limits));
-                p class="muted" {
-                    "These limits are shared by all keys of the project. "
-                    "They are saved separately from the fields above."
-                }
-                (fields::limits(grid, lost, failing))
-                (submit(view, "Save limits", &back))
             }
         }
     })
@@ -313,7 +316,13 @@ async fn set_enabled(
     let state = &ctx.listed.state;
     let back = format!("projects/{}", project.name);
     match admin::set_project_enabled(state, &project.name, enabled, BY_UI).await {
-        Ok(()) => ctx.led_to(&back, Vec::new()),
+        Ok(()) => {
+            let what = if enabled { "enabled" } else { "disabled" };
+            ctx.led_to(
+                &back,
+                vec![format!("The project {} is {what}.", project.name)],
+            )
+        }
         Err(error) if is_gone(&error, "project") => ctx.gone("project").await,
         Err(error) => ctx.not_done(Refusal::of(&error), &back).await,
     }
@@ -352,7 +361,10 @@ pub(super) async fn delete(
         Err(refused) => return refused,
     };
     match admin::delete_project(&ctx.listed.state, &project.name, BY_UI).await {
-        Ok(()) => ctx.led_to("", Vec::new()),
+        Ok(()) => ctx.led_to(
+            "",
+            vec![format!("The project {} is deleted.", project.name)],
+        ),
         Err(error) if is_gone(&error, "project") => ctx.gone("project").await,
         Err(error) => {
             let refusal = Some(Refusal::of(&error));

@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use maud::html;
 use serde::Deserialize;
 
-use super::layout::{Current, Listed, View, page};
+use super::layout::{Current, Listed, View, as_of, page};
 use super::refused;
 use super::tables::{RANGES, choice, range, usage};
 use crate::admin;
@@ -86,6 +86,7 @@ pub(in crate::ui) async fn totals(
             Ok(rows) => (usage("Usage", name, rows, true)),
             Err(error) => p class="notice" { (error.message()) },
         }
+        (as_of(&view))
     };
     (status, page(&view, "Usage", body)).into_response()
 }

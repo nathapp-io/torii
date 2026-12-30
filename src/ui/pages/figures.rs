@@ -1,9 +1,11 @@
 //! How counts, limits and their bars are written.
 
+use std::time::SystemTime;
+
 use maud::{Html as Markup, html};
 
 use crate::cost::Cost;
-use crate::limits::{LimitRule, Metric, Window, parse_rule};
+use crate::limits::{LimitRule, Metric, Window, parse_rule, window_end};
 use crate::store::Scope;
 use crate::ui::numbers::Numbers;
 
@@ -35,6 +37,58 @@ fn money(value: f64) -> String {
     }
 }
 
+/// `money`, and what is missing from it.
+pub(super) fn cost(cost: &Cost) -> String {
+    match cost {
+        Cost::Partial(usd) => format!("{} (partial)", money(*usd)),
+        Cost::Full(usd) => money(*usd),
+        without_a_sum => without_a_sum.to_string(),
+    }
+}
+
+/// Said once below figures that hold a partial cost.
+pub(super) fn partial_note() -> Markup {
+    html! {
+        p class="muted" {
+            "Partial: some requests had no price set, so more was spent than is shown."
+        }
+    }
+}
+
+/// `at` as the pages carry a time for the script, in RFC 3339.
+pub(super) fn stamp(at: SystemTime) -> String {
+    humantime::format_rfc3339_seconds(at).to_string()
+}
+
+/// `at` in UTC to the minute, with its date only when that is not today's.
+/// Both are RFC 3339.
+pub(super) fn time(at: &str, now: &str) -> String {
+    let (Some(date), Some(clock)) = (at.get(..10), at.get(11..16)) else {
+        return at.to_string();
+    };
+    match now.get(..10) == Some(date) {
+        true => format!("{clock} UTC"),
+        false => format!("{date} {clock} UTC"),
+    }
+}
+
+/// Until when the reached ones of `rules` refuse requests, in RFC 3339: the
+/// end of the last of their windows, as `limits::check` tells a caller.
+pub(super) fn refused_until(
+    rules: &[LimitRule],
+    scope: Scope,
+    numbers: &Numbers,
+    now: SystemTime,
+) -> Option<String> {
+    let reached = rules
+        .iter()
+        .filter(|rule| Use::read(rule, scope, numbers).reached);
+    reached
+        .map(|rule| window_end(rule.window, now))
+        .max()
+        .map(stamp)
+}
+
 fn amount(metric: Metric, value: f64) -> String {
     match metric {
         Metric::CostUsd => money(value),
@@ -49,8 +103,14 @@ pub(super) struct Use {
     pub ceiling: String,
     /// `requests today`
     pub of: String,
+    /// `cost this month`
+    pub limit: String,
     /// How full, in percent up to 100.
     pub percent: Option<f64>,
+    /// Whether it refuses requests.
+    pub reached: bool,
+    /// Whether some of the cost had no price.
+    pub partial: bool,
     /// A cost that no request had a price for, so that there is no sum.
     pub unpriced: bool,
 }
@@ -73,6 +133,11 @@ impl Use {
         let ceiling = amount(rule.metric, rule.ceiling);
         // A sum that lacks prices is not what was spent, and says so.
         let unpriced = matches!(cost, Some(Cost::Unpriced));
+        let partial = matches!(cost, Some(Cost::Partial(_)));
+        let limit = match rule.metric {
+            Metric::CostUsd => format!("cost {window}"),
+            _ => format!("{unit}{window}"),
+        };
         let of = match cost {
             Some(Cost::Unpriced) => format!("limit {ceiling} {window}"),
             Some(Cost::Partial(_)) => format!("{window} (partial)"),
@@ -82,6 +147,9 @@ impl Use {
             used: shown,
             ceiling,
             of,
+            limit,
+            reached: used.is_some_and(|used| used >= rule.ceiling),
+            partial,
             percent: used.map(|used| (used / rule.ceiling * 100.0).min(100.0)),
             unpriced,
         }
@@ -136,9 +204,21 @@ mod tests {
             (20.0, "$20"),
             (1500.0, "$1,500"),
         ];
+        assert_eq!(cost(&Cost::Partial(1.5)), "$1.50 (partial)");
+        assert_eq!(cost(&Cost::Full(1.5)), "$1.50");
+        assert_eq!(cost(&Cost::Unpriced), "no price set");
         for (value, shown) in sums {
             assert_eq!(money(value), shown);
         }
         assert_eq!(amount(Metric::Requests, 1.5), "1.5");
+    }
+
+    #[test]
+    fn a_time_names_its_day_only_when_that_is_not_today() {
+        let now = "2027-01-15T08:00:00Z";
+
+        assert_eq!(time("2027-01-15T14:20:09Z", now), "14:20 UTC");
+        assert_eq!(time("2027-01-16T00:05:00Z", now), "2027-01-16 00:05 UTC");
+        assert_eq!(time("soon", now), "soon");
     }
 }

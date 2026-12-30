@@ -2,8 +2,12 @@
 
 #[path = "ui_pages/accounts.rs"]
 mod accounts;
+#[path = "ui_pages/attention.rs"]
+mod attention;
 #[path = "ui_pages/browser.rs"]
 mod browser;
+#[path = "ui_pages/clarity.rs"]
+mod clarity;
 mod common;
 #[path = "ui_pages/lists.rs"]
 mod lists;

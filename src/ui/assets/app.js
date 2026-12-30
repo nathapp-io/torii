@@ -13,18 +13,36 @@ document.addEventListener("submit", (event) => {
   setTimeout(() => buttons(form).forEach((button) => (button.disabled = true)));
 });
 
-// Back may show the page as it was left.
-window.addEventListener("pageshow", () => {
+const release = () => {
   document.querySelectorAll("form[data-sent]").forEach((form) => {
     delete form.dataset.sent;
     buttons(form).forEach((button) => (button.disabled = false));
   });
-});
+};
+
+// Back may show the page as it was left.
+window.addEventListener("pageshow", release);
 
 // Copies a new key. Without this it is selected and copied by hand.
 const copy = document.getElementById("copy");
 const field = document.getElementById("key");
 const said = document.getElementById("copied");
+const stored = document.getElementById("stored");
+
+// torii cannot show a key again, so leaving its page asks first until the key
+// was copied or is said to be stored.
+if (field && stored) {
+  const ask = (event) => {
+    event.preventDefault();
+    // Runs only for who stays: Sign out was marked as sent before the question.
+    setTimeout(release, 100);
+  };
+  const rest = () => window.removeEventListener("beforeunload", ask);
+  window.addEventListener("beforeunload", ask);
+  stored.addEventListener("click", rest);
+  field.addEventListener("copy", rest);
+  document.addEventListener("copied", rest);
+}
 
 if (copy && field && said && navigator.clipboard) {
   copy.hidden = false;
@@ -32,9 +50,36 @@ if (copy && field && said && navigator.clipboard) {
     try {
       await navigator.clipboard.writeText(field.value);
       said.textContent = "Copied";
+      document.dispatchEvent(new Event("copied"));
     } catch {
       field.select();
       said.textContent = "Not copied. Select the key and copy it.";
     }
+  });
+}
+
+// The pages say times in UTC, as limits count. This adds the reader's own.
+const now = new Date();
+if (now.getTimezoneOffset() !== 0) {
+  document.querySelectorAll("[data-utc]").forEach((element) => {
+    const at = new Date(element.dataset.utc);
+    if (Number.isNaN(at.getTime())) return;
+    const clock = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+    const day = { weekday: "short", day: "numeric", month: "short" };
+    const today = at.toDateString() === now.toDateString();
+    const own = document.createElement("span");
+    own.className = "own-time";
+    own.textContent = ` (${at.toLocaleString("en-GB", today ? clock : { ...day, ...clock })} your time)`;
+    element.append(own);
+  });
+}
+
+// Escape closes the menu of a narrow screen.
+const menu = document.querySelector(".menu");
+if (menu) {
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !menu.open) return;
+    menu.open = false;
+    menu.querySelector("summary").focus();
   });
 }

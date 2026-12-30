@@ -2,6 +2,7 @@
 //! escaping.
 
 pub(super) mod accounts;
+mod attention;
 mod figures;
 pub(super) mod forms;
 mod layout;
@@ -17,12 +18,20 @@ use maud::html;
 
 pub(super) use sign_in::{no_session, sign_in, signed_out, used_link};
 
+/// A page that is not there, said to who is signed in at `base`.
+pub(super) fn missing(base: &str) -> (StatusCode, Html<String>) {
+    let body = html! {
+        p { "There is no such page." }
+        p { a class="button" href={ (base) "/" } { "All projects" } }
+    };
+    (StatusCode::NOT_FOUND, layout::card("Not found", body))
+}
+
 /// Why a request was not done.
 pub(super) fn refused(status: StatusCode) -> (StatusCode, Html<String>) {
     let why = match status {
         StatusCode::BAD_REQUEST => "That form could not be read.",
         StatusCode::FORBIDDEN => "This request was not made from torii's own page.",
-        StatusCode::NOT_FOUND => "There is no such page.",
         StatusCode::METHOD_NOT_ALLOWED => "That method is not allowed.",
         StatusCode::CONFLICT => {
             "This form was already sent, or is too old. Nothing was changed by sending it again."

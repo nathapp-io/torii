@@ -95,14 +95,23 @@ impl Pages {
 
     /// Sends the form of `shown` to `page`, as a browser would.
     async fn post(&self, page: &str, shown: &str) -> (StatusCode, String) {
-        let (_, rest) = shown.split_once("name=\"token\" value=\"").unwrap();
-        let token = rest.split('"').next().unwrap();
+        self.post_with(page, shown, "").await
+    }
+
+    /// `post` with `fields` filled in, already encoded.
+    async fn post_with(&self, page: &str, shown: &str, fields: &str) -> (StatusCode, String) {
+        let held = |name: &str| {
+            let (_, rest) = shown.split_once(&format!("name=\"{name}\" value=\""))?;
+            rest.split('"').next()
+        };
+        let token = held("token").unwrap();
+        let seen = held("seen").unwrap_or_default();
         let request = Request::post(format!("{}{page}", self.path))
             .header(HOST, "127.0.0.1")
             .header(ORIGIN, "http://127.0.0.1")
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(COOKIE, &self.cookie)
-            .body(Body::from(format!("token={token}")))
+            .body(Body::from(format!("token={token}&seen={seen}&{fields}")))
             .unwrap();
         let reply = self.router.clone().oneshot(request).await.unwrap();
         let status = reply.status();
@@ -280,6 +289,80 @@ async fn a_change_that_the_store_fails_is_not_said_to_be_done_or_not() {
     let said = "torii could not finish this. Check the page before you try again.";
     assert!(body.contains(said), "{body}");
     assert!(!body.contains("zz-inner"), "{body}");
+}
+
+/// The limits are written after the rest of the form, so they can fail alone.
+#[tokio::test]
+async fn an_edit_that_the_store_fails_halfway_is_not_said_to_be_done_or_not() {
+    let pages = Pages::new().await;
+    let sqlite = "CREATE TRIGGER refuse BEFORE UPDATE OF limits ON gateway_keys
+         BEGIN SELECT RAISE(ABORT, 'zz-inner'); END";
+    let postgres = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'zz-inner'; END $$;
+         CREATE TRIGGER refuse BEFORE UPDATE OF limits ON gateway_keys
+         FOR EACH ROW EXECUTE FUNCTION refuse()";
+    pages.db.execute(sqlite, postgres).await;
+    let (_, form) = pages.get("keys/1/edit").await;
+    let fields = "label=renamed&providers=all&day.requests=5";
+
+    let (status, body) = pages.post_with("keys/1/edit", &form, fields).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let said = "torii could not finish this. Check the page before you try again.";
+    assert!(body.contains(said), "{body}");
+    assert!(!body.contains("is saved"), "{body}");
+    // Sent again as it is shown, it is out of date and overwrites nothing.
+    let (status, _) = pages.post_with("keys/1/edit", &body, fields).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// The page of the old name is gone, so nothing may lead there.
+#[tokio::test]
+async fn a_rename_whose_limits_fail_leads_to_the_new_name() {
+    let pages = Pages::new().await;
+    pages
+        .state()
+        .store
+        .create_project("app-one", None, &[])
+        .await
+        .unwrap();
+    let sqlite = "CREATE TRIGGER refuse BEFORE UPDATE OF limits ON projects
+         BEGIN SELECT RAISE(ABORT, 'zz-inner'); END";
+    let postgres = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'zz-inner'; END $$;
+         CREATE TRIGGER refuse BEFORE UPDATE OF limits ON projects
+         FOR EACH ROW EXECUTE FUNCTION refuse()";
+    pages.db.execute(sqlite, postgres).await;
+    let edit = "projects/app-one/edit";
+    let (_, form) = pages.get(edit).await;
+    let (_, rest) = form.split_once("name=\"project_id\" value=\"").unwrap();
+    let id = rest.split('"').next().unwrap();
+    let fields = format!("project_id={id}&name=app-two&providers=all&day.requests=5");
+
+    let (status, body) = pages.post_with(edit, &form, &fields).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let said = "The project app-two is saved, but torii could not finish its limits.";
+    assert!(body.contains(said), "{body}");
+    assert!(body.contains("projects/app-two\">Back</a>"), "{body}");
+    let (_, main) = body.split_once("<main").unwrap();
+    assert!(!main.contains("app-one"), "{main}");
+}
+
+#[tokio::test]
+async fn the_first_page_says_when_it_cannot_tell_what_is_refused() {
+    let pages = Pages::new().await;
+    let words = "Usage could not be read, so reached limits are not shown.";
+    let (_, before) = pages.get("").await;
+    assert!(!before.contains(words), "{before}");
+    let drop_ledger = "DROP TABLE ledger";
+    pages.db.execute(drop_ledger, drop_ledger).await;
+    pages.clock.advance(Duration::from_secs(5));
+
+    let (status, body) = pages.get("").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(words), "{body}");
 }
 
 /// The page with a key is the only place it is ever shown, so it waits for

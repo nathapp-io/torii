@@ -7,8 +7,8 @@ use axum::response::{IntoResponse, Response};
 use maud::{Html as Markup, html};
 use serde::Deserialize;
 
-use super::figures::{Use, bar, rules};
-use super::layout::{Current, Listed, View, page};
+use super::figures::{Use, bar, partial_note, refused_until, rules, stamp, time};
+use super::layout::{Current, Listed, View, as_of, page};
 use super::refused;
 use super::tables::{
     ACTIONS, RANGES, button, choice, link, range, styled_button, table, text, usage,
@@ -108,6 +108,7 @@ fn body(
                 Err(why) => p class="notice" { (why) },
             }
         }
+        (as_of(view))
     }
 }
 
@@ -136,6 +137,9 @@ fn actions(view: &View, project: &ProjectInfo) -> Markup {
 /// The name, whether its keys work, and where they may go.
 fn intro(view: &View, project: &ProjectInfo) -> Markup {
     let state = if project.enabled { "Enabled. " } else { "" };
+    let now = view.listed.state.clock.now();
+    let limits = rules(&project.limits).unwrap_or_default();
+    let refused = refused_until(&limits, Scope::Project(project.id), view.numbers, now);
     html! {
         div class="intro" {
             div class="heading" {
@@ -144,6 +148,12 @@ fn intro(view: &View, project: &ProjectInfo) -> Markup {
             }
             @if !project.enabled {
                 p class="notice" { "This project is disabled. None of its keys work." }
+            } @else if let Some(until) = &refused {
+                p class="notice stop" data-utc=(until) {
+                    strong { "Limit reached." }
+                    " Requests with this project's keys are refused until "
+                    (time(until, &stamp(now))) "."
+                }
             }
             p class="muted" { (state) "Providers: " (providers(&project.providers, "any")) }
             @if project.name != DEFAULT_PROJECT && project.keys > 0 {
@@ -184,6 +194,9 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
                             }
                         }
                     }
+                    @if limits.iter().any(|rule| Use::read(rule, scope, view.numbers).partial) {
+                        (partial_note())
+                    }
                     p class="muted" {
                         "Limits count in UTC: a day starts at midnight, a week on Monday, "
                         "a month on the 1st."
@@ -204,13 +217,12 @@ fn keys(view: &View, project: &ProjectInfo) -> Markup {
     let rows: Vec<_> = keys
         .filter(|key| key.project == project.name)
         .map(|key| {
-            let state = if key.enabled { "Enabled" } else { "Disabled" };
             vec![
                 text(&key.label),
                 text(providers(&key.providers, all)),
                 text(view.today(Scope::Key(key.id))),
                 own(view, key),
-                text(state),
+                key_state(view, project, key),
                 key_actions(view, key),
             ]
         })
@@ -225,6 +237,29 @@ fn keys(view: &View, project: &ProjectInfo) -> Markup {
     let columns = ["Key", "Providers", "Today", "Own limits", "State", ACTIONS];
     let label = format!("Keys of {}", project.name);
     table(&label, &columns, rows)
+}
+
+/// Whether requests with the key go through, as far as it is up to the key.
+fn key_state(view: &View, project: &ProjectInfo, key: &KeyInfo) -> Markup {
+    let now = stamp(view.listed.state.clock.now());
+    html! {
+        @if !key.enabled {
+            "Disabled"
+        } @else if rules(&key.limits).is_none() {
+            span class="reached" { "Limits unreadable, requests fail" }
+        } @else if let Some(until) = view.key_refused_until(key) {
+            // Of a disabled project it is refused after that time too.
+            @if project.enabled {
+                span class="reached" data-utc=(until) {
+                    "Limit reached, refused until " (time(&until, &now))
+                }
+            } @else {
+                span class="reached" { "Limit reached" }
+            }
+        } @else {
+            "Enabled"
+        }
+    }
 }
 
 fn key_actions(view: &View, key: &KeyInfo) -> Markup {

@@ -5,8 +5,9 @@
   --ink: #17191c;
   --muted: #5b6067;
   --line: #dfe2e6;
-  --edge: #b9bec5;
+  --edge: #838992;
   --tint: #f4f5f7;
+  /* Only for what stops requests or removes something, and the mark. */
   --red: #b8321a;
   --bar: #454b54;
   --track: #e3e5e9;
@@ -23,7 +24,7 @@
     --ink: #eceef1;
     --muted: #b0b7c0;
     --line: #343941;
-    --edge: #59616b;
+    --edge: #78818c;
     --tint: #202429;
     --red: #f4806a;
     --bar: #c3c9d1;
@@ -67,7 +68,8 @@ p {
 }
 
 a {
-  color: var(--red);
+  color: inherit;
+  text-underline-offset: 3px;
 }
 
 code {
@@ -85,11 +87,16 @@ button {
   padding: 0 20px;
   border: 0;
   border-radius: 6px;
-  background: #b8321a;
-  color: #ffffff;
+  background: var(--ink);
+  color: var(--page);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+}
+
+button.danger {
+  background: #b8321a;
+  color: #ffffff;
 }
 
 :focus-visible {
@@ -176,7 +183,7 @@ button {
 }
 
 .side,
-.menu nav {
+.list {
   background: var(--side);
   color: #ffffff;
 }
@@ -184,8 +191,14 @@ button {
 .side {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 14px;
   padding: 18px 16px;
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  overflow-y: auto;
+  --focus: #9cc3f5;
 }
 
 .side .brand {
@@ -203,12 +216,16 @@ button {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  --focus: #9cc3f5;
 }
 
-.side nav + nav {
+.side nav + nav,
+.side .leave {
   padding-top: 14px;
   border-top: 1px solid var(--side-line);
+}
+
+.side .leave {
+  margin-top: auto;
 }
 
 .caption {
@@ -219,7 +236,7 @@ button {
 
 .side nav a,
 .menu nav a,
-nav button {
+.leave button {
   display: block;
   width: 100%;
   min-height: 44px;
@@ -230,20 +247,21 @@ nav button {
   text-decoration: none;
 }
 
-nav button {
+.leave button {
   background: none;
   font-weight: 400;
 }
 
 .side nav a:hover,
 .menu nav a:hover,
-nav button:hover {
+.leave button:hover {
   background: rgba(255, 255, 255, 0.1);
 }
 
 .side nav a[aria-current],
 .menu nav a[aria-current] {
-  background: #b8321a;
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 4px 0 #ff7a61;
 }
 
 .project .line {
@@ -275,17 +293,24 @@ nav button:hover {
   fill: #e6e8eb;
 }
 
-.project[aria-current] .track {
-  fill: rgba(0, 0, 0, 0.55);
-}
-
 .project .fill.full {
   fill: #ff7a61;
 }
 
-/* A phone: the side list folds into a menu. */
+.project .note {
+  display: block;
+  color: var(--side-muted);
+  font-size: 14px;
+}
 
-@media (max-width: 719px) {
+.project .note.reached {
+  color: #ff9a86;
+}
+
+/* No room for both: the side list folds into a menu, so that a table keeps
+   its columns. */
+
+@media (max-width: 1099px) {
   .app {
     display: block;
   }
@@ -297,7 +322,7 @@ nav button:hover {
   .top {
     position: relative;
     display: block;
-    padding: 8px 16px;
+    padding: 8px 40px;
     border-bottom: 1px solid var(--line);
   }
 
@@ -308,7 +333,7 @@ nav button:hover {
   .menu summary {
     position: absolute;
     top: 8px;
-    right: 16px;
+    right: 40px;
     display: flex;
     align-items: center;
     min-height: 44px;
@@ -324,24 +349,35 @@ nav button:hover {
     display: none;
   }
 
-  .menu nav {
+  .list {
+    margin-top: 8px;
+    border-radius: 10px;
+    --focus: #9cc3f5;
+  }
+
+  .list nav,
+  .list .leave {
     padding: 10px;
   }
 
-  .menu nav:first-of-type {
-    margin-top: 8px;
-    border-radius: 10px 10px 0 0;
+  .list > * + * {
+    border-top: 1px solid var(--side-line);
+  }
+}
+
+@media (max-width: 719px) {
+  .top {
+    padding-inline: 16px;
   }
 
-  .menu nav + nav {
-    border-top: 1px solid var(--side-line);
-    border-radius: 0 0 10px 10px;
+  .menu summary {
+    right: 16px;
   }
 }
 
 .side nav a.add,
 .menu nav a.add {
-  color: #ffb3a4;
+  color: var(--side-muted);
 }
 
 .side nav a.add[aria-current],

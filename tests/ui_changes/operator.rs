@@ -73,7 +73,7 @@ impl Operator {
         let id = self.project_of(action).await;
         let mut all = fields.to_vec();
         all.extend(id.as_deref().map(|id| ("project_id", id)));
-        let seen = self.seen_on(action, fields).await;
+        let seen = self.seen_on(action).await;
         all.extend(seen.as_deref().map(|seen| ("seen", seen)));
         self.send(action, &token, &all).await
     }
@@ -84,11 +84,13 @@ impl Operator {
         Some(found["id"].to_string())
     }
 
-    /// What the edit form that `fields` belong to says it showed.
-    async fn seen_on(&self, action: &str, fields: &[(&str, &str)]) -> Option<String> {
-        let (_, part) = fields.iter().find(|(name, _)| *name == "part")?;
+    /// What the edit form says it showed.
+    async fn seen_on(&self, action: &str) -> Option<String> {
+        if !action.ends_with("/edit") {
+            return None;
+        }
         let reply = self.get(action).await;
-        (reply.status == 200).then(|| seen_of(&reply.body, part))
+        (reply.status == 200).then(|| seen_of(&reply.body))
     }
 
     /// The id of a project, as the forms send it.
@@ -177,13 +179,9 @@ pub fn token_of(body: &str) -> String {
     rest.split('"').next().unwrap().to_string()
 }
 
-/// What the form for `part` of an edit page says it showed.
-pub fn seen_of(body: &str, part: &str) -> String {
-    let marker = format!("name=\"part\" value=\"{part}\"");
-    let (before, after) = body.split_once(&marker).expect(&marker);
-    let start = before.rfind("<form").unwrap();
-    let form = [&before[start..], between(after, "", "</form>")].concat();
-    let (_, rest) = form.split_once("name=\"seen\" value=\"").expect("no seen");
+/// What the form of an edit page says it showed.
+pub fn seen_of(body: &str) -> String {
+    let (_, rest) = body.split_once("name=\"seen\" value=\"").expect("no seen");
     rest.split('"').next().unwrap().to_string()
 }
 

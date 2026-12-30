@@ -95,5 +95,5 @@ async fn an_account_without_a_secret_is_not_offered_to_enable() {
     let reply = operator.post(&route, &[]).await;
     assert_eq!(reply.status, 409, "{}", reply.body);
     let alert = between(&reply.body, "role=\"alert\"", "</div>");
-    assert!(alert.contains("the account has no secret"), "{alert}");
+    assert!(alert.contains("The account has no secret"), "{alert}");
 }
