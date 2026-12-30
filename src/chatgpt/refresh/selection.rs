@@ -143,7 +143,7 @@ pub(crate) async fn selected(
     state: &AppState,
     id: i64,
 ) -> Result<Option<(bool, Vec<u8>, Taken)>, StoreError> {
-    let deadline = tokio::time::Instant::now() + super::WAIT_FOR;
+    let deadline = tokio::time::Instant::now() + state.chatgpt.refreshes.waits().peer;
     loop {
         let taken = state.pool.taken(id);
         let Some((enabled, secret, fenced)) = state.store.account_state(id).await? else {

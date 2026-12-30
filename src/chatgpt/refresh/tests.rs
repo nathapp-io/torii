@@ -21,6 +21,15 @@ fn tokens_with_more_than_five_minutes_left_are_fresh() {
     assert!(!fresh(&tokens(5_000), now));
 }
 
+#[test]
+fn a_gateway_waits_thirty_seconds_for_a_peer_and_for_a_write() {
+    let thirty = Duration::from_secs(30);
+
+    let waits = Refreshes::default().waits();
+
+    assert_eq!((waits.peer, waits.write), (thirty, thirty));
+}
+
 #[tokio::test]
 async fn settled_waits_for_a_refresh_that_asked_and_gives_up_at_its_limit() {
     let refreshes = Refreshes::default();

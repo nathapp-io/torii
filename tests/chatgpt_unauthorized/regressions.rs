@@ -50,6 +50,17 @@ async fn refused_replacement_is_not_retried_or_used_by_a_peer_after_claim_expiry
     sign_in(&s.gateway, &s.issuer, "one", "replacement", 3600).await;
     let peer = s.gateway.second(&config(&s.issuer, &s.upstream)).await;
     let state = &s.gateway.state;
+    // Long enough for a second try of each write, which is refused too.
+    for gateway in [&s.gateway, &peer] {
+        gateway
+            .state
+            .chatgpt
+            .refreshes
+            .wait_at_most(refresh::Waits {
+                peer: Duration::from_secs(1),
+                write: Duration::from_secs(2),
+            });
+    }
     let id = state.store.list_accounts(None).await.unwrap()[0].id;
     let sealed = state.store.account_secret(id).await.unwrap();
     let tokens = ChatGptTokens::from_json(&state.master.open(&sealed).unwrap()).unwrap();

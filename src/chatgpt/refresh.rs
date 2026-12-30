@@ -4,7 +4,7 @@
 //! does not end it.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{Notify, watch};
@@ -19,12 +19,8 @@ const MIN_LIFE_SECS: i64 = 5 * 60;
 const CLAIM_FOR: Duration = Duration::from_secs(90);
 /// How often a refresh whose claim another instance has looks again.
 const WAIT_STEP: Duration = Duration::from_millis(250);
-/// How long it looks before it gives up for now.
-const WAIT_FOR: Duration = Duration::from_secs(30);
 /// How often a write of new tokens that failed is tried again.
 const WRITE_STEP: Duration = Duration::from_secs(1);
-/// How long it is tried before the new tokens are dropped.
-const WRITE_FOR: Duration = Duration::from_secs(30);
 /// How long no other refresh of a secret is tried after one failed for now.
 const NO_RETRY_FOR: Duration = Duration::from_secs(30);
 /// How many times a request judges an account's tokens anew.
@@ -59,9 +55,30 @@ pub enum Outcome {
     FailedForNow,
 }
 
+/// The longest a refresh waits, by the time of the machine and not by `Clock`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waits {
+    /// How long it looks for the end of another instance's refresh before it
+    /// gives up for now.
+    pub peer: Duration,
+    /// How long a write is tried before it is given up, and new tokens dropped.
+    pub write: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            peer: Duration::from_secs(30),
+            write: Duration::from_secs(30),
+        }
+    }
+}
+
 /// What an instance remembers about its refreshes.
 #[derive(Default)]
 pub struct Refreshes {
+    /// Set by tests only.
+    waits: OnceLock<Waits>,
     running: Mutex<HashMap<i64, Running>>,
     /// The exact sealed secrets the issuer refused for good in this process.
     ended: Mutex<HashSet<(i64, Vec<u8>)>>,
@@ -88,6 +105,16 @@ struct Running {
 }
 
 impl Refreshes {
+    /// For tests, which cannot wait as long as a gateway does.
+    pub fn wait_at_most(&self, waits: Waits) {
+        // Set once: a second call is a mistake in the test.
+        assert!(self.waits.set(waits).is_ok(), "the waits are set already");
+    }
+
+    fn waits(&self) -> Waits {
+        self.waits.get().copied().unwrap_or_default()
+    }
+
     fn running(&self) -> MutexGuard<'_, HashMap<i64, Running>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }

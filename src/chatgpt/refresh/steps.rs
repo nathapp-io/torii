@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use super::{CLAIM_FOR, ENDED, Outcome, WAIT_FOR, WAIT_STEP, WRITE_FOR, WRITE_STEP, millis};
+use super::{CLAIM_FOR, ENDED, Outcome, WAIT_STEP, WRITE_STEP, millis};
 use crate::AppState;
 use crate::chatgpt::issuer::{Issuer, Refresh};
 use crate::chatgpt::tokens::ChatGptTokens;
@@ -49,7 +49,7 @@ pub(super) async fn run(state: &AppState, id: i64, from: &[u8], tokens: ChatGptT
 
 /// Records the refusal for every instance, trying again for a while.
 async fn mark_ended(state: &AppState, id: i64, from: &[u8]) -> bool {
-    let deadline = Instant::now() + WRITE_FOR;
+    let deadline = Instant::now() + state.chatgpt.refreshes.waits().write;
     loop {
         match state.store.mark_refresh_ended(id, from).await {
             Ok(()) => return true,
@@ -67,7 +67,7 @@ async fn mark_ended(state: &AppState, id: i64, from: &[u8]) -> bool {
 /// Disables the ended account, trying again for a while. A secret that changed
 /// meanwhile keeps its account enabled. False when it was given up.
 async fn disable(state: &AppState, id: i64, from: &[u8]) -> bool {
-    let deadline = Instant::now() + WRITE_FOR;
+    let deadline = Instant::now() + state.chatgpt.refreshes.waits().write;
     loop {
         match state.store.disable_account_holding(id, from, ENDED).await {
             Ok(()) => return true,
@@ -107,7 +107,7 @@ async fn reconcile(state: AppState, id: i64, from: Vec<u8>, mut marked: bool, mu
 /// Takes the claim, waiting while another instance has it. `None` once it is
 /// taken; else how the refresh ended.
 async fn claim(state: &AppState, id: i64, from: &[u8], holder: &str) -> Option<Outcome> {
-    let deadline = Instant::now() + WAIT_FOR;
+    let deadline = Instant::now() + state.chatgpt.refreshes.waits().peer;
     loop {
         let now = millis(state.clock.now());
         let until = now.saturating_add(CLAIM_FOR.as_millis() as i64);
@@ -198,7 +198,7 @@ async fn claimed(
 async fn keep(state: &AppState, id: i64, from: &[u8], new: &ChatGptTokens) -> Outcome {
     let sealed = state.master.seal(&new.to_json());
     let check = state.master_check.as_deref();
-    let deadline = Instant::now() + WRITE_FOR;
+    let deadline = Instant::now() + state.chatgpt.refreshes.waits().write;
     loop {
         // Marked before the write can be read, as for any secret written.
         state.pool.note_replaced(id);
