@@ -64,13 +64,18 @@ impl Postgres {
             Box::pin(async move {
                 let mut tx = begin(conn).await?;
                 check::allow(&mut tx, &under).await?;
-                let done =
-                    sqlx::query("UPDATE accounts SET secret = $3 WHERE id = $1 AND secret = $2")
-                        .bind(id)
-                        .bind(old)
-                        .bind(new)
-                        .execute(&mut *tx)
-                        .await?;
+                // A deleted account keeps an empty secret, which is a value
+                // a refresh may hold: it must never give the account a
+                // secret back.
+                let done = sqlx::query(
+                    "UPDATE accounts SET secret = $3
+                     WHERE id = $1 AND secret = $2 AND NOT deleted",
+                )
+                .bind(id)
+                .bind(old)
+                .bind(new)
+                .execute(&mut *tx)
+                .await?;
                 tx.commit().await?;
                 Ok(done.rows_affected() > 0)
             })

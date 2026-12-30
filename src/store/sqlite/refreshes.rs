@@ -62,8 +62,11 @@ impl Sqlite {
         self.run(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             check::allow(&tx, &under)?;
+            // A deleted account keeps an empty secret, which is a value a
+            // refresh may hold: it must never give the account a secret back.
             let changed = tx.execute(
-                "UPDATE accounts SET secret = ?3 WHERE id = ?1 AND secret = ?2",
+                "UPDATE accounts SET secret = ?3
+                 WHERE id = ?1 AND secret = ?2 AND deleted = 0",
                 params![id, old, new],
             )?;
             tx.commit()?;

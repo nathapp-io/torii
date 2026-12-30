@@ -113,6 +113,28 @@ async fn a_refresh_read_before_account_deletion_is_discarded() {
     assert!(s.account_secret(account.id).await.unwrap().is_empty());
 }
 
+/// `account_secret` answers for a deleted account with the empty secret. That
+/// value is not a secret a refresh may store under.
+#[tokio::test]
+async fn a_refresh_from_the_empty_secret_of_a_deleted_account_is_discarded() {
+    let (_db, s) = store_with(&[]).await;
+    let check = checked(&s).await;
+    let account = s
+        .sign_in_account("openai", "me", b"old", Some(&check))
+        .await
+        .unwrap();
+    s.delete_account(account.id).await.unwrap();
+    let empty = s.account_secret(account.id).await.unwrap();
+    assert!(empty.is_empty(), "{empty:?}");
+
+    assert!(
+        !s.refreshed(account.id, &empty, b"new", Some(&check))
+            .await
+            .unwrap()
+    );
+    assert!(s.account_secret(account.id).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_refresh_leaves_a_disabled_account_disabled() {
     let (_db, s) = store_with(&[]).await;
