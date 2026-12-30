@@ -61,9 +61,12 @@ example_tree() {
 # --- build torii for Linux and install systemd in the run container --------
 
 echo "test-systemd: starting the container and building torii"
+# binfmt_misc is one table for every container on the machine. systemd replaces
+# it when it starts, which takes away the emulator that Docker registered for
+# images of another architecture, until Docker restarts. So mask what does that.
 docker run -d --name "$name" --privileged -u 0 \
     -e DEBIAN_FRONTEND=noninteractive haproxy:3.2 \
-    bash -c 'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv python3 curl postgresql >/dev/null 2>&1 && exec /sbin/init' \
+    bash -c 'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv python3 curl postgresql >/dev/null 2>&1 && ln -s /dev/null /etc/systemd/system/systemd-binfmt.service && ln -s /dev/null /etc/systemd/system/proc-sys-fs-binfmt_misc.automount && exec /sbin/init' \
     >/dev/null
 
 docker run -d --name "$build" rust:1-bookworm sleep 100000 >/dev/null
