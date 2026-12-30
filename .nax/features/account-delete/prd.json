@@ -3,7 +3,7 @@
   "feature": "account-delete",
   "branchName": "feat/account-delete",
   "createdAt": "2026-12-30T09:38:04.945Z",
-  "updatedAt": "2026-12-30T09:38:04.945Z",
+  "updatedAt": "2026-12-30T10:12:37.277Z",
   "userStories": [
     {
       "id": "US-001",
@@ -28,14 +28,20 @@
       ],
       "tags": [],
       "dependencies": [],
-      "status": "pending",
-      "passes": false,
+      "status": "passed",
+      "passes": true,
       "attempts": 0,
       "escalations": [],
       "routing": {
         "complexity": "complex",
         "testStrategy": "test-after",
-        "reasoning": "compiled from the spec: 15 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)"
+        "reasoning": "compiled from the spec: 15 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "complex",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
       },
       "contextFiles": [
         "src/store/keys.rs",
@@ -57,7 +63,54 @@
           "reason": "the tests pin the number of steps. `the_schema_is_at_version_four_and_version_two_may_go_on_using_it` expects `schema_version` 4; it becomes 5, with the test's name, and `oldest_compatible` stays 2. `a_newer_database_opens_while_marked_compatible` marks and expects version 5, which is no longer newer; it marks `schema_version` 6, then `oldest_compatible` 6, and expects `NewerSchema(6)`. `a_database_before_the_claims_keeps_its_accounts_and_takes_claims` sets the version back to 3 by hand, so the new step runs again on a table that has the column; it also drops the column `deleted` of `accounts` before it sets the version."
         }
       ],
-      "workdirSource": "defaulted"
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.67,
+        "answers": {
+          "difficulty": 2.33,
+          "config_or_rename": 0,
+          "new_subsystem": 0.98,
+          "security_critical": 1,
+          "novel_algorithm": 0.05,
+          "convention_heavy": 0.22
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "floorAcCount": 10,
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1817,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000038157,
+        "decidedAt": "2026-12-30T09:47:18.328Z"
+      },
+      "storyGitRef": "1279427ef9c89a56b565bfcc109bf3116072a9f9"
     },
     {
       "id": "US-002",
@@ -93,7 +146,53 @@
         "src/store/sqlite/reset.rs",
         "src/store/reports/tests.rs"
       ],
-      "workdirSource": "defaulted"
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 1,
+        "complexity": "simple",
+        "rung": {
+          "tier": "fast",
+          "agent": "native"
+        },
+        "confidence": 0.9,
+        "answers": {
+          "difficulty": 2.08,
+          "config_or_rename": 0.01,
+          "new_subsystem": 0.95,
+          "security_critical": 0.99,
+          "novel_algorithm": 0.03,
+          "convention_heavy": 0.1
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "floorAcCount": 10,
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1175,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000024675000000000003,
+        "decidedAt": "2026-12-30T09:47:18.328Z"
+      }
     },
     {
       "id": "US-003",
@@ -139,7 +238,54 @@
       "expectedFiles": [
         "tests/admin_cli/delete.rs"
       ],
-      "workdirSource": "defaulted"
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.94,
+        "answers": {
+          "difficulty": 2.04,
+          "config_or_rename": 0.01,
+          "new_subsystem": 0.98,
+          "security_critical": 0.99,
+          "novel_algorithm": 0.03,
+          "convention_heavy": 0.69
+        },
+        "override": "ac-floor",
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "floorAcCount": 10,
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1394,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000029274000000000005,
+        "decidedAt": "2026-12-30T09:47:18.328Z"
+      }
     },
     {
       "id": "US-004",
@@ -181,7 +327,54 @@
         "tests/ui_changes/refused.rs",
         "tests/ui_changes/forms.rs"
       ],
-      "workdirSource": "defaulted"
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.93,
+        "answers": {
+          "difficulty": 2.05,
+          "config_or_rename": 0.01,
+          "new_subsystem": 0.98,
+          "security_critical": 0.9,
+          "novel_algorithm": 0.02,
+          "convention_heavy": 0.91
+        },
+        "override": "ac-floor",
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "floorAcCount": 10,
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1202,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000025242,
+        "decidedAt": "2026-12-30T09:47:18.328Z"
+      }
     },
     {
       "id": "US-005",
@@ -219,7 +412,53 @@
         "src/calendar.rs",
         "src/calendar/tests.rs"
       ],
-      "workdirSource": "defaulted"
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 1,
+        "complexity": "simple",
+        "rung": {
+          "tier": "fast",
+          "agent": "native"
+        },
+        "confidence": 0.9,
+        "answers": {
+          "difficulty": 2.06,
+          "config_or_rename": 0.17,
+          "new_subsystem": 1,
+          "security_critical": 0.03,
+          "novel_algorithm": 0.05,
+          "convention_heavy": 0.1
+        },
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "floorAcCount": 10,
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 1084,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000022763999999999998,
+        "decidedAt": "2026-12-30T09:47:18.328Z"
+      }
     },
     {
       "id": "US-006",
@@ -259,7 +498,54 @@
         "README.md",
         "CHANGELOG.md"
       ],
-      "workdirSource": "defaulted"
+      "workdirSource": "defaulted",
+      "priorErrors": [],
+      "priorFailures": [],
+      "storyPoints": 1,
+      "classifierDecision": {
+        "mode": "apply",
+        "model": "openrouter/~typesafe/jev-latest",
+        "level": 2,
+        "complexity": "medium",
+        "rung": {
+          "tier": "balanced",
+          "agent": "native"
+        },
+        "confidence": 0.67,
+        "answers": {
+          "difficulty": 1.22,
+          "config_or_rename": 0.04,
+          "new_subsystem": 0.32,
+          "security_critical": 0.79,
+          "novel_algorithm": 0.04,
+          "convention_heavy": 0.49
+        },
+        "override": "ac-floor",
+        "settings": {
+          "thresholds": {
+            "level2At": 2.2,
+            "level3At": 2.9
+          },
+          "floorFlags": [
+            "novel_algorithm"
+          ],
+          "floorAcCount": 10,
+          "minConfidence": 0.5,
+          "fallbackLevel": 2,
+          "models": [
+            "openrouter/~typesafe/jev-latest",
+            "openai/gpt-6-luna"
+          ]
+        },
+        "usage": {
+          "inputTokens": 983,
+          "outputTokens": 113,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "costUsd": 0.000020643,
+        "decidedAt": "2026-12-30T09:47:18.328Z"
+      }
     }
   ],
   "outOfScope": [
