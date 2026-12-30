@@ -23,10 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::Gateway;
 use crate::store::{AccountKind, StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
-pub(crate) use accounts::{NO_SECRET, accounts, disable_account, enable_account, order_accounts};
-// For the web UI, which deletes an account through it.
-#[allow(unused_imports)]
-pub(crate) use accounts::delete_account;
+pub(crate) use accounts::{
+    NO_SECRET, accounts, delete_account, disable_account, enable_account, order_accounts,
+};
 pub(crate) use keys::{
     create_key, delete_key, edit_key, keys, replace_key, set_key_enabled, set_key_limits,
 };

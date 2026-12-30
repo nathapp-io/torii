@@ -82,6 +82,10 @@ pub(in crate::ui) fn routes() -> Router<App> {
             "/s/{path}/accounts/{id}/disable",
             get(accounts::ask_disable).post(accounts::disable),
         )
+        .route(
+            "/s/{path}/accounts/{id}/delete",
+            get(accounts::ask_delete).post(accounts::delete),
+        )
         .route("/s/{path}/accounts/{id}/enable", post(accounts::enable))
         .route("/s/{path}/accounts/{id}/up", post(accounts::up))
         .route("/s/{path}/accounts/{id}/down", post(accounts::down))

@@ -167,6 +167,14 @@ async fn accounts(operator: &Operator, log: &Captured, seen: &mut usize) {
         assert_eq!(operator.names().await, order);
         logged(log, seen, "account order set");
     }
+
+    let reply = operator
+        .post(&format!("accounts/{first}/delete"), &[])
+        .await;
+    assert_eq!(operator.led_to(&reply), "accounts");
+    assert_eq!(operator.find("accounts", "name", "first").await, None);
+    assert_eq!(operator.names().await, ["second"]);
+    logged(log, seen, "account deleted");
 }
 
 #[tokio::test]
