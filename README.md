@@ -872,6 +872,10 @@ input = 0.5                      # USD per million tokens
 output = 2.0
 cache_read = 0.05                # default 0
 cache_write = 0.6                # default 0
+# Optional: other prices for long prompts, all four of them again.
+tiers = [
+  { above_tokens = 200000, input = 1.0, output = 3.0, cache_read = 0.1, cache_write = 1.2 },
+]
 ```
 
 | Setting | Meaning |
@@ -891,6 +895,7 @@ cache_write = 0.6                # default 0
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
 | `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body over 32 MB, which is streamed, that includes the whole upload. A reply that keeps coming has no overall deadline. |
 | `prices` | Per model, matched against the model name the reply reports. Not used for a reply that says what was billed, as those of OpenRouter do in the formats torii reads. |
+| `prices.<model>.tiers` | Prices for long prompts. The tier with the highest `above_tokens` that the prompt is above prices the whole request, the reply too. The size of a prompt includes the tokens read from and written to the cache. A cache price left out is 0, not that of the model. |
 
 Proxy variables in the environment are ignored.
 

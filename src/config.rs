@@ -15,10 +15,12 @@ use url::{Host, Url};
 use crate::wire::Wire;
 
 mod chatgpt;
+mod price;
 mod proxies;
 mod stop;
 mod ui;
 pub use chatgpt::{CODEX_CLIENT_ID, ChatGptConfig};
+pub use price::{Price, Tier};
 pub use proxies::TrustedProxies;
 pub use stop::StopConfig;
 pub use ui::UiConfig;
@@ -82,18 +84,6 @@ pub enum AuthStyle {
     Header(String),
     ChatGpt,
     None,
-}
-
-/// USD per million tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Price {
-    pub input: f64,
-    pub output: f64,
-    #[serde(default)]
-    pub cache_read: f64,
-    #[serde(default)]
-    pub cache_write: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -266,8 +256,8 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
     if raw.idle_timeout_secs == Some(0) {
         return Err(invalid("idle_timeout_secs", "must be at least 1"));
     }
-    if !raw.prices.values().all(is_valid_price) {
-        return Err(invalid("prices", "must be finite and not negative"));
+    if let Some(fault) = raw.prices.values().find_map(Price::fault) {
+        return Err(invalid("prices", fault));
     }
     let wire = match raw.wire.as_deref() {
         None => WireSetting::Auto,
@@ -326,17 +316,6 @@ fn is_loopback(url: &Url) -> bool {
         Some(Host::Domain(name)) => name == "localhost",
         None => false,
     }
-}
-
-fn is_valid_price(price: &Price) -> bool {
-    [
-        price.input,
-        price.output,
-        price.cache_read,
-        price.cache_write,
-    ]
-    .iter()
-    .all(|value| value.is_finite() && *value >= 0.0)
 }
 
 fn is_provider_id(id: &str) -> bool {

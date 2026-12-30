@@ -195,18 +195,27 @@ pub fn cost(usage: &Usage, price: Option<&Price>) -> Option<f64> {
         return usage.billed;
     }
     let price = price?;
-    let parts = [
-        (usage.input, price.input),
-        (usage.output, price.output),
-        (usage.cache_read, price.cache_read),
-        (usage.cache_write, price.cache_write),
+    let counts = [
+        usage.input,
+        usage.output,
+        usage.cache_read,
+        usage.cache_write,
     ];
-    if parts.iter().all(|(tokens, _)| tokens.is_none()) {
+    if counts.iter().all(Option::is_none) {
         return None;
     }
+    let [input, output, cache_read, cache_write] = counts.map(|count| count.unwrap_or(0));
+    let prompt = input.saturating_add(cache_read).saturating_add(cache_write);
+    let rates = price.rates(prompt);
+    let parts = [
+        (input, rates.input),
+        (output, rates.output),
+        (cache_read, rates.cache_read),
+        (cache_write, rates.cache_write),
+    ];
     let total: f64 = parts
         .iter()
-        .map(|(tokens, price)| tokens.unwrap_or(0) as f64 * price)
+        .map(|(tokens, rate)| *tokens as f64 * rate)
         .sum();
     Some(total / TOKENS_PER_PRICE_UNIT)
 }

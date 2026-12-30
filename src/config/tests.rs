@@ -515,3 +515,53 @@ fn an_unknown_ui_setting_is_refused() {
 
     assert!(error.contains("unknown field `port`"), "{error}");
 }
+
+fn tiered(tiers: &str) -> String {
+    provider(&format!(
+        "[providers.p.prices.m]\ninput = 1.0\noutput = 2.0\ntiers = [{tiers}]"
+    ))
+}
+
+#[test]
+fn a_price_may_have_tiers_for_long_prompts() {
+    let text = tiered(
+        "{ above_tokens = 272000, input = 2.0, output = 3.0, cache_read = 0.2 }, \
+         { above_tokens = 100, input = 1.5, output = 2.5 }",
+    );
+    let config = Config::parse(&text).unwrap();
+
+    let tiers = &config.providers["p"].prices["m"].tiers;
+    assert_eq!(tiers.len(), 2);
+    assert_eq!(tiers[0].above_tokens, 272_000);
+    assert_eq!((tiers[0].input, tiers[0].output), (2.0, 3.0));
+    assert_eq!((tiers[0].cache_read, tiers[0].cache_write), (0.2, 0.0));
+    let plain = Config::parse(&provider(
+        "[providers.p.prices.m]\ninput = 1.0\noutput = 2.0",
+    ));
+    assert!(plain.unwrap().providers["p"].prices["m"].tiers.is_empty());
+}
+
+#[test]
+fn tiers_that_cannot_be_meant_are_refused() {
+    let tier = |above: &str| format!("{{ above_tokens = {above}, input = 1.0, output = 1.0 }}");
+    let twice = format!("{}, {}", tier("5"), tier("5"));
+    let cases = [
+        (tier("0"), "at least 1"),
+        (twice, "different"),
+        (tier("-5"), "wrong type or value"),
+        ("{ input = 1.0, output = 1.0 }".to_string(), "above_tokens"),
+        ("{ above_tokens = 5, input = 1.0 }".to_string(), "output"),
+        (
+            "{ above_tokens = 5, input = -1.0, output = 1.0 }".to_string(),
+            "not negative",
+        ),
+        (
+            "{ above_tokens = 5, input = 1.0, output = 1.0, tiers = [] }".to_string(),
+            "tiers",
+        ),
+    ];
+    for (tiers, reason) in cases {
+        let message = error_of(&tiered(&tiers));
+        assert!(message.contains(reason), "{tiers}: {message}");
+    }
+}

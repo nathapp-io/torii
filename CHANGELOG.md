@@ -5,6 +5,7 @@
 - The cost of a request is what OpenRouter says it billed, where the reply has
   it, and the configured price only otherwise. For a request made with your own
   provider key there, it includes what that provider bills.
+- A model's price may have `tiers`: other prices for requests with a long prompt.
 
 ## 0.1.0 - 2026-12-30
 

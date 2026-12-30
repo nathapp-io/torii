@@ -1,6 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
+use crate::config::Tier;
 use crate::store::queue::{Queued, Sink};
 use crate::store::sqlite::TOTALS;
 use crate::testdb::TestDb;
@@ -27,6 +28,7 @@ const PRICE: Price = Price {
     output: 4.0,
     cache_read: 0.1,
     cache_write: 1.25,
+    tiers: Vec::new(),
 };
 
 fn tokens(input: u64, output: u64, read: u64, write: u64) -> Usage {
@@ -80,6 +82,42 @@ fn cost_is_none_without_price_or_without_usage() {
         ..Usage::default()
     };
     assert_eq!(cost(&partial, Some(&PRICE)), Some(4.0));
+}
+
+/// Cached tokens are part of the prompt, and the tier prices all of it.
+#[test]
+fn a_long_prompt_is_priced_at_the_highest_tier_it_is_above() {
+    let tier = |above_tokens, rate| Tier {
+        above_tokens,
+        input: rate,
+        output: rate,
+        cache_read: rate,
+        cache_write: rate,
+    };
+    // The order in the config does not matter.
+    let price = Price {
+        tiers: vec![tier(2_000, 20.0), tier(1_000, 10.0)],
+        ..PRICE
+    };
+    let cases = [
+        ((1_000, 0, 0), 1_000.0),
+        ((1_001, 0, 0), 10_010.0),
+        ((1, 500, 500), 10_010.0),
+        ((2_000, 0, 0), 20_000.0),
+        ((2_001, 0, 0), 40_020.0),
+    ];
+    for ((input, read, write), millionths) in cases {
+        let got = cost(&tokens(input, 0, read, write), Some(&price)).unwrap();
+        assert!(
+            (got - millionths / 1e6).abs() < 1e-12,
+            "{input} {read} {write}: {got}"
+        );
+    }
+    // The size of the reply is not that of the prompt, but its price follows.
+    let got = cost(&tokens(1_000, 5_000, 0, 0), Some(&price)).unwrap();
+    assert!((got - 0.021).abs() < 1e-12, "{got}");
+    let got = cost(&tokens(1_001, 5_000, 0, 0), Some(&price)).unwrap();
+    assert!((got - 0.060_01).abs() < 1e-12, "{got}");
 }
 
 #[test]
