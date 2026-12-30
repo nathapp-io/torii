@@ -187,9 +187,13 @@ pub struct KeyUse {
     pub unpriced: u64,
 }
 
-/// What the request cost in USD. Unknown when there is no price, or no count at
-/// all; a count that is unknown beside known ones adds nothing.
+/// What the request cost in USD: what was billed, where the reply says so, else
+/// the tokens at `price`. Unknown when there is no price, or no count at all; a
+/// count that is unknown beside known ones adds nothing.
 pub fn cost(usage: &Usage, price: Option<&Price>) -> Option<f64> {
+    if usage.billed.is_some() {
+        return usage.billed;
+    }
     let price = price?;
     let parts = [
         (usage.input, price.input),

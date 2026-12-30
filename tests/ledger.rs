@@ -123,6 +123,23 @@ async fn records_unknown_usage_for_chat_stream_without_usage() {
     assert!(row.completed);
 }
 
+/// `m` has a price, `unpriced` has none; what was billed goes before both.
+#[tokio::test]
+async fn records_what_the_provider_says_it_billed() {
+    let (upstream, gateway, key) = setup().await;
+    for model in ["m", "unpriced"] {
+        let chunk = format!(
+            "data: {{\"model\":\"{model}\",\"choices\":[],\"usage\":{{\"prompt_tokens\":14,\
+             \"completion_tokens\":16,\"cost\":0.25,\"is_byok\":false}}}}\n\ndata: [DONE]\n\n"
+        );
+        upstream.enqueue(stream(&[&chunk]));
+        post(&gateway, &key, "/p/prov/v1/chat/completions").await;
+    }
+
+    let costs: Vec<_> = rows(&gateway).await.iter().map(|r| r.cost_usd).collect();
+    assert_eq!(costs, [Some(0.25), Some(0.25)]);
+}
+
 #[tokio::test]
 async fn opaque_route_records_request_and_latency_only() {
     let (upstream, gateway, key) = setup().await;

@@ -36,6 +36,7 @@ fn tokens(input: u64, output: u64, read: u64, write: u64) -> Usage {
         output: Some(output),
         cache_read: Some(read),
         cache_write: Some(write),
+        billed: None,
     }
 }
 
@@ -79,6 +80,16 @@ fn cost_is_none_without_price_or_without_usage() {
         ..Usage::default()
     };
     assert_eq!(cost(&partial, Some(&PRICE)), Some(4.0));
+}
+
+#[test]
+fn a_billed_cost_goes_before_the_price() {
+    let billed = Usage {
+        billed: Some(0.5),
+        ..tokens(1_000_000, 1_000_000, 0, 0)
+    };
+    assert_eq!(cost(&billed, Some(&PRICE)), Some(0.5));
+    assert_eq!(cost(&billed, None), Some(0.5));
 }
 
 #[tokio::test]

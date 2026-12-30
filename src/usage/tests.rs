@@ -79,6 +79,7 @@ fn usage(model: &str, input: u64, output: u64, read: u64, write: Option<u64>) ->
         output: Some(output),
         cache_read: Some(read),
         cache_write: write,
+        billed: None,
     }
 }
 
@@ -249,5 +250,93 @@ fn a_reply_without_a_content_type_is_read_by_its_first_character() {
             assert_eq!(usage.model.as_deref(), Some("m"), "{size}: {reply}");
             assert_eq!((usage.input, usage.output), (Some(18), Some(6)));
         }
+    }
+}
+
+/// What each wire's reader makes of the `usage` object in a whole reply.
+fn billed(usage: &str) -> [Option<f64>; 3] {
+    let body = format!(r#"{{"model":"m","usage":{usage}}}"#);
+    let wires = [
+        Wire::OpenAiChat,
+        Wire::OpenAiResponses,
+        Wire::AnthropicMessages,
+    ];
+    wires.map(|wire| tap(wire, JSON, &[body.as_bytes()]).billed)
+}
+
+#[test]
+fn a_billed_cost_is_read_on_every_wire() {
+    let paid = r#"{"cost":0.25,"is_byok":false,"cost_details":{"upstream_inference_cost":0.25}}"#;
+    assert_eq!(billed(paid), [Some(0.25); 3]);
+    let free = r#"{"cost":0,"is_byok":false}"#;
+    assert_eq!(billed(free), [Some(0.0); 3]);
+}
+
+/// With the operator's own provider key, the provider bills its part itself.
+#[test]
+fn a_billed_cost_with_an_own_key_includes_what_the_provider_bills() {
+    let whole = r#"{"cost":0.25,"is_byok":true,"cost_details":{"upstream_inference_cost":1.5}}"#;
+    let chat_parts = r#"{"cost":0.25,"is_byok":true,"cost_details":{"upstream_inference_cost":null,
+        "upstream_inference_prompt_cost":1.0,"upstream_inference_completions_cost":0.5}}"#;
+    let responses_parts = r#"{"cost":0.25,"is_byok":true,"cost_details":{
+        "upstream_inference_cost":null,"upstream_inference_input_cost":1.0,
+        "upstream_inference_output_cost":0.5}}"#;
+    for usage in [whole, chat_parts, responses_parts] {
+        assert_eq!(billed(usage), [Some(1.75); 3], "{usage}");
+    }
+}
+
+#[test]
+fn a_cost_that_is_not_plainly_what_was_billed_is_left_out() {
+    let unclear = [
+        r#"{"prompt_tokens":1}"#,
+        // Another service may mean something else by `cost`.
+        r#"{"cost":0.25}"#,
+        r#"{"cost":0.25,"is_byok":null}"#,
+        r#"{"cost":null,"is_byok":false}"#,
+        r#"{"cost":-1,"is_byok":false}"#,
+        r#"{"cost":"0.25","is_byok":false}"#,
+        r#"{"cost":0.25,"is_byok":true}"#,
+        r#"{"cost":0.25,"is_byok":true,"cost_details":{"upstream_inference_cost":null}}"#,
+        r#"{"cost":0.25,"is_byok":true,"cost_details":{"upstream_inference_cost":-1}}"#,
+        r#"{"cost":1e308,"is_byok":true,"cost_details":{"upstream_inference_cost":1e308}}"#,
+        r#"{"cost":1000001,"is_byok":false}"#,
+    ];
+    for usage in unclear {
+        assert_eq!(billed(usage), [None; 3], "{usage}");
+    }
+}
+
+#[test]
+fn a_billed_cost_in_a_stream_outlives_a_later_report_without_one() {
+    let stream = concat!(
+        "data: {\"usage\":{\"cost\":0.1,\"is_byok\":false}}\n\n",
+        "data: {\"usage\":{\"cost\":0.2,\"is_byok\":false}}\n\n",
+        "data: {\"usage\":{\"prompt_tokens\":1000}}\n\n",
+    );
+    let got = tap(Wire::OpenAiChat, SSE, &[stream.as_bytes()]);
+    assert_eq!((got.billed, got.input), (Some(0.2), Some(1000)));
+}
+
+#[test]
+fn a_billed_cost_is_read_from_the_last_event_of_the_other_streams() {
+    let responses = r#"data: {"type":"response.created","response":{"model":"m","usage":null}}
+
+data: {"type":"response.completed","response":{"model":"m","usage":{"input_tokens":8,"output_tokens":5,"cost":0.25,"is_byok":false}}}
+
+"#;
+    let messages = r#"data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":12,"output_tokens":0}}}
+
+data: {"type":"message_delta","usage":{"output_tokens":4,"cost":0.25,"is_byok":false}}
+
+data: {"type":"message_stop"}
+
+"#;
+    for (wire, stream) in [
+        (Wire::OpenAiResponses, responses),
+        (Wire::AnthropicMessages, messages),
+    ] {
+        let got = tap(wire, SSE, &[stream.as_bytes()]);
+        assert_eq!(got.billed, Some(0.25), "{stream}");
     }
 }

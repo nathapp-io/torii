@@ -332,7 +332,7 @@ async fn limits_that_can_under_count_are_warned_about() {
     let under = "warning: a token or cost limit can under-count when a provider reports \
                  no usage; add a requests limit";
     let unpriced = "warning: provider other has no prices configured, so its usage will \
-                    not count toward a cost limit";
+                    not count toward a cost limit, except for replies that say what was billed";
 
     let all = ok(&gateway, &["key", "create", "a", "--limit", "day:cost=1"]).await;
     let args = [
