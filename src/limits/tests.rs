@@ -55,6 +55,14 @@ fn a_week_starts_on_monday() {
 }
 
 #[test]
+fn month_window_on_2100_march_15_starts_march_first() {
+    assert_eq!(
+        window_start(Window::Month, at(4_108_924_800)),
+        at(4_107_542_400)
+    );
+}
+
+#[test]
 fn a_month_runs_from_the_first_to_the_next_first() {
     assert_windows(
         Window::Month,

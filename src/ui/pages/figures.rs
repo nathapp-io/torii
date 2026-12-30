@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use maud::{Html as Markup, html};
 
+use crate::calendar;
 use crate::cost::Cost;
 use crate::limits::{LimitRule, Metric, Window, parse_rule, window_end};
 use crate::store::Scope;
@@ -57,7 +58,7 @@ pub(super) fn partial_note() -> Markup {
 
 /// `at` as the pages carry a time for the script, in RFC 3339.
 pub(super) fn stamp(at: SystemTime) -> String {
-    humantime::format_rfc3339_seconds(at).to_string()
+    calendar::rfc3339(at)
 }
 
 /// `at` in UTC to the minute, with its date only when that is not today's.

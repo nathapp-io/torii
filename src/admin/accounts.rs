@@ -10,6 +10,7 @@ use super::{
     finished, id,
 };
 use crate::AppState;
+use crate::calendar;
 use crate::config::AuthStyle;
 use crate::pool::CoolingReason;
 use crate::proxy::fits;
@@ -165,7 +166,7 @@ fn reason_name(reason: CoolingReason) -> &'static str {
 
 /// UTC, to the second.
 fn rfc3339(time: SystemTime) -> String {
-    humantime::format_rfc3339_seconds(time).to_string()
+    calendar::rfc3339(time)
 }
 
 pub(super) async fn list(

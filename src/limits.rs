@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::calendar::date_from_days;
 use crate::store::{Scope, Store, StoreError, Totals};
 
 const DAY_SECS: u64 = 86_400;
@@ -139,16 +140,8 @@ fn days_since_epoch(time: SystemTime) -> u64 {
         / DAY_SECS
 }
 
-/// The day of the month, from 1, of a day counted from 1970. This is Howard
-/// Hinnant's `civil_from_days`, which counts years from 1 March.
 fn day_of_month(days: u64) -> u64 {
-    // Days since 0000-03-01, taken within its 400-year cycle.
-    let day_of_era = (days + 719_468) % 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_from_march = (5 * day_of_year + 2) / 153;
-    day_of_year - (153 * month_from_march + 2) / 5 + 1
+    date_from_days(days).2
 }
 
 fn first_day(window: Window, days: u64) -> u64 {
