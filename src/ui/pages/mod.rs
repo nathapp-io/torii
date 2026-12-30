@@ -3,6 +3,7 @@
 
 pub(super) mod accounts;
 mod attention;
+mod chart;
 mod figures;
 pub(super) mod forms;
 mod layout;

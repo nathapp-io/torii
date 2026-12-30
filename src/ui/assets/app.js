@@ -83,3 +83,21 @@ if (menu) {
     menu.querySelector("summary").focus();
   });
 }
+
+// The figures of a chart's bars, by arrow keys or a tap as by a pointer.
+document.querySelectorAll(".plot").forEach((plot) => {
+  const columns = [...plot.querySelectorAll(".column")];
+  const show = (at) => columns.forEach((column, i) => column.classList.toggle("on", i === at));
+  plot.addEventListener("keydown", (event) => {
+    const way = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (event.key === "Escape") show(-1);
+    // With another key it is the browser's, such as for going back.
+    if (!way || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    const on = columns.findIndex((column) => column.classList.contains("on"));
+    const next = on < 0 ? columns.length - 1 : on + way;
+    show(Math.min(columns.length - 1, Math.max(0, next)));
+  });
+  plot.addEventListener("click", (event) => show(columns.indexOf(event.target.closest(".column"))));
+  plot.addEventListener("blur", () => show(-1));
+});

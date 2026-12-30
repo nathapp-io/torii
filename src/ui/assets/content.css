@@ -130,6 +130,168 @@ caption {
   fill: var(--focus);
 }
 
+/* Usage over time. */
+
+.chart strong {
+  font-size: 32px;
+  line-height: 1.1;
+}
+
+.plot {
+  position: relative;
+  height: 250px;
+  padding: 24px 0 30px 58px;
+}
+
+.scale {
+  position: absolute;
+  inset: 24px 0 30px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* A line of no height, with its figure beside it. */
+.scale span {
+  width: 50px;
+  height: 0;
+  line-height: 0;
+  text-align: right;
+}
+
+.scale span::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  left: 58px;
+  border-top: 1px solid var(--line);
+}
+
+.bars {
+  position: relative;
+  display: flex;
+  height: 100%;
+}
+
+.column {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.column > svg {
+  display: block;
+  overflow: visible;
+}
+
+.column rect {
+  width: min(70%, 24px);
+  fill: var(--focus);
+  transform: translateX(-50%);
+  transform-box: fill-box;
+}
+
+.column text {
+  fill: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Starts at the bar and goes inward, so that a long one stays on the page. */
+.column text {
+  text-anchor: start;
+  transform: translateX(-12px);
+}
+
+.late text {
+  text-anchor: end;
+  transform: translateX(12px);
+}
+
+.column .name {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.of-24 .column:last-child .name,
+.of-30 .column:last-child .name {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
+.tip {
+  position: absolute;
+  top: 0;
+  left: calc(50% + 16px);
+  z-index: 1;
+  display: none;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--page);
+  font-size: 14px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.late .tip {
+  right: calc(50% + 16px);
+  left: auto;
+}
+
+.tip strong {
+  display: block;
+  font-size: 16px;
+}
+
+.column:hover .tip,
+.column.on .tip {
+  display: block;
+}
+
+/* One at a time: what was tapped or reached by key goes before the pointer. */
+.bars:has(.on) .column:not(.on) .tip {
+  display: none;
+}
+
+.bars:not(:has(.on)):hover .column:not(:hover) > svg,
+.bars:has(.on) .column:not(.on) > svg {
+  opacity: 0.45;
+}
+
+.trend {
+  display: block;
+}
+
+.trend rect {
+  fill: var(--focus);
+}
+
+.chart summary {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  min-height: 44px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+@media (forced-colors: active) {
+  .column rect,
+  .trend rect {
+    fill: CanvasText;
+  }
+}
+
 /* What needs the operator, before all else on the first page. */
 
 .attention {
@@ -362,11 +524,20 @@ td.count {
   td .small-bar {
     margin-left: auto;
   }
+
+  td .trend {
+    width: 120px;
+  }
 }
 
 /* A phone. */
 
 @media (max-width: 719px) {
+  .of-24 .less,
+  .of-30 .less {
+    display: none;
+  }
+
   .app main {
     padding: 22px 16px 40px;
   }

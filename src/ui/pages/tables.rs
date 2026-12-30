@@ -1,13 +1,14 @@
 //! Tables and the links that choose what one shows.
 
 use std::cmp::Reverse;
-use std::time::Duration;
 
 use maud::{Html as Markup, html};
 
+use super::chart::{Shown, cost_of, sum, trend};
 use super::figures::{bar, cost, count, partial_note};
-use crate::admin::UsageRow;
+use crate::admin::{GroupHistory, History, UsageRow};
 use crate::cost::Cost;
+use crate::store::Step;
 
 /// The columns that hold counts, which line up on the right.
 const COUNTS: [&str; 8] = [
@@ -119,21 +120,35 @@ pub(super) fn text(value: impl std::fmt::Display) -> Markup {
     html! { (value.to_string()) }
 }
 
-/// Requests, tokens and cost per group, the most used first.
-pub(super) fn usage(label: &str, group: &str, rows: &[UsageRow], unknown: bool) -> Markup {
-    if rows.is_empty() {
+/// How many rows have a trend. A caller may send any number of tags, and each
+/// trend is many times the size of its row.
+const TRENDS: usize = 50;
+
+/// Requests, tokens and cost per group, the most used first, each with a trend
+/// of what is `shown`.
+pub(super) fn usage(
+    label: &str,
+    group: &str,
+    history: &History,
+    range: &Range,
+    shown: Shown,
+    unknown: bool,
+) -> Markup {
+    let groups = &history.groups;
+    if groups.is_empty() {
         return html! { p class="empty" { "No usage in this time." } };
     }
-    let mut columns = vec![group, "Requests", "Tokens", "Cost"];
+    let over_time = format!("{} over time", shown.heading());
+    let mut columns = vec![group, &over_time, "Requests", "Tokens", "Cost"];
     if unknown {
         columns.push("Unknown usage");
     }
-    let mut sorted: Vec<&UsageRow> = rows.iter().collect();
+    let mut sorted: Vec<&GroupHistory> = groups.iter().collect();
     // Stable, so that equal ones stay in the order of their names.
-    sorted.sort_by_key(|row| Reverse(row.requests));
-    let sum = sum(rows);
-    let alone = rows.len() == 1;
-    let cells = |name: &str, row: &UsageRow, share: bool| {
+    sorted.sort_by_key(|group| Reverse(group.total.requests));
+    let sum = sum(groups.iter().map(|group| &group.total));
+    let alone = groups.len() == 1;
+    let cells = |name: &str, trend: Markup, row: &UsageRow, share: bool| {
         let share = share.then(|| row.requests as f64 / sum.requests.max(1) as f64 * 100.0);
         let requests = html! {
             (count(row.requests as f64))
@@ -143,6 +158,7 @@ pub(super) fn usage(label: &str, group: &str, rows: &[UsageRow], unknown: bool) 
         };
         let mut cells = vec![
             text(name),
+            trend,
             requests,
             text(count(row.tokens as f64)),
             text(cost(&cost_of(row))),
@@ -152,37 +168,32 @@ pub(super) fn usage(label: &str, group: &str, rows: &[UsageRow], unknown: bool) 
         }
         cells
     };
-    let of_groups = sorted.iter().map(|row| match row.group.as_str() {
-        // How the store writes requests that have none.
-        "-" => cells(&format!("no {}", group.to_lowercase()), row, !alone),
-        name => cells(name, row, !alone),
+    let trend = |steps: &[UsageRow]| trend(steps, &history.starts, shown, range.step);
+    let of_groups = sorted.iter().enumerate().map(|(at, one)| {
+        let trend = if at < TRENDS {
+            trend(&one.steps)
+        } else {
+            html! {}
+        };
+        let name = match one.total.group.as_str() {
+            // How the store writes requests that have none.
+            "-" => format!("no {}", group.to_lowercase()),
+            name => name.to_string(),
+        };
+        cells(&name, trend, &one.total, !alone)
     });
     // The total of one row is that row.
-    let total = (!alone).then(|| cells("Total", &sum, false));
-    let partial = rows
-        .iter()
-        .chain([&sum])
-        .any(|row| matches!(cost_of(row), Cost::Partial(_)));
+    let total = (!alone).then(|| cells("Total", trend(&history.all()), &sum, false));
+    let mut totals = groups.iter().map(|group| &group.total).chain([&sum]);
+    let partial = totals.any(|row| matches!(cost_of(row), Cost::Partial(_)));
     html! {
         (totalled(label, &columns, of_groups.collect(), total))
+        p class="muted" {
+            @if !alone { "Each trend has its own scale: compare its shape, not its height. " }
+            @if groups.len() > TRENDS { "Only the " (TRENDS) " most used have a trend. " }
+            "Days and hours count in UTC."
+        }
         @if partial { (partial_note()) }
-    }
-}
-
-fn cost_of(row: &UsageRow) -> Cost {
-    Cost::of(row.cost_usd, row.counted, row.unpriced)
-}
-
-fn sum(rows: &[UsageRow]) -> UsageRow {
-    let of = |field: fn(&UsageRow) -> u64| rows.iter().map(field).fold(0, u64::saturating_add);
-    UsageRow {
-        group: String::new(),
-        requests: of(|row| row.requests),
-        tokens: of(|row| row.tokens),
-        cost_usd: rows.iter().map(|row| row.cost_usd).sum(),
-        unknown_usage: of(|row| row.unknown_usage),
-        counted: of(|row| row.counted),
-        unpriced: of(|row| row.unpriced),
     }
 }
 
@@ -198,16 +209,40 @@ pub(super) fn choice(label: &str, chosen: &str, links: &[(&str, &str, String)]) 
     }
 }
 
-/// The time ranges a page offers, the first of them when none is asked for.
-pub(super) const RANGES: [(&str, &str, u64); 3] = [
-    ("24h", "24 hours", 24),
-    ("7d", "7 days", 7 * 24),
-    ("30d", "30 days", 30 * 24),
+/// A time that a page can show: whole hours or days up to now, as limits count.
+pub(super) struct Range {
+    pub value: &'static str,
+    pub words: &'static str,
+    pub step: Step,
+    pub steps: u32,
+    /// Which bars of the chart have room for their name.
+    pub named_every: usize,
+}
+
+const fn of(
+    value: &'static str,
+    words: &'static str,
+    step: Step,
+    steps: u32,
+    named_every: usize,
+) -> Range {
+    Range {
+        value,
+        words,
+        step,
+        steps,
+        named_every,
+    }
+}
+
+/// The ranges offered, the first of them when none is asked for.
+pub(super) static RANGES: [Range; 3] = [
+    of("24h", "24 hours", Step::Hour, 24, 4),
+    of("7d", "7 days", Step::Day, 7, 1),
+    of("30d", "30 days", Step::Day, 30, 5),
 ];
 
-/// The range asked for and how far back it goes.
-pub(super) fn range(asked: Option<&str>) -> (&'static str, Duration) {
-    let found = RANGES.iter().find(|(value, ..)| Some(*value) == asked);
-    let (value, _, hours) = found.unwrap_or(&RANGES[0]);
-    (value, Duration::from_secs(hours * 3600))
+pub(super) fn range(asked: Option<&str>) -> &'static Range {
+    let found = RANGES.iter().find(|range| Some(range.value) == asked);
+    found.unwrap_or(&RANGES[0])
 }

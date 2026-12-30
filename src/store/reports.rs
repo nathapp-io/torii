@@ -1,12 +1,12 @@
 //! Reports read far more than other calls, so only a few run at once.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::Semaphore;
 
 use super::ledger::millis;
-use super::{Backend, GroupBy, KeyUse, ReportRow, Store, StoreError};
+use super::{Backend, GroupBy, KeyUse, ReportRow, Step, StepRow, Store, StoreError};
 
 pub(super) const AT_ONCE: usize = 2;
 /// How long a report waits for its turn. The CLI waits longer than this and
@@ -25,28 +25,36 @@ impl Store {
     ) -> Result<Vec<ReportRow>, StoreError> {
         self.in_turn(move |backend| async move {
             match &*backend {
-                Backend::Sqlite(db) => db.report(by, millis(since), None).await,
-                Backend::Postgres(db) => db.report(by, millis(since), None).await,
+                Backend::Sqlite(db) => db.report(by, millis(since), None, None).await,
+                Backend::Postgres(db) => db.report(by, millis(since), None, None).await,
             }
         })
         .await
+        .map(|rows| rows.into_iter().map(|(_, row)| row).collect())
     }
 
-    /// The report by model, of the keys that are in the project now, deleted
-    /// ones included.
-    pub async fn report_models_of(
+    /// `report` split by `step`, ordered by group name and then time. Steps
+    /// without a request are left out. Of the keys that are in `project` now,
+    /// deleted ones included, when it is given.
+    pub async fn history(
         &self,
-        project_id: i64,
+        by: GroupBy,
         since: SystemTime,
-    ) -> Result<Vec<ReportRow>, StoreError> {
-        let (by, of) = (GroupBy::Model, Some(project_id));
-        self.in_turn(move |backend| async move {
+        step: Step,
+        project: Option<i64>,
+    ) -> Result<Vec<StepRow>, StoreError> {
+        let rows = self.in_turn(move |backend| async move {
+            let since = millis(since);
             match &*backend {
-                Backend::Sqlite(db) => db.report(by, millis(since), of).await,
-                Backend::Postgres(db) => db.report(by, millis(since), of).await,
+                Backend::Sqlite(db) => db.report(by, since, project, Some(step)).await,
+                Backend::Postgres(db) => db.report(by, since, project, Some(step)).await,
             }
-        })
-        .await
+        });
+        let rows = rows.await?.into_iter().map(|(start, row)| StepRow {
+            start: UNIX_EPOCH + Duration::from_millis(start.unsigned_abs()),
+            row,
+        });
+        Ok(rows.collect())
     }
 
     /// Totals per key, deleted ones included, ordered by id.

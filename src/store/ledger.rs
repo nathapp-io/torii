@@ -145,6 +145,36 @@ pub struct ReportRow {
     pub unpriced: u64,
 }
 
+/// The length of time that a history is split by. In UTC, as limits count.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    Hour,
+    Day,
+}
+
+impl Step {
+    pub fn length(self) -> Duration {
+        Duration::from_secs(match self {
+            Step::Hour => 3600,
+            Step::Day => 86_400,
+        })
+    }
+
+    /// The start, in milliseconds, of the step that a ledger row `l` is in.
+    /// Days since 1970 start at midnight, so a whole division finds it.
+    pub(super) fn sql(self) -> String {
+        let length = self.length().as_millis();
+        format!("l.at / {length} * {length}")
+    }
+}
+
+/// What one group used in one step of a history.
+#[derive(PartialEq, Debug)]
+pub struct StepRow {
+    pub start: SystemTime,
+    pub row: ReportRow,
+}
+
 /// What one key has used.
 #[derive(PartialEq, Debug)]
 pub struct KeyUse {

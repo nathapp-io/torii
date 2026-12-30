@@ -7,7 +7,7 @@ use super::errors::cancelled;
 use super::{Postgres, begin};
 use crate::store::ledger::{integer, millis};
 use crate::store::queue::Queued;
-use crate::store::{GroupBy, KeyUse, ReportRow, Scope, StoreError, Totals};
+use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals};
 
 /// The columns `totals` reads. A sum of `BIGINT` cannot overflow.
 const TOTALS: &str = "COUNT(*),
@@ -79,12 +79,15 @@ impl Postgres {
         .await
     }
 
+    /// Each row with the start of its step, which is 0 for a report that is
+    /// not split.
     pub(in crate::store) async fn report(
         &self,
         by: GroupBy,
         since: i64,
         project: Option<i64>,
-    ) -> Result<Vec<ReportRow>, StoreError> {
+        step: Option<Step>,
+    ) -> Result<Vec<(i64, ReportRow)>, StoreError> {
         // Fixed text only: nothing from a caller goes into the statement.
         let (name, key) = match by {
             GroupBy::Key => (
@@ -111,25 +114,31 @@ impl Postgres {
             values.push(id);
             format!("AND {of_scope}")
         });
+        let (start, split) = match step {
+            Some(step) => (step.sql(), format!(", {}", step.sql())),
+            None => ("0::bigint".to_string(), String::new()),
+        };
         // Sorted by byte, whatever the database's locale.
         let sql = format!(
-            "SELECT {name} COLLATE \"C\" AS name, {TOTALS}, {PRICING}
+            "SELECT {name} COLLATE \"C\" AS name, {TOTALS}, {PRICING},
+                 {start} AS step
              FROM ledger l
              LEFT JOIN gateway_keys k ON k.id = l.key_id
              LEFT JOIN accounts a ON a.id = l.account_id
              LEFT JOIN projects p ON p.id = k.project_id
              WHERE l.at >= $1 {of_project}
-             GROUP BY {key}
-             ORDER BY name"
+             GROUP BY {key}{split}
+             ORDER BY name, step"
         );
         self.read_report(sql, values, |row| {
             let count = |column| row.try_get::<i64, _>(column).map(i64::unsigned_abs);
-            Ok(ReportRow {
+            let report = ReportRow {
                 group: row.try_get(0)?,
                 totals: totals(row, 1)?,
                 counted: count(5)?,
                 unpriced: count(6)?,
-            })
+            };
+            Ok((row.try_get(7)?, report))
         })
         .await
     }

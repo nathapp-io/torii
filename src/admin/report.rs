@@ -12,7 +12,7 @@ use super::{ApiError, StatusRow, UsageRow, accounts};
 use crate::AppState;
 use crate::limits::{Window, window_start};
 use crate::pool::SETTLE_WAIT;
-use crate::store::{GroupBy, ReportRow, Totals};
+use crate::store::{GroupBy, ReportRow, Step, StepRow, Totals};
 
 const DEFAULT_SINCE: &str = "24h";
 const SINCE_MAX: u64 = 3660;
@@ -93,26 +93,103 @@ pub(crate) async fn usage_by(
     span: Duration,
 ) -> Result<Vec<UsageRow>, ApiError> {
     let rows = state.store.report(by, since(state, span)).await?;
-    Ok(usage_rows(rows))
+    Ok(rows.into_iter().map(usage_row).collect())
 }
 
-/// `usage_by` model, of the keys of one project.
-pub(crate) async fn project_models(
+/// What each group used over time.
+pub(crate) struct History {
+    /// When each step starts, the last being the one that holds now.
+    pub starts: Vec<SystemTime>,
+    /// In the order of their names.
+    pub groups: Vec<GroupHistory>,
+}
+
+pub(crate) struct GroupHistory {
+    /// The sum of `steps`, so that the two cannot disagree.
+    pub total: UsageRow,
+    /// One for each start.
+    pub steps: Vec<UsageRow>,
+}
+
+/// The last `count` steps, whole ones but for the last; of the keys of
+/// `project` when it is given.
+pub(crate) async fn usage_history(
     state: &AppState,
-    project_id: i64,
-    span: Duration,
-) -> Result<Vec<UsageRow>, ApiError> {
-    let since = since(state, span);
-    let rows = state.store.report_models_of(project_id, since).await?;
-    Ok(usage_rows(rows))
+    by: GroupBy,
+    project: Option<i64>,
+    step: Step,
+    count: u32,
+) -> Result<History, ApiError> {
+    let length = step.length();
+    let now = state.clock.now().duration_since(UNIX_EPOCH);
+    let now = now.unwrap_or_default().as_secs() / length.as_secs();
+    let first = now.saturating_sub(u64::from(count.saturating_sub(1)));
+    let start = |nth: u64| UNIX_EPOCH + Duration::from_secs(nth * length.as_secs());
+    let starts: Vec<SystemTime> = (first..=now).map(start).collect();
+    let rows = state.store.history(by, start(first), step, project).await?;
+
+    let mut groups: Vec<GroupHistory> = Vec::new();
+    let mut known: HashMap<String, usize> = HashMap::new();
+    for StepRow { start, row } in rows {
+        // One made after `now` was read, or by an instance whose clock is
+        // ahead, is in the step that is not over.
+        let at = starts.iter().rposition(|step| *step <= start);
+        let at = at.unwrap_or_default();
+        let used = usage_row(row);
+        let found = *known.entry(used.group.clone()).or_insert_with(|| {
+            groups.push(GroupHistory::empty(&used.group, starts.len()));
+            groups.len() - 1
+        });
+        let group = &mut groups[found];
+        group.total.add(&used);
+        group.steps[at].add(&used);
+    }
+    Ok(History { starts, groups })
+}
+
+impl History {
+    /// What all groups used in each step.
+    pub fn all(&self) -> Vec<UsageRow> {
+        let mut all: Vec<UsageRow> = self.starts.iter().map(|_| UsageRow::default()).collect();
+        for group in &self.groups {
+            for (all, step) in all.iter_mut().zip(&group.steps) {
+                all.add(step);
+            }
+        }
+        all
+    }
+}
+
+impl GroupHistory {
+    fn empty(group: &str, steps: usize) -> GroupHistory {
+        GroupHistory {
+            total: UsageRow {
+                group: group.to_string(),
+                ..UsageRow::default()
+            },
+            // Without the name, which there would be many copies of.
+            steps: (0..steps).map(|_| UsageRow::default()).collect(),
+        }
+    }
+}
+
+impl UsageRow {
+    pub(crate) fn add(&mut self, other: &UsageRow) {
+        self.requests = self.requests.saturating_add(other.requests);
+        self.tokens = self.tokens.saturating_add(other.tokens);
+        self.cost_usd += other.cost_usd;
+        self.unknown_usage = self.unknown_usage.saturating_add(other.unknown_usage);
+        self.counted = self.counted.saturating_add(other.counted);
+        self.unpriced = self.unpriced.saturating_add(other.unpriced);
+    }
 }
 
 fn since(state: &AppState, span: Duration) -> SystemTime {
     state.clock.now().checked_sub(span).unwrap_or(UNIX_EPOCH)
 }
 
-fn usage_rows(rows: Vec<ReportRow>) -> Vec<UsageRow> {
-    let rows = rows.into_iter().map(|row| UsageRow {
+fn usage_row(row: ReportRow) -> UsageRow {
+    UsageRow {
         group: row.group,
         requests: row.totals.requests,
         tokens: row.totals.tokens,
@@ -120,8 +197,7 @@ fn usage_rows(rows: Vec<ReportRow>) -> Vec<UsageRow> {
         unknown_usage: row.totals.unknown_usage,
         counted: row.counted,
         unpriced: row.unpriced,
-    });
-    rows.collect()
+    }
 }
 
 /// `<n>h` or `<n>d`, with n from 1 to 3660.
