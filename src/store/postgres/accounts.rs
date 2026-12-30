@@ -57,7 +57,7 @@ impl Postgres {
                 check::allow(&mut tx, &under).await?;
                 let done = sqlx::query(
                     "UPDATE accounts SET secret = $2, enabled = TRUE, disabled_reason = NULL
-                     WHERE id = $1 AND kind <> $3",
+                     WHERE id = $1 AND kind <> $3 AND NOT deleted",
                 )
                 .bind(id)
                 .bind(secret)
@@ -65,16 +65,46 @@ impl Postgres {
                 .execute(&mut *tx)
                 .await?;
                 if done.rows_affected() == 0 {
-                    let kind =
-                        sqlx::query_scalar::<_, String>("SELECT kind FROM accounts WHERE id = $1")
-                            .bind(id)
-                            .fetch_optional(&mut *tx)
-                            .await?;
+                    let kind = sqlx::query_scalar::<_, String>(
+                        "SELECT kind FROM accounts WHERE id = $1 AND NOT deleted",
+                    )
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
                     return Err(match kind {
                         Some(_) => StoreError::ChatGptAccount,
                         None => StoreError::NoSuchAccount,
                     });
                 }
+                tx.commit().await?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn delete_account(&self, id: i64) -> Result<(), StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                let mut tx = begin(conn).await?;
+                // The account is written before the claim, the lock order a
+                // refresh uses, so a deletion and a refresh cannot deadlock.
+                let done = sqlx::query(
+                    "UPDATE accounts SET deleted = TRUE, enabled = FALSE,
+                         secret = ''::bytea, disabled_reason = 'deleted by operator',
+                         name = name || '#' || id::text
+                     WHERE id = $1 AND NOT deleted",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                if done.rows_affected() == 0 {
+                    return Err(StoreError::NoSuchAccount);
+                }
+                sqlx::query("DELETE FROM refresh_claims WHERE account_id = $1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
                 tx.commit().await?;
                 Ok(())
             })
@@ -91,7 +121,7 @@ impl Postgres {
             Box::pin(async move {
                 let rows = sqlx::query(
                     "SELECT id, provider, name, kind, position, enabled, disabled_reason
-                 FROM accounts WHERE $1::text IS NULL OR provider = $1
+                 FROM accounts WHERE ($1::text IS NULL OR provider = $1) AND NOT deleted
                  ORDER BY provider, position",
                 )
                 .bind(provider)
@@ -130,7 +160,7 @@ impl Postgres {
             Box::pin(async move {
                 let done = sqlx::query(
                     "UPDATE accounts SET enabled = $2, disabled_reason = $3
-                     WHERE id = $1 AND (NOT $2 OR octet_length(secret) > 0)",
+                     WHERE id = $1 AND NOT deleted AND (NOT $2 OR octet_length(secret) > 0)",
                 )
                 .bind(id)
                 .bind(enabled)
@@ -139,11 +169,12 @@ impl Postgres {
                 .await?;
                 let changed = done.rows_affected() > 0;
                 if !changed && enabled {
-                    let kind =
-                        sqlx::query_scalar::<_, String>("SELECT kind FROM accounts WHERE id = $1")
-                            .bind(id)
-                            .fetch_optional(conn)
-                            .await?;
+                    let kind = sqlx::query_scalar::<_, String>(
+                        "SELECT kind FROM accounts WHERE id = $1 AND NOT deleted",
+                    )
+                    .bind(id)
+                    .fetch_optional(conn)
+                    .await?;
                     if let Some(kind) = kind.as_deref().and_then(AccountKind::from_name) {
                         return Err(StoreError::NoSecret(kind));
                     }
@@ -187,14 +218,17 @@ impl Postgres {
         self.run(move |conn| {
             Box::pin(async move {
                 let mut tx = lock_accounts(conn, &provider).await?;
-                let existing = sqlx::query_scalar("SELECT name FROM accounts WHERE provider = $1")
-                    .bind(&provider)
-                    .fetch_all(&mut *tx)
-                    .await?;
+                let existing = sqlx::query_scalar(
+                    "SELECT name FROM accounts WHERE provider = $1 AND NOT deleted",
+                )
+                .bind(&provider)
+                .fetch_all(&mut *tx)
+                .await?;
                 check_order(&names, existing)?;
                 for (name, position) in names.iter().zip(0_i64..) {
                     sqlx::query(
-                        "UPDATE accounts SET position = $3 WHERE provider = $1 AND name = $2",
+                        "UPDATE accounts SET position = $3
+                         WHERE provider = $1 AND name = $2 AND NOT deleted",
                     )
                     .bind(&provider)
                     .bind(name)

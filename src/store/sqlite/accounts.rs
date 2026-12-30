@@ -50,20 +50,48 @@ impl Sqlite {
             check::allow(&tx, &under)?;
             let changed = tx.execute(
                 "UPDATE accounts SET secret = ?2, enabled = 1, disabled_reason = NULL
-                 WHERE id = ?1 AND kind <> ?3",
+                 WHERE id = ?1 AND kind <> ?3 AND deleted = 0",
                 params![id, secret, CHATGPT_KIND],
             )?;
             if changed == 0 {
                 let kind: Option<String> = tx
-                    .query_row("SELECT kind FROM accounts WHERE id = ?1", [id], |row| {
-                        row.get(0)
-                    })
+                    .query_row(
+                        "SELECT kind FROM accounts WHERE id = ?1 AND deleted = 0",
+                        [id],
+                        |row| row.get(0),
+                    )
                     .optional()?;
                 return Err(match kind {
                     Some(_) => StoreError::ChatGptAccount,
                     None => StoreError::NoSuchAccount,
                 });
             }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Returns `NoSuchAccount` for an unknown or already deleted account.
+    pub(in crate::store) async fn delete_account(&self, id: i64) -> Result<(), StoreError> {
+        self.run(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // The account is written before the claim, the lock order a
+            // refresh uses, so a deletion and a refresh cannot deadlock.
+            let changed = tx.execute(
+                "UPDATE accounts SET deleted = 1, enabled = 0, secret = x'',
+                     disabled_reason = 'deleted by operator',
+                     name = name || '#' || id
+                 WHERE id = ?1 AND deleted = 0",
+                params![id],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::NoSuchAccount);
+            }
+            tx.execute(
+                "DELETE FROM refresh_claims WHERE account_id = ?1",
+                params![id],
+            )?;
             tx.commit()?;
             Ok(())
         })
@@ -78,7 +106,7 @@ impl Sqlite {
         self.run(move |conn| {
             let mut statement = conn.prepare(
                 "SELECT id, provider, name, kind, position, enabled, disabled_reason
-                 FROM accounts WHERE ?1 IS NULL OR provider = ?1
+                 FROM accounts WHERE (?1 IS NULL OR provider = ?1) AND deleted = 0
                  ORDER BY provider, position",
             )?;
             let rows = statement.query_map(params![provider], account)?;
@@ -114,14 +142,16 @@ impl Sqlite {
         self.run(move |conn| {
             let changed = conn.execute(
                 "UPDATE accounts SET enabled = ?2, disabled_reason = ?3
-                 WHERE id = ?1 AND (NOT ?2 OR length(secret) > 0)",
+                 WHERE id = ?1 AND deleted = 0 AND (NOT ?2 OR length(secret) > 0)",
                 params![id, enabled, reason],
             )?;
             if changed == 0 && enabled {
                 let kind: Option<AccountKind> = conn
-                    .query_row("SELECT kind FROM accounts WHERE id = ?1", [id], |row| {
-                        row.get(0)
-                    })
+                    .query_row(
+                        "SELECT kind FROM accounts WHERE id = ?1 AND deleted = 0",
+                        [id],
+                        |row| row.get(0),
+                    )
                     .optional()?;
                 if let Some(kind) = kind {
                     return Err(StoreError::NoSecret(kind));
@@ -161,7 +191,8 @@ impl Sqlite {
             check_order(&names, account_names(&tx, &provider)?)?;
             for (name, position) in names.iter().zip(0_i64..) {
                 tx.execute(
-                    "UPDATE accounts SET position = ?3 WHERE provider = ?1 AND name = ?2",
+                    "UPDATE accounts SET position = ?3
+                     WHERE provider = ?1 AND name = ?2 AND deleted = 0",
                     params![provider, name, position],
                 )?;
             }
@@ -191,7 +222,8 @@ pub(super) fn account(row: &Row<'_>) -> rusqlite::Result<Account> {
 }
 
 fn account_names(conn: &Connection, provider: &str) -> rusqlite::Result<Vec<String>> {
-    let mut statement = conn.prepare("SELECT name FROM accounts WHERE provider = ?1")?;
+    let mut statement =
+        conn.prepare("SELECT name FROM accounts WHERE provider = ?1 AND deleted = 0")?;
     let rows = statement.query_map(params![provider], |row| row.get(0))?;
     rows.collect()
 }

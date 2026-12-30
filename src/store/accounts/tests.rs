@@ -4,6 +4,7 @@ use super::*;
 use crate::testdb::TestDb;
 use futures_util::future::join_all;
 
+mod delete;
 mod sign_in;
 
 async fn store_with(names: &[&str]) -> (TestDb, Store) {

@@ -96,20 +96,20 @@ async fn a_newer_database_opens_while_marked_compatible() {
         let sql = format!("UPDATE meta SET value = '{value}' WHERE name = '{name}'");
         db.execute(&sql, &sql).await;
     };
-    mark("schema_version", "5").await;
+    mark("schema_version", "6").await;
 
     let compatible = Store::connect(db.target().unwrap()).await;
-    mark("oldest_compatible", "5").await;
+    mark("oldest_compatible", "6").await;
     let incompatible = Store::connect(db.target().unwrap()).await;
 
     assert!(compatible.is_ok(), "{:?}", compatible.err());
-    assert!(matches!(incompatible, Err(StoreError::NewerSchema(5))));
+    assert!(matches!(incompatible, Err(StoreError::NewerSchema(6))));
 }
 
-/// The step that adds the bindings of the conversations only adds: a version
-/// that does not know them goes on using the database beside this one.
+/// The step that marks a deleted account only adds: a version that does not
+/// know the column goes on using the database beside this one.
 #[tokio::test]
-async fn the_schema_is_at_version_four_and_version_two_may_go_on_using_it() {
+async fn the_schema_is_at_version_five_and_version_two_may_go_on_using_it() {
     let db = TestDb::temporary().await;
     if !db.is_postgres() {
         return;
@@ -123,7 +123,7 @@ async fn the_schema_is_at_version_four_and_version_two_may_go_on_using_it() {
         .rows("SELECT value FROM meta WHERE name = 'oldest_compatible'")
         .await;
 
-    assert_eq!(marks[0][0].text().unwrap(), "4");
+    assert_eq!(marks[0][0].text().unwrap(), "5");
     assert_eq!(oldest[0][0].text().unwrap(), "2");
 }
 
@@ -184,6 +184,7 @@ async fn a_database_before_the_claims_keeps_its_accounts_and_takes_claims() {
     db.add_account("prov", "one", b"sealed").await;
     for sql in [
         "DROP TABLE refresh_claims",
+        "ALTER TABLE accounts DROP COLUMN deleted",
         "UPDATE meta SET value = '3' WHERE name = 'schema_version'",
     ] {
         db.execute(sql, sql).await;
