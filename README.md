@@ -1382,14 +1382,21 @@ of `127.0.0.1` and sign in again.
 
 | Page | What it does |
 |---|---|
-| All projects | each project with its keys, requests today and shared limits; makes a project |
+| All projects | what needs attention, such as reached limits and accounts that cannot be used; each project with its keys, requests today and shared limits; makes a project |
 | A project | its shared limits, keys and usage by model; edits, disables, enables and deletes it; makes, edits, replaces, disables, enables and deletes keys |
 | Accounts | each account's state and use today; orders, disables and enables them |
-| Usage | totals for 24 hours, 7 or 30 days, by project, key, provider, account, model or tag |
+| Usage | a chart of requests, tokens or cost, and totals, for 24 hours, 7 or 30 days, by project, key, provider, account, model or tag |
 
 Adding an account, and giving one a new secret, stay commands: a secret is never
 typed into a page. A new or replaced gateway key is shown once. A number on a
-page may be 5 seconds old. Everything works without JavaScript except **Copy**.
+page may be 5 seconds old. Everything works without JavaScript except **Copy**,
+the question before a new key's page is left, times in your own zone, and the arrow
+keys on the chart, whose figures are also in a table below it.
+
+The times that usage is shown for are whole hours or days in UTC, as limits count,
+and the last one is not over yet: 7 days are today and the 6 days before. The
+`--since` of `torii usage` goes back from the present minute instead, so the two can
+differ.
 
 ## Refused requests
 

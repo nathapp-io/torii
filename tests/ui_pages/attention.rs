@@ -97,8 +97,8 @@ async fn usage_shows_the_share_of_each_row() {
     assert!(main.contains("width=\"75.0%\""), "{main}");
     assert!(main.contains("width=\"25.0%\""), "{main}");
     // The total, and a row that is alone, are always all of it.
-    assert_eq!(main.matches("<svg").count(), 2, "{main}");
-    assert!(!between(&one, "<main", "</main>").contains("<svg"));
+    assert_eq!(main.matches("small-bar share").count(), 2, "{main}");
+    assert!(!one.contains("small-bar share"));
 }
 
 fn items(body: &str) -> Vec<String> {

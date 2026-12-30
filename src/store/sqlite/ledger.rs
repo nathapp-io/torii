@@ -8,7 +8,7 @@ use rusqlite::{Connection, Row, TransactionBehavior, params};
 use super::{BUSY_WAIT, Sqlite};
 use crate::store::ledger::{integer, millis};
 use crate::store::queue::Queued;
-use crate::store::{GroupBy, KeyUse, ReportRow, Scope, StoreError, Totals};
+use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals};
 
 /// The columns `totals` reads. `TOTAL` is a float that cannot overflow.
 pub(in crate::store) const TOTALS: &str = "COUNT(*),
@@ -78,12 +78,15 @@ impl Sqlite {
         .await
     }
 
+    /// Each row with the start of its step, which is 0 for a report that is
+    /// not split.
     pub(in crate::store) async fn report(
         &self,
         by: GroupBy,
         since: i64,
         project: Option<i64>,
-    ) -> Result<Vec<ReportRow>, StoreError> {
+        step: Option<Step>,
+    ) -> Result<Vec<(i64, ReportRow)>, StoreError> {
         // Fixed text only: nothing from a caller goes into the statement.
         let (name, key) = match by {
             GroupBy::Key => (
@@ -110,26 +113,32 @@ impl Sqlite {
             values.push(id);
             format!("AND {of_scope}")
         });
+        let (start, split) = match step {
+            Some(step) => (step.sql(), format!(", {}", step.sql())),
+            None => ("0".to_string(), String::new()),
+        };
         let sql = format!(
-            "SELECT {name} AS name, {TOTALS}, {PRICING}
+            "SELECT {name} AS name, {TOTALS}, {PRICING},
+                 {start} AS step
              FROM ledger l
              LEFT JOIN gateway_keys k ON k.id = l.key_id
              LEFT JOIN accounts a ON a.id = l.account_id
              LEFT JOIN projects p ON p.id = k.project_id
              WHERE l.at >= ?1 {of_project}
-             GROUP BY {key}
-             ORDER BY name"
+             GROUP BY {key}{split}
+             ORDER BY name, step"
         );
         self.run(move |conn| {
             let mut statement = conn.prepare(&sql)?;
             let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
                 let count = |column| row.get::<_, i64>(column).map(i64::unsigned_abs);
-                Ok(ReportRow {
+                let report = ReportRow {
                     group: row.get(0)?,
                     totals: totals(row, 1)?,
                     counted: count(5)?,
                     unpriced: count(6)?,
-                })
+                };
+                Ok((row.get(7)?, report))
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
         })

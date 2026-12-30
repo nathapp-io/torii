@@ -1,7 +1,6 @@
 //! Two reports run at once, on either database.
 
 use std::sync::mpsc;
-use std::time::UNIX_EPOCH;
 
 use super::*;
 use crate::store::{KeyChange, LedgerRow, Totals};
@@ -225,11 +224,15 @@ async fn models_of_a_project_leave_others_out() {
     };
     store.edit_key(moves, change).await.unwrap();
 
-    let rows = store.report_models_of(app, UNIX_EPOCH).await.unwrap();
+    let rows = store
+        .history(GroupBy::Model, UNIX_EPOCH, Step::Day, Some(app))
+        .await
+        .unwrap();
 
     let [one] = &rows[..] else {
         panic!("{rows:?}");
     };
+    let one = &one.row;
     assert_eq!(one.group, "m");
     assert_eq!((one.totals.requests, one.counted, one.unpriced), (3, 3, 1));
     assert_eq!(one.totals.cost_usd, 0.75);
@@ -243,8 +246,84 @@ async fn every_report_waits_for_a_turn() {
     let _held = store.reports.clone().acquire_many_owned(2).await.unwrap();
 
     let by_key = store.use_by_key(UNIX_EPOCH).await;
-    let models = store.report_models_of(1, UNIX_EPOCH).await;
+    let models = store
+        .history(GroupBy::Model, UNIX_EPOCH, Step::Day, None)
+        .await;
 
     assert!(matches!(by_key, Err(StoreError::ReportsBusy)));
     assert!(matches!(models, Err(StoreError::ReportsBusy)));
+}
+
+#[tokio::test]
+async fn a_history_is_split_at_whole_hours_and_days() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let key = key_in(&store, "default", "a").await;
+    let day = Duration::from_secs(86_400);
+    let hour = Duration::from_secs(3600);
+    let second = Duration::from_secs(1);
+    let midnight = UNIX_EPOCH + 100 * day;
+    for at in [
+        midnight - second,
+        midnight,
+        midnight + hour - second,
+        midnight + hour,
+        midnight + day - second,
+        midnight + day,
+    ] {
+        store.record(LedgerRow {
+            at,
+            ..used(key, Some(0.5))
+        });
+    }
+
+    for (step, expected) in [
+        (Step::Day, vec![(midnight, 4), (midnight + day, 1)]),
+        (
+            Step::Hour,
+            vec![
+                (midnight, 2),
+                (midnight + hour, 1),
+                (midnight + 23 * hour, 1),
+                (midnight + day, 1),
+            ],
+        ),
+    ] {
+        let rows = store.history(GroupBy::Key, midnight, step, None).await;
+        let rows = rows.unwrap();
+        let split: Vec<_> = rows
+            .iter()
+            .map(|one| (one.start, one.row.totals.requests))
+            .collect();
+        assert_eq!(split, expected, "{step:?}");
+        assert!(rows.iter().all(|one| one.row.group == "a"));
+    }
+}
+
+#[tokio::test]
+async fn a_history_has_every_grouping_of_a_report() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    for _ in 0..2 {
+        // The second may have the label of the first, which is deleted.
+        let key = key_in(&store, "default", "a").await;
+        store.record(used(key, None));
+        store.delete_key(key).await.unwrap();
+    }
+
+    for by in [
+        GroupBy::Key,
+        GroupBy::Project,
+        GroupBy::Provider,
+        GroupBy::Account,
+        GroupBy::Model,
+        GroupBy::Tag,
+    ] {
+        let split = store.history(by, UNIX_EPOCH, Step::Day, None).await;
+        let split: Vec<ReportRow> = split.unwrap().into_iter().map(|one| one.row).collect();
+        let whole = store.report(by, UNIX_EPOCH).await.unwrap();
+        assert_eq!(split, whole, "{by:?}");
+        let groups = if by == GroupBy::Key { 2 } else { 1 };
+        assert_eq!(split.len(), groups, "{by:?}");
+    }
 }

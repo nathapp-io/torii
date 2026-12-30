@@ -7,14 +7,15 @@ use axum::response::{IntoResponse, Response};
 use maud::{Html as Markup, html};
 use serde::Deserialize;
 
+use super::chart::Shown;
 use super::figures::{Use, bar, partial_note, refused_until, rules, stamp, time};
 use super::layout::{Current, Listed, View, as_of, page};
 use super::refused;
 use super::tables::{
-    ACTIONS, RANGES, button, choice, link, range, styled_button, table, text, usage,
+    ACTIONS, RANGES, Range, button, choice, link, range, styled_button, table, text, usage,
 };
-use crate::admin::{self, KeyInfo, ProjectInfo, UsageRow};
-use crate::store::{DEFAULT_PROJECT, Scope};
+use crate::admin::{self, History, KeyInfo, ProjectInfo};
+use crate::store::{DEFAULT_PROJECT, GroupBy, Scope};
 use crate::ui::App;
 use crate::ui::numbers::WAIT;
 use crate::ui::signed_in::SignedIn;
@@ -45,11 +46,20 @@ pub(in crate::ui) async fn one(
     let Some(project) = found else {
         return unknown(&signed, &app, &listed).await;
     };
-    let (range, span) = range(since.as_deref());
+    let range = range(since.as_deref());
     // Side by side, so that a slow database is waited for once.
     let (numbers, models) = tokio::join!(
         listed.numbers(&app),
-        tokio::time::timeout(WAIT, admin::project_models(&listed.state, project.id, span)),
+        tokio::time::timeout(
+            WAIT,
+            admin::usage_history(
+                &listed.state,
+                GroupBy::Model,
+                Some(project.id),
+                range.step,
+                range.steps
+            )
+        ),
     );
     let current = Current::Project(&project.name);
     let view = View::new(&signed, &listed, &numbers, current);
@@ -75,15 +85,15 @@ async fn unknown(signed: &SignedIn, app: &App, listed: &Listed) -> Response {
 fn body(
     view: &View,
     project: &ProjectInfo,
-    range: &str,
-    models: Result<Vec<UsageRow>, String>,
+    range: &Range,
+    models: Result<History, String>,
 ) -> Markup {
     let base = view.base;
     let ranges: Vec<_> = RANGES
         .iter()
-        .map(|(value, words, _)| {
-            let href = format!("{base}/projects/{}?since={value}", project.name);
-            (*value, *words, href)
+        .map(|range| {
+            let href = format!("{base}/projects/{}?since={}", project.name, range.value);
+            (range.value, range.words, href)
         })
         .collect();
     html! {
@@ -101,10 +111,12 @@ fn body(
         section {
             div class="heading" {
                 h2 { "Usage by model" }
-                (choice("Time range", range, &ranges))
+                (choice("Time range", range.value, &ranges))
             }
             @match &models {
-                Ok(rows) => (usage("Usage by model", "Model", rows, false)),
+                Ok(history) => {
+                    (usage("Usage by model", "Model", history, range, Shown::Requests, false))
+                }
                 Err(why) => p class="notice" { (why) },
             }
         }

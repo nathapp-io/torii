@@ -6,6 +6,8 @@ mod accounts;
 mod attention;
 #[path = "ui_pages/browser.rs"]
 mod browser;
+#[path = "ui_pages/chart.rs"]
+mod chart;
 #[path = "ui_pages/clarity.rs"]
 mod clarity;
 mod common;

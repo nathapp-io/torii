@@ -34,7 +34,7 @@ pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
     create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,
 };
-pub(crate) use report::{project_models, usage_by, used_today};
+pub(crate) use report::{GroupHistory, History, usage_history, used_today};
 pub use ui::UiCode;
 
 const NAME_MAX_CHARS: usize = 64;
@@ -154,7 +154,7 @@ pub struct NewOrder {
     pub names: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct UsageRow {
     pub group: String,
     pub requests: u64,
