@@ -7,10 +7,14 @@
   min-height: 44px;
   padding: 0 20px;
   border-radius: 6px;
-  background: #b8321a;
-  color: #ffffff;
+  background: var(--ink);
+  color: var(--page);
   font-weight: 600;
   text-decoration: none;
+}
+
+.card p .button {
+  color: var(--page);
 }
 
 .app .plain {
@@ -51,7 +55,6 @@ td.actions {
 
 td.actions div {
   display: flex;
-  flex-wrap: wrap;
   justify-content: flex-end;
   column-gap: 6px;
   margin-block: -11px;
@@ -132,7 +135,7 @@ input[type="text"][aria-invalid="true"] {
   width: 20px;
   height: 20px;
   margin: 0;
-  accent-color: #b8321a;
+  accent-color: var(--ink);
 }
 
 .ticks {
@@ -186,7 +189,7 @@ input[type="text"][aria-invalid="true"] {
 }
 
 /* A stacked row holds its links and buttons under what it says. */
-@container (max-width: 620px) {
+@container (max-width: 740px) {
   td.actions {
     display: block;
     text-align: left;
@@ -197,6 +200,7 @@ input[type="text"][aria-invalid="true"] {
   }
 
   td.actions div {
+    flex-wrap: wrap;
     justify-content: flex-start;
     margin: 4px 0 0 -6px;
   }

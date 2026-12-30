@@ -6,8 +6,8 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use maud::{Html as Markup, html};
 
-use super::figures::count;
-use super::layout::{Current, Listed, View, page};
+use super::figures::{count, stamp, time};
+use super::layout::{Current, Listed, View, as_of, page};
 use super::tables::{ACTIONS, button, link, table, text};
 use crate::admin::{self, AccountInfo, NO_SECRET};
 use crate::config::AuthStyle;
@@ -36,6 +36,7 @@ pub(in crate::ui) async fn list(signed: SignedIn, State(app): State<App>) -> Res
             Err(error) => p class="notice" { (error.message()) },
             Ok(accounts) => (providers(&view, accounts, used.as_ref())),
         }
+        (as_of(&view))
     };
     page(&view, "Accounts", body).into_response()
 }
@@ -55,7 +56,7 @@ fn providers(
         by.entry(&account.provider).or_default().push(account);
     }
     let none = accounts.is_empty() && configured.values().all(|config| config.built_in);
-    let today = humantime::format_rfc3339_seconds(view.listed.state.clock.now()).to_string();
+    let today = stamp(view.listed.state.clock.now());
     html! {
         @if none {
             p class="empty" {
@@ -167,10 +168,10 @@ fn actions(view: &View, account: &AccountInfo, up: bool, down: bool) -> Markup {
     }
 }
 
-/// The state in words, beside a dot that repeats it in colour.
-fn state(account: &AccountInfo, now: &str) -> Markup {
+/// The state as a class of the dot, and in words.
+pub(super) fn words(account: &AccountInfo, now: &str) -> (&'static str, String) {
     let reason = account.reason.as_deref().unwrap_or_default();
-    let (kind, words) = match account.state.as_str() {
+    match account.state.as_str() {
         "active" => ("ready", "Ready".to_string()),
         "cooling" => {
             let why = match reason {
@@ -180,10 +181,8 @@ fn state(account: &AccountInfo, now: &str) -> Markup {
                 other => other,
             };
             let until = account.until.as_deref().unwrap_or_default();
-            (
-                "resting",
-                format!("Resting until {}, {why}", time(until, now)),
-            )
+            let until = time(until, now);
+            ("resting", format!("Resting until {until}, {why}"))
         }
         "unreadable" => ("bad", format!("Secret unreadable: {reason}")),
         // Most reasons say so themselves.
@@ -192,9 +191,15 @@ fn state(account: &AccountInfo, now: &str) -> Markup {
             None if reason.is_empty() => ("off", "Disabled".to_string()),
             None => ("off", format!("Disabled: {reason}")),
         },
-    };
+    }
+}
+
+/// The state in words, beside a dot that repeats it in colour.
+fn state(account: &AccountInfo, now: &str) -> Markup {
+    let (kind, words) = words(account, now);
+    let rests = account.until.as_deref().filter(|_| kind == "resting");
     html! {
-        span class={ "state " (kind) } { (words) }
+        span class={ "state " (kind) } data-utc=[rests] { (words) }
         @if account.state == "unreadable" {
             span class="todo muted" {
                 "Run "
@@ -208,31 +213,5 @@ fn state(account: &AccountInfo, now: &str) -> Markup {
                 }
             }
         }
-    }
-}
-
-/// `until` in UTC to the minute, with its date only when that is not today's.
-/// Both are RFC 3339.
-fn time(until: &str, now: &str) -> String {
-    let (Some(date), Some(clock)) = (until.get(..10), until.get(11..16)) else {
-        return until.to_string();
-    };
-    match now.get(..10) == Some(date) {
-        true => format!("{clock} UTC"),
-        false => format!("{date} {clock} UTC"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_rest_names_its_day_only_when_that_is_not_today() {
-        let now = "2027-01-15T08:00:00Z";
-
-        assert_eq!(time("2027-01-15T14:20:09Z", now), "14:20 UTC");
-        assert_eq!(time("2027-01-16T00:05:00Z", now), "2027-01-16 00:05 UTC");
-        assert_eq!(time("soon", now), "soon");
     }
 }

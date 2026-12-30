@@ -3,7 +3,7 @@
 use axum::extract::State;
 use axum::response::Response;
 
-use super::{Context, Named, Question, Refusal, Sent, id, is_gone, named};
+use super::{Context, Named, Question, Refusal, Sent, UNCHANGED, id, is_gone, named};
 use crate::admin::{self, AccountInfo, ApiError, BY_UI};
 use crate::ui::App;
 use crate::ui::pages::layout::Current;
@@ -86,7 +86,8 @@ pub(super) async fn disable(
     };
     let state = &found.ctx.listed.state;
     let done = admin::disable_account(state, found.account().id, BY_UI).await;
-    found.done(done, Vec::new()).await
+    let said = format!("The account {} is disabled.", found.account().name);
+    found.done(done, vec![said]).await
 }
 
 pub(super) async fn enable(
@@ -132,12 +133,14 @@ async fn step(signed: SignedIn, app: App, path: Named, down: bool) -> Response {
         false => at.checked_sub(1),
     };
     let Some(to) = to else {
-        return found.ctx.led_to(BACK, Vec::new());
+        return found.ctx.led_to(BACK, vec![UNCHANGED.to_string()]);
     };
     names.swap(at, to);
     let state = &found.ctx.listed.state;
     let done = admin::order_accounts(state, &account.provider, &names, BY_UI).await;
-    found.done(done, Vec::new()).await
+    let way = if down { "down" } else { "up" };
+    let said = format!("The account {} is moved {way}.", account.name);
+    found.done(done, vec![said]).await
 }
 
 pub(super) async fn up(

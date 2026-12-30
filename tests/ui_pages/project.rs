@@ -195,7 +195,7 @@ async fn a_cost_limit_never_reads_a_missing_price_as_nothing_spent() {
     let entry = between(menu, "projects/unpriced\"", "</a>");
     assert!(!entry.contains("<svg"), "{entry}");
     let entry = between(menu, "projects/partly\"", "</a>");
-    assert!(entry.contains("fullest limit 16% used"), "{entry}");
+    assert!(entry.contains("16% of cost this month"), "{entry}");
 }
 
 #[tokio::test]

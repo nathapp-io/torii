@@ -49,6 +49,11 @@ impl Sum {
 }
 
 impl Numbers {
+    /// Whether the read failed or was too slow, so that nothing is known.
+    pub fn missing(&self) -> bool {
+        self.windows.is_empty()
+    }
+
     /// `None` when the window was not read.
     pub fn used(&self, scope: Scope, window: Window, metric: Metric) -> Option<f64> {
         if !self.windows.contains(&window) {

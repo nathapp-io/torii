@@ -22,7 +22,7 @@ async fn every_page_has_the_side_list() {
         assert!(list.contains("app-one 3 / 500"), "{page}: {list}");
         assert!(list.contains("app-two 2"), "{page}: {list}");
         assert!(list.contains("default 0"), "{page}: {list}");
-        let others = between(&body, "<nav aria-label=\"Other pages\"", "</nav>");
+        let others = between(&body, "<header class=\"side\">", "</header>");
         for entry in ["All projects", "Accounts", "Usage", "Sign out"] {
             assert!(text(others).contains(entry), "{page}: {others}");
         }
@@ -53,7 +53,7 @@ async fn the_current_entry_is_marked() {
 
     for (page, href) in entries {
         let body = browser.page(page).await;
-        let menu = between(&body, "<nav aria-label=\"Projects\"", "</details>");
+        let menu = between(&body, "<details class=\"menu\"", "</details>");
         let marked: Vec<&str> = menu
             .split("<a ")
             .filter(|a| {
@@ -136,7 +136,7 @@ async fn a_missing_price_is_never_zero() {
         );
         let partly = row_of(&body, "partly");
         assert!(
-            partly.starts_with("partly 2 20 1.5000 (partial)"),
+            partly.starts_with("partly 2 20 $1.50 (partial)"),
             "{partly}"
         );
         let uncounted = row_of(&body, "uncounted");
@@ -163,7 +163,7 @@ async fn usage_is_grouped_and_covers_the_range_asked_for() {
     let month = browser.page("usage?since=30d&by=provider").await;
     assert_eq!(row_of(&month, "prov"), "prov 7 0 - 7");
     let account = browser.page("usage?by=account").await;
-    assert_eq!(row_of(&account, "-"), "- 1 0 - 1");
+    assert_eq!(row_of(&account, "no"), "no account 1 0 - 1");
     let ranged = between(&month, "<nav aria-label=\"Time range\"", "</nav>");
     let current = between(ranged, "aria-current", "</a>");
     assert!(current.contains("30 days"), "{ranged}");

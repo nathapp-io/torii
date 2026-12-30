@@ -39,9 +39,9 @@ async fn projects(operator: &Operator, log: &Captured, seen: &mut usize) {
     logged(log, seen, "project created");
 
     let fields = [
-        ("part", "details"),
         ("name", "app-two"),
         ("providers", "all"),
+        ("day.requests", "1000"),
     ];
     let reply = operator.post("projects/app-one/edit", &fields).await;
     assert_eq!(operator.led_to(&reply), "projects/app-two");
@@ -49,7 +49,7 @@ async fn projects(operator: &Operator, log: &Captured, seen: &mut usize) {
     assert_eq!(made["providers"], json!(null));
     logged(log, seen, "project changed");
 
-    let fields = [("part", "limits"), ("week.cost", "2.5")];
+    let fields = [("providers", "all"), ("week.cost", "2.5")];
     let reply = operator.post("projects/app-two/edit", &fields).await;
     assert_eq!(operator.led_to(&reply), "projects/app-two");
     let made = operator.find("projects", "name", "app-two").await.unwrap();
@@ -97,10 +97,11 @@ async fn keys(operator: &Operator, log: &Captured, seen: &mut usize) {
 
     let app = operator.project_id("app-one").await;
     let fields = [
-        ("part", "details"),
         ("label", "one-ci"),
         ("project", app.as_str()),
         ("providers", "all"),
+        ("month.tokens", "5000"),
+        ("day.requests", "5"),
     ];
     let reply = operator.post(&format!("{key}/edit"), &fields).await;
     assert_eq!(operator.led_to(&reply), "projects/app-one");
@@ -109,7 +110,7 @@ async fn keys(operator: &Operator, log: &Captured, seen: &mut usize) {
     assert_eq!(made["providers"], json!(null));
     logged(log, seen, "key changed");
 
-    let fields = [("part", "limits"), ("day.requests", "9")];
+    let fields = [("providers", "all"), ("day.requests", "9")];
     let reply = operator.post(&format!("{key}/edit"), &fields).await;
     assert_eq!(operator.led_to(&reply), "projects/app-one");
     let made = operator.find("keys", "label", "one-ci").await.unwrap();
@@ -179,18 +180,15 @@ async fn saving_what_is_stored_changes_nothing() {
     let default = operator.project_id("default").await;
 
     let details = [
-        ("part", "details"),
         ("label", " one-dev"),
         ("project", default.as_str()),
         ("providers", "only"),
         ("provider", "spare"),
         ("provider", "prov"),
     ];
-    for fields in [&details[..], &[("part", "limits")]] {
-        let reply = operator.post(&action, fields).await;
-        assert_eq!(operator.led_to(&reply), "projects/default");
-    }
-    let fields = [("part", "details"), ("providers", "all")];
+    let reply = operator.post(&action, &details).await;
+    assert_eq!(operator.led_to(&reply), "projects/default");
+    let fields = [("providers", "all")];
     let reply = operator.post("projects/default/edit", &fields).await;
     assert_eq!(operator.led_to(&reply), "projects/default");
 

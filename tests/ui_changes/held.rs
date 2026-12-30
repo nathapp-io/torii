@@ -11,7 +11,7 @@ type Fields = &'static [(&'static str, &'static str)];
 
 /// The forms and questions about one project: the page each is on, where it is
 /// sent and what is filled in.
-const PROJECT_FORMS: [(&str, &str, Fields); 6] = [
+const PROJECT_FORMS: [(&str, &str, Fields); 5] = [
     (
         "projects/app-one/new-key",
         "projects/app-one/new-key",
@@ -20,16 +20,7 @@ const PROJECT_FORMS: [(&str, &str, Fields); 6] = [
     (
         "projects/app-one/edit",
         "projects/app-one/edit",
-        &[
-            ("part", "details"),
-            ("name", "app-two"),
-            ("providers", "all"),
-        ],
-    ),
-    (
-        "projects/app-one/edit",
-        "projects/app-one/edit",
-        &[("part", "limits"), ("day.requests", "3")],
+        &[("name", "app-two"), ("providers", "all")],
     ),
     ("projects/app-one/disable", "projects/app-one/disable", &[]),
     ("projects/app-one/delete", "projects/app-one/delete", &[]),
@@ -101,11 +92,9 @@ async fn a_project_form_that_names_no_project_changes_nothing() {
 async fn a_form_for_a_key_that_was_deleted_changes_nothing() {
     let operator = Operator::open().await;
     let id = operator.key("default", "one-dev", None).await;
-    let details: &[(&str, &str)] = &[("part", "details"), ("label", "two")];
-    let limits: &[(&str, &str)] = &[("part", "limits"), ("day.requests", "3")];
+    let details: &[(&str, &str)] = &[("label", "two")];
     let forms = [
         ("edit", "edit", details),
-        ("edit", "edit", limits),
         ("replace", "replace", &[]),
         ("disable", "disable", &[]),
         ("delete", "delete", &[]),
@@ -133,7 +122,6 @@ async fn a_provider_listed_twice_is_not_a_change_of_the_list() {
         .key("default", "one-dev", Some(&["gone", "gone"]))
         .await;
     let fields = [
-        ("part", "details"),
         ("label", "one-old"),
         ("providers", "only"),
         ("provider", "gone"),
@@ -153,13 +141,12 @@ async fn a_key_is_never_moved_to_a_project_nobody_chose() {
     let id = operator.key("default", "one-dev", None).await;
     let action = format!("keys/{id}/edit");
     let body = operator.page(&action).await;
-    let (token, seen) = (token_of(&body), seen_of(&body, "details"));
+    let (token, seen) = (token_of(&body), seen_of(&body));
     let app = operator.project_id("app-one").await;
     let store = &operator.ui.gateway.store;
     store.delete_project("app-one").await.unwrap();
     let fields = [
         ("seen", seen.as_str()),
-        ("part", "details"),
         ("label", "one-dev"),
         ("project", app.as_str()),
         ("providers", "all"),
@@ -201,17 +188,21 @@ async fn unreadable_limits_are_removed_only_when_asked_for() {
         let body = operator.page(&page).await;
         assert!(body.contains("Remove all limits"), "{body}");
 
-        let reply = operator.post(&page, &[("part", "limits")]).await;
+        let reply = operator.post(&page, &[("providers", "all")]).await;
         assert_eq!(reply.status, 400, "{}", reply.body);
         let alert = between(&reply.body, "role=\"alert\"", "</div>");
         assert!(alert.contains("Remove all limits"), "{alert}");
         // Ticked, but with a limit that would be dropped with the rest.
-        let fields = [("part", "limits"), ("remove", "all"), ("day.requests", "3")];
+        let fields = [
+            ("providers", "all"),
+            ("remove", "all"),
+            ("day.requests", "3"),
+        ];
         let reply = operator.post(&page, &fields).await;
         assert_eq!(reply.status, 400, "{}", reply.body);
         assert_eq!(limits().await, unreadable);
 
-        let fields = [("part", "limits"), ("remove", "all")];
+        let fields = [("providers", "all"), ("remove", "all")];
         let reply = operator.post(&page, &fields).await;
         operator.led_to(&reply);
         assert_eq!(limits().await, Value::Array(Vec::new()));
@@ -227,7 +218,7 @@ async fn saving_large_and_fractional_limits_unchanged_writes_nothing() {
     operator.project("app-one").await;
     let id = operator.key("app-one", "one-dev", None).await;
     let typed = [
-        ("part", "limits"),
+        ("providers", "all"),
         ("day.tokens", "9007199254740993"),
         ("day.cost", "0.1"),
         ("week.cost", "1234567.891"),
@@ -256,7 +247,7 @@ async fn saving_large_and_fractional_limits_unchanged_writes_nothing() {
             shown.iter().all(|(_, value)| !value.is_empty()),
             "{shown:?}"
         );
-        let mut fields = vec![("part", "limits")];
+        let mut fields = vec![("providers", "all")];
         fields.extend(shown.iter().map(|(name, value)| (*name, value.as_str())));
 
         let reply = operator.post(&page, &fields).await;
@@ -290,21 +281,9 @@ async fn an_account_whose_secret_is_unreadable_says_what_to_do() {
 }
 
 #[tokio::test]
-async fn a_second_form_is_said_to_be_saved_separately() {
+async fn the_page_of_a_new_key_says_once_to_store_it() {
     let operator = Operator::open().await;
     operator.project("app-one").await;
-    let id = operator.key("app-one", "one-dev", None).await;
-
-    for page in [
-        "projects/app-one/edit".to_string(),
-        format!("keys/{id}/edit"),
-    ] {
-        let body = operator.page(&page).await;
-        let words = "saved separately";
-        assert_eq!(body.matches(words).count(), 1, "{page}: {body}");
-        let second = body.rfind("<form class=\"stack\"").unwrap();
-        assert!(body.find(words).unwrap() > second, "{page}: {body}");
-    }
     let fields = [("label", "two"), ("providers", "all")];
     let reply = operator.post("projects/app-one/new-key", &fields).await;
     assert_eq!(reply.body.matches("Store this key now</h1>").count(), 1);

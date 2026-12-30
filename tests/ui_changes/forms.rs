@@ -39,7 +39,7 @@ async fn a_refused_form_keeps_what_was_typed() {
     assert_eq!(reply.status, 400, "{}", reply.body);
     let alert = between(&reply.body, "role=\"alert\"", "</div>");
     assert!(alert.contains("href=\"#week-cost\""), "{alert}");
-    assert!(alert.contains("the ceiling must be"), "{alert}");
+    assert!(alert.contains("must be a number greater than 0"), "{alert}");
 }
 
 #[tokio::test]
@@ -50,7 +50,6 @@ async fn an_edit_that_is_refused_keeps_what_was_typed() {
     let id = operator.key("default", "one-dev", None).await;
     let app = operator.project_id("app-one").await;
     let fields = [
-        ("part", "details"),
         ("label", "taken"),
         ("project", app.as_str()),
         ("providers", "all"),
@@ -81,13 +80,14 @@ async fn ticks_are_never_dropped_for_every_provider() {
     let made = operator.find("keys", "label", "two").await.unwrap();
     assert_eq!(made["providers"], json!([]));
 
+    // Nor from a form that edits, where every provider was chosen before.
+    let fields = [("providers", "all"), ("provider", "prov")];
+    let reply = operator.post("projects/default/edit", &fields).await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+
     // Lifting a stored list, with its boxes still ticked, is not a mistake.
     let id = operator.key("default", "one", Some(&["prov"])).await;
-    let fields = [
-        ("part", "details"),
-        ("providers", "all"),
-        ("provider", "prov"),
-    ];
+    let fields = [("providers", "all"), ("provider", "prov")];
     let reply = operator.post(&format!("keys/{id}/edit"), &fields).await;
     assert_eq!(operator.led_to(&reply), "projects/default");
     let made = operator.find("keys", "label", "one").await.unwrap();
@@ -106,7 +106,6 @@ async fn renaming_leaves_an_unconfigured_provider() {
     assert!(body.contains("not in the config"), "{body}");
     assert!(tag_with(&body, "value=\"gone\"").contains("checked"));
     let fields = [
-        ("part", "details"),
         ("label", "one-old"),
         ("project", default.as_str()),
         ("providers", "only"),
@@ -134,20 +133,19 @@ async fn an_unreadable_limit_can_be_set_anew() {
     ] {
         let body = operator.page(&page).await;
         assert!(body.contains("stored limits cannot be read"), "{body}");
-        let fields = [("part", "limits"), ("day.requests", "3")];
-        let reply = operator.post(&page, &fields).await;
-        operator.led_to(&reply);
     }
+    let fields = [("providers", "all"), ("day.requests", "3")];
+    let reply = operator.post(&format!("keys/{id}/edit"), &fields).await;
+    operator.led_to(&reply);
     // A list that cannot be read is chosen anew, and never assumed.
     let body = operator.page("projects/app-one/edit").await;
     assert!(body.contains("stored list cannot be read"), "{body}");
     assert!(!tag_with(&body, "value=\"all\"").contains("checked"));
     assert!(!tag_with(&body, "value=\"only\"").contains("checked"));
     let reply = operator
-        .post("projects/app-one/edit", &[("part", "details")])
+        .post("projects/app-one/edit", &[("day.requests", "3")])
         .await;
     assert_eq!(reply.status, 400, "{}", reply.body);
-    let fields = [("part", "details"), ("providers", "all")];
     let reply = operator.post("projects/app-one/edit", &fields).await;
     operator.led_to(&reply);
 
@@ -289,7 +287,7 @@ async fn a_comma_that_does_not_group_thousands_is_refused() {
 
     assert_eq!(reply.status, 400, "{}", reply.body);
     let alert = between(&reply.body, "role=\"alert\"", "</div>");
-    assert!(alert.contains("the ceiling must be"), "{alert}");
+    assert!(alert.contains("must be a number greater than 0"), "{alert}");
     assert!(alert.contains("href=\"#day-cost\""), "{alert}");
     assert_eq!(operator.find("projects", "name", "app-one").await, None);
 }

@@ -119,6 +119,47 @@ caption {
   height: 6px;
 }
 
+/* A share is a part of all, not a limit that fills up. */
+.share {
+  width: 100px;
+  margin-left: auto;
+}
+
+.share .fill,
+.share .fill.full {
+  fill: var(--focus);
+}
+
+/* What needs the operator, before all else on the first page. */
+
+.attention {
+  padding: 18px 20px 10px;
+  border: 1px solid var(--edge);
+  border-left: 4px solid var(--red);
+  border-radius: 8px;
+}
+
+.attention ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attention li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  padding-block: 2px 4px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.attention .row-link {
+  margin-block: 0;
+  font-weight: 600;
+}
+
 /* Tables. */
 
 table {
@@ -133,6 +174,12 @@ td {
   border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
+  /* Unlike `anywhere`, this never narrows a column to less than its words. */
+  overflow-wrap: break-word;
+}
+
+/* A name is the one thing without a place to break. */
+tbody th {
   overflow-wrap: anywhere;
 }
 
@@ -162,8 +209,28 @@ tbody th {
   margin-block: -11px;
 }
 
-tbody tr:last-child > * {
+tbody:last-child tr:last-child > * {
   border-bottom: 0;
+}
+
+tfoot th,
+tfoot td {
+  border-bottom: 0;
+  font-weight: 650;
+}
+
+.reached {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.stop {
+  border-left: 4px solid var(--red);
+}
+
+.own-time {
+  color: var(--muted);
+  font-weight: 400;
 }
 
 .count {
@@ -235,11 +302,13 @@ td.count {
 
 /* A table with little room stacks each row, its cells named. */
 
-@container (max-width: 620px) {
+@container (max-width: 740px) {
   table,
   tbody,
+  tfoot,
   tr,
   tbody th,
+  tfoot th,
   td {
     display: block;
   }
@@ -258,9 +327,14 @@ td.count {
   }
 
   tbody th,
+  tfoot th,
   td {
     padding: 2px 0;
     border: 0;
+  }
+
+  tfoot tr {
+    padding: 12px 0;
   }
 
   tbody th {

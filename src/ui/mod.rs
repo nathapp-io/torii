@@ -145,8 +145,8 @@ async fn sign_out(signed: SignedIn, Form(Nothing {}): Form<Nothing>) -> Response
 }
 
 /// A page that is not there, said only to who is signed in.
-async fn missing(_: SignedIn) -> impl IntoResponse {
-    pages::refused(StatusCode::NOT_FOUND)
+async fn missing(signed: SignedIn) -> impl IntoResponse {
+    pages::missing(&signed.base)
 }
 
 /// Under `/s/` even this is said only to who is signed in.

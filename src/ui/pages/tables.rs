@@ -1,10 +1,11 @@
 //! Tables and the links that choose what one shows.
 
+use std::cmp::Reverse;
 use std::time::Duration;
 
 use maud::{Html as Markup, html};
 
-use super::figures::count;
+use super::figures::{bar, cost, count, partial_note};
 use crate::admin::UsageRow;
 use crate::cost::Cost;
 
@@ -16,7 +17,7 @@ const COUNTS: [&str; 8] = [
     "Requests today",
     "Tokens",
     "Tokens today",
-    "Cost, USD",
+    "Cost",
     "Unknown usage",
 ];
 
@@ -60,32 +61,53 @@ pub(super) fn styled_button(
 /// A table whose first column heads its rows. Each cell repeats its column's
 /// name, which shows on a narrow screen, where the rows are stacked.
 pub(super) fn table(label: &str, columns: &[&str], rows: Vec<Vec<Markup>>) -> Markup {
-    let count = |column: &&str| match *column {
-        ACTIONS => Some("actions"),
-        column => COUNTS.contains(&column).then_some("count"),
-    };
+    totalled(label, columns, rows, None)
+}
+
+/// `table` with a last row that sums up the others.
+fn totalled(
+    label: &str,
+    columns: &[&str],
+    rows: Vec<Vec<Markup>>,
+    total: Option<Vec<Markup>>,
+) -> Markup {
     html! {
         table {
             caption { (label) }
             thead {
                 tr {
                     @for column in columns {
-                        th scope="col" class=[count(column)] { (column) }
+                        th scope="col" class=[class(column)] { (column) }
                     }
                 }
             }
             tbody {
-                @for row in rows {
-                    tr {
-                        @for (at, cell) in row.into_iter().enumerate() {
-                            @if at == 0 {
-                                th scope="row" { (cell) }
-                            } @else {
-                                td class=[columns.get(at).and_then(count)] data-label=[columns.get(at)] {
-                                    div { (cell) }
-                                }
-                            }
-                        }
+                @for cells in rows { (row(columns, cells)) }
+            }
+            @if let Some(cells) = total {
+                tfoot { (row(columns, cells)) }
+            }
+        }
+    }
+}
+
+fn class(column: &str) -> Option<&'static str> {
+    match column {
+        ACTIONS => Some("actions"),
+        column => COUNTS.contains(&column).then_some("count"),
+    }
+}
+
+fn row(columns: &[&str], cells: Vec<Markup>) -> Markup {
+    html! {
+        tr {
+            @for (at, cell) in cells.into_iter().enumerate() {
+                @if at == 0 {
+                    th scope="row" { (cell) }
+                } @else {
+                    td class=[columns.get(at).and_then(|column| class(column))]
+                        data-label=[columns.get(at)] {
+                        div { (cell) }
                     }
                 }
             }
@@ -97,29 +119,71 @@ pub(super) fn text(value: impl std::fmt::Display) -> Markup {
     html! { (value.to_string()) }
 }
 
-/// Requests, tokens and cost per group.
+/// Requests, tokens and cost per group, the most used first.
 pub(super) fn usage(label: &str, group: &str, rows: &[UsageRow], unknown: bool) -> Markup {
     if rows.is_empty() {
         return html! { p class="empty" { "No usage in this time." } };
     }
-    let mut columns = vec![group, "Requests", "Tokens", "Cost, USD"];
+    let mut columns = vec![group, "Requests", "Tokens", "Cost"];
     if unknown {
         columns.push("Unknown usage");
     }
-    let rows = rows.iter().map(|row| {
-        let cost = Cost::of(row.cost_usd, row.counted, row.unpriced);
+    let mut sorted: Vec<&UsageRow> = rows.iter().collect();
+    // Stable, so that equal ones stay in the order of their names.
+    sorted.sort_by_key(|row| Reverse(row.requests));
+    let sum = sum(rows);
+    let alone = rows.len() == 1;
+    let cells = |name: &str, row: &UsageRow, share: bool| {
+        let share = share.then(|| row.requests as f64 / sum.requests.max(1) as f64 * 100.0);
+        let requests = html! {
+            (count(row.requests as f64))
+            @if let Some(percent) = share {
+                span class="small-bar share" { (bar(percent, None)) }
+            }
+        };
         let mut cells = vec![
-            text(&row.group),
-            text(count(row.requests as f64)),
+            text(name),
+            requests,
             text(count(row.tokens as f64)),
-            text(cost.to_string()),
+            text(cost(&cost_of(row))),
         ];
         if unknown {
             cells.push(text(count(row.unknown_usage as f64)));
         }
         cells
+    };
+    let of_groups = sorted.iter().map(|row| match row.group.as_str() {
+        // How the store writes requests that have none.
+        "-" => cells(&format!("no {}", group.to_lowercase()), row, !alone),
+        name => cells(name, row, !alone),
     });
-    table(label, &columns, rows.collect())
+    // The total of one row is that row.
+    let total = (!alone).then(|| cells("Total", &sum, false));
+    let partial = rows
+        .iter()
+        .chain([&sum])
+        .any(|row| matches!(cost_of(row), Cost::Partial(_)));
+    html! {
+        (totalled(label, &columns, of_groups.collect(), total))
+        @if partial { (partial_note()) }
+    }
+}
+
+fn cost_of(row: &UsageRow) -> Cost {
+    Cost::of(row.cost_usd, row.counted, row.unpriced)
+}
+
+fn sum(rows: &[UsageRow]) -> UsageRow {
+    let of = |field: fn(&UsageRow) -> u64| rows.iter().map(field).fold(0, u64::saturating_add);
+    UsageRow {
+        group: String::new(),
+        requests: of(|row| row.requests),
+        tokens: of(|row| row.tokens),
+        cost_usd: rows.iter().map(|row| row.cost_usd).sum(),
+        unknown_usage: of(|row| row.unknown_usage),
+        counted: of(|row| row.counted),
+        unpriced: of(|row| row.unpriced),
+    }
 }
 
 /// Links that choose one of a few values. Each is a value, its words, and

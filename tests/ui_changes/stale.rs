@@ -17,12 +17,12 @@ struct Old {
 }
 
 impl Old {
-    async fn open(operator: &Operator, action: &str, part: &str) -> Old {
+    async fn open(operator: &Operator, action: &str) -> Old {
         let body = operator.page(action).await;
         Old {
             action: action.to_string(),
             token: token_of(&body),
-            seen: seen_of(&body, part),
+            seen: seen_of(&body),
         }
     }
 
@@ -57,11 +57,10 @@ async fn an_old_project_form_does_not_give_back_a_provider() {
     operator.project("app-one").await;
     let id = operator.project_id("app-one").await;
     let action = "projects/app-one/edit";
-    let old = Old::open(&operator, action, "details").await;
+    let old = Old::open(&operator, action).await;
     set_providers(&operator, "app-one", &["prov"]).await;
     let fields = [
         ("project_id", id.as_str()),
-        ("part", "details"),
         ("name", "app-two"),
         ("providers", "all"),
     ];
@@ -75,11 +74,10 @@ async fn an_old_project_form_does_not_give_back_a_provider() {
     let now = Old {
         action: action.to_string(),
         token: token_of(&reply.body),
-        seen: seen_of(&reply.body, "details"),
+        seen: seen_of(&reply.body),
     };
     let fields = [
         ("project_id", id.as_str()),
-        ("part", "details"),
         ("name", "app-two"),
         ("providers", "only"),
         ("provider", "prov"),
@@ -99,7 +97,6 @@ async fn an_old_key_form_does_not_undo_what_changed() {
     let other = operator.project_id("app-one").await;
     let action = format!("keys/{id}/edit");
     let fields = [
-        ("part", "details"),
         ("label", "mine"),
         ("project", default.as_str()),
         ("providers", "all"),
@@ -120,7 +117,7 @@ async fn an_old_key_form_does_not_undo_what_changed() {
     ];
 
     for change in changes {
-        let old = Old::open(&operator, &action, "details").await;
+        let old = Old::open(&operator, &action).await;
         let store = &operator.ui.gateway.store;
         store.edit_key(id, change).await.unwrap();
 
@@ -142,12 +139,12 @@ async fn old_limits_are_not_written_over_new_ones() {
     let rules = [parse_rule("day:requests=5").unwrap()];
     let fields = [
         ("project_id", project.as_str()),
-        ("part", "limits"),
+        ("providers", "all"),
         ("week.requests", "3"),
     ];
 
     let action = "projects/app-one/edit";
-    let old = Old::open(&operator, action, "limits").await;
+    let old = Old::open(&operator, action).await;
     let store = &operator.ui.gateway.store;
     store.set_project_limits("app-one", &rules).await.unwrap();
     let reply = assert_stale(&operator, &old, &fields).await;
@@ -155,7 +152,7 @@ async fn old_limits_are_not_written_over_new_ones() {
     assert!(tag_with(&reply.body, "name=\"week.requests\"").contains("value=\"\""));
 
     let action = format!("keys/{id}/edit");
-    let old = Old::open(&operator, &action, "limits").await;
+    let old = Old::open(&operator, &action).await;
     store.set_key_limits(id, &rules).await.unwrap();
     let reply = assert_stale(&operator, &old, &fields[1..]).await;
     assert!(tag_with(&reply.body, "name=\"day.requests\"").contains("value=\"5\""));
@@ -166,12 +163,11 @@ async fn a_list_that_became_unreadable_is_a_change() {
     let operator = Operator::open().await;
     operator.project("app-one").await;
     let project = operator.project_id("app-one").await;
-    let old = Old::open(&operator, "projects/app-one/edit", "details").await;
+    let old = Old::open(&operator, "projects/app-one/edit").await;
     let broken = "UPDATE projects SET providers = 'broken' WHERE name = 'app-one'";
     operator.ui.gateway.db.execute(broken, broken).await;
     let fields = [
         ("project_id", project.as_str()),
-        ("part", "details"),
         ("name", "app-two"),
         ("providers", "all"),
     ];
@@ -185,16 +181,13 @@ async fn what_the_form_does_not_show_is_no_change_of_it() {
     operator.project("app-one").await;
     set_providers(&operator, "app-one", &["prov", "spare"]).await;
     let project = operator.project_id("app-one").await;
-    let old = Old::open(&operator, "projects/app-one/edit", "details").await;
-    // The same set, limits of the other form, and whether it is enabled.
+    let old = Old::open(&operator, "projects/app-one/edit").await;
+    // The same set, and whether it is enabled.
     set_providers(&operator, "app-one", &["spare", "prov", "spare"]).await;
     let store = &operator.ui.gateway.store;
-    let rules = [parse_rule("day:requests=5").unwrap()];
-    store.set_project_limits("app-one", &rules).await.unwrap();
     store.set_project_enabled("app-one", false).await.unwrap();
     let fields = [
         ("project_id", project.as_str()),
-        ("part", "details"),
         ("name", "app-two"),
         ("providers", "only"),
         ("provider", "prov"),
@@ -211,7 +204,7 @@ async fn an_edit_form_that_does_not_say_what_it_showed_is_not_saved() {
     let operator = Operator::open().await;
     let id = operator.key("default", "one-dev", None).await;
     let token = operator.token("").await;
-    let fields = [("part", "details"), ("label", "two")];
+    let fields = [("label", "two")];
 
     let reply = operator
         .send(&format!("keys/{id}/edit"), &token, &fields)
@@ -228,10 +221,9 @@ async fn a_form_shown_after_a_refusal_can_be_sent_again() {
     let id = operator.key("default", "one-dev", None).await;
     let default = operator.project_id("default").await;
     let action = format!("keys/{id}/edit");
-    let old = Old::open(&operator, &action, "details").await;
+    let old = Old::open(&operator, &action).await;
     let fields = |label: &'static str| {
         [
-            ("part", "details"),
             ("label", label),
             ("project", default.as_str()),
             ("providers", "all"),
@@ -243,7 +235,7 @@ async fn a_form_shown_after_a_refusal_can_be_sent_again() {
     let again = Old {
         action,
         token: token_of(&reply.body),
-        seen: seen_of(&reply.body, "details"),
+        seen: seen_of(&reply.body),
     };
     let reply = again.send(&operator, &fields("two")).await;
 
@@ -257,12 +249,11 @@ async fn a_key_is_not_given_to_a_project_remade_under_the_same_name() {
     let id = operator.key("default", "one-dev", None).await;
     let chosen = operator.project_id("app-one").await;
     let action = format!("keys/{id}/edit");
-    let old = Old::open(&operator, &action, "details").await;
+    let old = Old::open(&operator, &action).await;
     let store = &operator.ui.gateway.store;
     store.delete_project("app-one").await.unwrap();
     operator.project("app-one").await;
     let fields = [
-        ("part", "details"),
         ("label", "one-dev"),
         ("project", chosen.as_str()),
         ("providers", "all"),
@@ -272,7 +263,7 @@ async fn a_key_is_not_given_to_a_project_remade_under_the_same_name() {
 
     assert_eq!(reply.status, 404, "{}", reply.body);
     let alert = between(&reply.body, "role=\"alert\"", "</div>");
-    assert!(alert.contains("no such project"), "{alert}");
+    assert!(alert.contains("No such project"), "{alert}");
     let made: Value = operator.find("keys", "label", "one-dev").await.unwrap();
     assert_eq!(made["project"], "default");
 }

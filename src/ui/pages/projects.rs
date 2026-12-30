@@ -4,12 +4,14 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use maud::{Html as Markup, html};
 
-use super::figures::{Use, rules};
-use super::layout::{Current, Listed, View, page};
+use super::attention::attention;
+use super::figures::{Use, partial_note, refused_until, rules};
+use super::layout::{Current, Listed, View, as_of, page};
 use super::tables::{table, text};
-use crate::admin::ProjectInfo;
+use crate::admin::{self, ProjectInfo};
 use crate::store::Scope;
 use crate::ui::App;
+use crate::ui::numbers::WAIT;
 use crate::ui::signed_in::SignedIn;
 
 pub(in crate::ui) async fn all(signed: SignedIn, State(app): State<App>) -> Response {
@@ -17,30 +19,44 @@ pub(in crate::ui) async fn all(signed: SignedIn, State(app): State<App>) -> Resp
         Ok(listed) => listed,
         Err(refused) => return refused,
     };
-    let numbers = listed.numbers(&app).await;
+    // Side by side, so that a slow database is waited for once.
+    let (numbers, accounts) = tokio::join!(
+        listed.numbers(&app),
+        tokio::time::timeout(WAIT, admin::accounts(&listed.state)),
+    );
     let view = View::new(&signed, &listed, &numbers, Current::AllProjects);
     let body = html! {
         div class="heading" {
             h1 { "Projects" }
             a class="button" href={ (view.base) "/new-project" } { "New project" }
         }
+        @match &accounts {
+            Ok(Ok(accounts)) => (attention(&view, accounts)),
+            _ => p class="notice" { "The accounts could not be read." },
+        }
         (projects(&view))
         @if listed.keys.is_empty() {
             p class="empty" { "No key yet. Open a project and choose " strong { "New key" } "." }
         }
+        (as_of(&view))
     };
     page(&view, "Projects", body).into_response()
 }
 
 fn projects(view: &View) -> Markup {
+    let now = view.listed.state.clock.now();
     let rows = view.listed.projects.iter().map(|project| {
         let scope = Scope::Project(project.id);
+        let limits = rules(&project.limits).unwrap_or_default();
+        let refused = refused_until(&limits, scope, view.numbers, now).is_some();
         let name = html! {
             a class="row-link" href={ (view.base) "/projects/" (project.name) } {
                 (project.name)
             }
             @if !project.enabled {
                 " " span class="off" { "disabled" }
+            } @else if refused {
+                " " span class="reached" { "limit reached" }
             }
         };
         vec![
@@ -51,7 +67,17 @@ fn projects(view: &View) -> Markup {
         ]
     });
     let columns = ["Name", "Keys", "Requests today", "Shared limit"];
-    table("All projects", &columns, rows.collect())
+    let partial = view.listed.projects.iter().any(|project| {
+        let limits = rules(&project.limits).unwrap_or_default();
+        let scope = Scope::Project(project.id);
+        limits
+            .iter()
+            .any(|rule| Use::read(rule, scope, view.numbers).partial)
+    });
+    html! {
+        (table("All projects", &columns, rows.collect()))
+        @if partial { (partial_note()) }
+    }
 }
 
 fn shared(view: &View, project: &ProjectInfo) -> Markup {

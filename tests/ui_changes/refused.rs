@@ -54,7 +54,7 @@ async fn a_change_without_a_token_or_origin_is_refused() {
     let before = operator.everything().await;
     let (ui, session) = (&operator.ui, &operator.session);
     let host = ui.host();
-    let body = "name=app-two&label=two&providers=all&part=limits";
+    let body = "name=app-two&label=two&providers=all";
 
     for (route, _) in routes {
         let target = format!("{}{route}", session.path);
@@ -128,27 +128,13 @@ fn cases() -> Vec<Case> {
         ),
         case(
             "new-project",
-            &[
-                ("name", "app-two"),
-                ("providers", "all"),
-                ("day.requests", "0"),
-            ],
-            (
-                "POST",
-                "/projects",
-                json!({"name": "app-two", "limits": ["day:requests=0"]}),
-            ),
-            400,
-        ),
-        case(
-            "new-project",
             &[("name", "app-one"), ("providers", "all")],
             ("POST", "/projects", json!({"name": "app-one"})),
             409,
         ),
         case(
             "projects/default/edit",
-            &[("part", "details"), ("name", "other"), ("providers", "all")],
+            &[("name", "other"), ("providers", "all")],
             ("PATCH", "/projects/default", json!({"name": "other"})),
             409,
         ),
@@ -179,7 +165,9 @@ async fn the_ui_and_the_cli_refuse_the_same() {
         let reply = operator.post(action, fields).await;
         assert_eq!(reply.status, status, "{action}: {}", reply.body);
         let alert = between(&reply.body, "role=\"alert\"", "</div>");
-        assert!(alert.contains(&message), "{action}: {message} in {alert}");
+        // The same words, without the marks of the API.
+        let words = message.replace('`', "")[1..].to_string();
+        assert!(alert.contains(&words), "{action}: {message} in {alert}");
     }
 
     assert_eq!(operator.everything().await, before);

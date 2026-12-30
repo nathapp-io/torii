@@ -6,7 +6,7 @@ use axum::response::Response;
 use maud::{Html as Markup, html};
 
 use super::fields::{self, Choice, Grid, value};
-use super::{Context, Named, Question, Refusal, Sent, alert, is_gone, named, refused};
+use super::{Context, Named, Question, Refusal, Sent, alert, is_gone, named};
 use crate::admin::{self, BY_UI, CreatedKey, KeyInfo, NewKey, ProjectInfo};
 use crate::ui::App;
 use crate::ui::pages::layout::{Current, View};
@@ -55,10 +55,12 @@ pub(super) async fn create(
         choice: Choice::sent(&sent),
         grid: Grid::sent(&sent),
     };
-    let providers = match draft.choice.wanted(&Choice::every()) {
-        Ok(providers) => providers,
-        Err(refusal) => return new_page(&ctx, project, &draft, Some(refusal)).await,
-    };
+    let wanted = draft.choice.wanted(&Choice::every());
+    let named = admin::check_name("label", &draft.label).map_err(|error| Refusal::of(&error));
+    let (providers, chosen) = fields::apart(wanted);
+    if let Err(refusal) = Refusal::all(vec![named, chosen, draft.grid.check()]) {
+        return new_page(&ctx, project, &draft, Some(refusal)).await;
+    }
     let new = NewKey {
         label: draft.label.clone(),
         providers,
@@ -68,7 +70,7 @@ pub(super) async fn create(
     match admin::create_key(&ctx.listed.state, new, BY_UI).await {
         Ok(made) => shown(&ctx, &draft.label, &project.name, made, false),
         Err(error) if is_gone(&error, "project") => ctx.gone("project").await,
-        Err(error) => new_page(&ctx, project, &draft, Some(refused(&error, &draft.grid))).await,
+        Err(error) => new_page(&ctx, project, &draft, Some(Refusal::of(&error))).await,
     }
 }
 
@@ -82,7 +84,6 @@ async fn new_page(
     let title = format!("New key in {}", project.name);
     let config = &ctx.listed.state.config;
     ctx.show(Current::Project(&project.name), status, &title, |view| {
-        let failing = refusal.as_ref().and_then(|r| r.field.as_deref());
         html! {
             h1 { (title) }
             (alert(refusal.as_ref()))
@@ -93,7 +94,7 @@ async fn new_page(
                 (fields::name_field("label", "Label", &draft.label, refusal.as_ref()))
                 (allowed(project))
                 (fields::providers(config, &draft.choice, &None))
-                (fields::limits(&draft.grid, false, failing))
+                (fields::limits(&draft.grid, false, refusal.as_ref()))
                 (submit(view, "Create key", &format!("projects/{}", project.name)))
             }
         }
@@ -145,13 +146,13 @@ fn shown(ctx: &Context, label: &str, project: &str, made: CreatedKey, replaced: 
                 label for="key" { "New key" }
                 textarea id="key" readonly rows="2" spellcheck="false" { (made.key) }
                 div class="actions" {
-                    button type="button" id="copy" class="plain" hidden { "Copy" }
+                    button type="button" id="copy" hidden { "Copy" }
                     span id="copied" role="status" {}
                 }
             }
             p class="muted" { "Key " (label) " in project " (project) }
             div class="actions" {
-                a href={ (view.base) "/projects/" (project) } class="button" {
+                a id="stored" href={ (view.base) "/projects/" (project) } class="button plain" {
                     "I have stored it"
                 }
             }
@@ -250,6 +251,12 @@ async fn change(signed: SignedIn, app: App, path: Named, change: Change) -> Resp
     };
     let state = &ctx.listed.state;
     let back = format!("projects/{}", key.project);
+    let what = match change {
+        Change::Enable(true) => "enabled",
+        Change::Enable(false) => "disabled",
+        Change::Replace => "replaced",
+        Change::Delete => "deleted",
+    };
     let done = match change {
         Change::Replace => match admin::replace_key(state, key.id, BY_UI).await {
             Ok(made) => return shown(&ctx, &key.label, &key.project, made, true),
@@ -259,7 +266,7 @@ async fn change(signed: SignedIn, app: App, path: Named, change: Change) -> Resp
         Change::Delete => admin::delete_key(state, key.id, BY_UI).await,
     };
     match done {
-        Ok(()) => ctx.led_to(&back, Vec::new()),
+        Ok(()) => ctx.led_to(&back, vec![format!("The key {} is {what}.", key.label)]),
         Err(error) if is_gone(&error, "key") => ctx.gone("key").await,
         Err(error) => ctx.not_done(Refusal::of(&error), &back).await,
     }

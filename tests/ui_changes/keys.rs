@@ -47,7 +47,7 @@ async fn a_new_key_is_shown_once_and_works() {
     ] {
         assert!(reply.body.contains(text), "{text}: {}", reply.body);
     }
-    let done = tag_with(&reply.body, "projects/app-one\" class=\"button\"");
+    let done = tag_with(&reply.body, "projects/app-one\" class=\"button plain\"");
     assert!(done.starts_with("<a "), "{done}");
     upstream.enqueue(Canned::new(200, &[], vec![b"{}".to_vec()]));
     assert_eq!(works(&operator, &key).await, 200);
