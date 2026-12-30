@@ -1,6 +1,8 @@
 FROM rust:1-bookworm AS build
 WORKDIR /build
 COPY . .
+# The checkout is not in the build, so its commit is told; the README has the command.
+ARG TORII_COMMIT
 RUN cargo build --release --locked && mkdir /torii-state
 
 FROM gcr.io/distroless/cc-debian12:nonroot

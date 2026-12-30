@@ -70,6 +70,7 @@ docker run -d --name "$build" rust:1-bookworm sleep 100000 >/dev/null
 docker exec "$build" mkdir -p /work
 docker cp Cargo.toml "$build":/work/Cargo.toml
 docker cp Cargo.lock "$build":/work/Cargo.lock
+docker cp build.rs "$build":/work/build.rs
 docker cp src "$build":/work/src
 if ! docker exec "$build" sh -c 'cd /work && cargo build --release --locked' > "$tmp/build.log" 2>&1; then
     cat "$tmp/build.log" >&2

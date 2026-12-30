@@ -2,6 +2,7 @@
 # keeps in the checkout never reaches the build or its cache.
 *
 !Cargo.toml
+!build.rs
 !Cargo.lock
 !rust-toolchain.toml
 !src

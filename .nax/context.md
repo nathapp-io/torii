@@ -26,6 +26,7 @@ A pass-through LLM gateway: one gateway key in front of pooled provider accounts
 | `src/admin/` | The operator's API on `admin.sock`; the CLI in `src/cli/` calls it |
 | `src/ui/` | The web UI on its own port |
 | `tests/common/` | `TestGateway`, `FakeUpstream`, `TestDb`, `Served` (a real `torii serve` process) |
+| `build.rs` | The version that `torii --version` names, with the commit |
 | `deploy/` | The launchd service |
 | `README.md` | The operator's guide. A change an operator can notice is described there |
 
