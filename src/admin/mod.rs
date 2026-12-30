@@ -17,13 +17,15 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::Gateway;
 use crate::store::{AccountKind, StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
-pub(crate) use accounts::{NO_SECRET, accounts, disable_account, enable_account, order_accounts};
+pub(crate) use accounts::{
+    NO_SECRET, accounts, delete_account, disable_account, enable_account, order_accounts,
+};
 pub(crate) use keys::{
     create_key, delete_key, edit_key, keys, replace_key, set_key_enabled, set_key_limits,
 };
@@ -334,6 +336,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/projects/{name}/enable", post(projects::enable))
         .route("/projects/{name}/disable", post(projects::disable))
         .route("/accounts", get(accounts::list).post(accounts::add))
+        .route("/accounts/{id}", delete(accounts::delete))
         .route("/accounts/{id}/secret", put(accounts::replace))
         .route("/accounts/{id}/enable", post(accounts::enable))
         .route("/accounts/{id}/disable", post(accounts::disable))

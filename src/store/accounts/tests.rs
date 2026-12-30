@@ -4,6 +4,7 @@ use super::*;
 use crate::testdb::TestDb;
 use futures_util::future::join_all;
 
+mod delete;
 mod sign_in;
 
 async fn store_with(names: &[&str]) -> (TestDb, Store) {
@@ -32,6 +33,47 @@ fn row(provider: &str, name: &str, position: i64) -> (String, String, i64) {
 
 fn order(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| name.to_string()).collect()
+}
+
+#[tokio::test]
+async fn known_key_check_treats_only_deleted_accounts_as_absent() {
+    let db = TestDb::temporary().await;
+    let s = db.store().await;
+    let deleted = s.add_account("prov", "gone", b"secret").await.unwrap();
+    s.delete_account(deleted.id).await.unwrap();
+
+    let accepted = s
+        .add_account_under_known_key("prov", "new", b"secret", None)
+        .await;
+    assert!(accepted.is_ok(), "{accepted:?}");
+
+    let live = s.add_account("prov", "live", b"secret").await.unwrap();
+    s.delete_account(live.id).await.unwrap();
+    let live = s
+        .add_account("prov", "still-live", b"secret")
+        .await
+        .unwrap();
+    s.delete_account(live.id).await.unwrap();
+    let result = s
+        .add_account_under_known_key("prov", "another", b"secret", None)
+        .await;
+    assert!(
+        matches!(result, Err(StoreError::MasterKeyUnknown)),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn master_check_can_be_replaced_after_all_accounts_are_deleted() {
+    let db = TestDb::temporary().await;
+    let s = db.store().await;
+    let account = s.add_account("prov", "one", b"secret").await.unwrap();
+    s.keep_master_check(b"old-check").await.unwrap();
+    s.delete_account(account.id).await.unwrap();
+
+    s.replace_master_check(b"new-check").await.unwrap();
+
+    assert_eq!(s.master_check().await.unwrap(), Some(b"new-check".to_vec()));
 }
 
 #[tokio::test]

@@ -137,6 +137,52 @@ async fn key_in(store: &Store, project: &str, label: &str) -> i64 {
 }
 
 #[tokio::test]
+async fn account_report_names_deleted_account() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let account = store.add_account("prov", "one", b"secret").await.unwrap();
+    let key = key_in(&store, "default", "key").await;
+    store.record(LedgerRow {
+        account_id: Some(account.id),
+        ..used(key, Some(0.5))
+    });
+    store.delete_account(account.id).await.unwrap();
+
+    let rows = store.report(GroupBy::Account, UNIX_EPOCH).await.unwrap();
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].group, "prov/one#1 (deleted)");
+}
+
+#[tokio::test]
+async fn account_report_keeps_deleted_and_reused_names_separate() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let deleted = store.add_account("prov", "one", b"secret").await.unwrap();
+    let key = key_in(&store, "default", "key").await;
+    store.record(LedgerRow {
+        account_id: Some(deleted.id),
+        ..used(key, Some(0.5))
+    });
+    store.delete_account(deleted.id).await.unwrap();
+    let current = store.add_account("prov", "one", b"new").await.unwrap();
+    store.record(LedgerRow {
+        account_id: Some(current.id),
+        ..used(key, Some(0.5))
+    });
+
+    let rows = store.report(GroupBy::Account, UNIX_EPOCH).await.unwrap();
+
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.group.as_str())
+            .collect::<Vec<_>>(),
+        ["prov/one", "prov/one#1 (deleted)"]
+    );
+    assert!(rows.iter().all(|row| row.totals.requests == 1));
+}
+
+#[tokio::test]
 async fn reports_count_priced_and_unpriced() {
     let db = TestDb::temporary().await;
     let store = db.store().await;

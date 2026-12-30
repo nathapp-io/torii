@@ -34,6 +34,10 @@ pub enum AccountCommand {
     Replace {
         id: i64,
     },
+    /// Delete an account for good
+    Delete {
+        id: i64,
+    },
     /// List the accounts
     List,
     /// Enable an account and end its cooldown
@@ -81,6 +85,9 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
             let target = format!("/accounts/{id}/secret");
             client.send::<Done>(Method::PUT, &target, &new).await?;
             eprintln!("replaced the secret of account {id}");
+        }
+        AccountCommand::Delete { id } => {
+            client.delete::<Done>(&format!("/accounts/{id}")).await?;
         }
         AccountCommand::List => list(client).await?,
         AccountCommand::Enable { id } => {

@@ -50,7 +50,7 @@ impl Postgres {
             Box::pin(async move {
                 sqlx::query(
                     "UPDATE meta SET value = $2
-                     WHERE name = $1 AND NOT EXISTS (SELECT 1 FROM accounts)",
+                     WHERE name = $1 AND NOT EXISTS (SELECT 1 FROM accounts WHERE deleted = FALSE)",
                 )
                 .bind(NAME)
                 .bind(value)

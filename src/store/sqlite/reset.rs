@@ -27,7 +27,7 @@ impl Sqlite {
             let found = {
                 let mut statement = tx.prepare(
                     "SELECT id, provider, name, kind, position, enabled, disabled_reason, secret
-                     FROM accounts ORDER BY provider, position",
+                     FROM accounts WHERE deleted = 0 ORDER BY provider, position",
                 )?;
                 let rows = statement
                     .query_map([], |row| Ok((account(row)?, row.get::<_, Vec<u8>>(7)?)))?;

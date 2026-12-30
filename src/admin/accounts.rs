@@ -10,6 +10,7 @@ use super::{
     finished, id,
 };
 use crate::AppState;
+use crate::calendar;
 use crate::config::AuthStyle;
 use crate::pool::CoolingReason;
 use crate::proxy::fits;
@@ -165,7 +166,7 @@ fn reason_name(reason: CoolingReason) -> &'static str {
 
 /// UTC, to the second.
 fn rfc3339(time: SystemTime) -> String {
-    humantime::format_rfc3339_seconds(time).to_string()
+    calendar::rfc3339(time)
 }
 
 pub(super) async fn list(
@@ -230,6 +231,30 @@ pub(crate) async fn disable_account(
             return Err(ApiError::not_found(NO_SUCH_ACCOUNT));
         }
         tracing::info!(account_id = id, by, "account disabled");
+        Ok(())
+    })
+    .await
+}
+
+pub(super) async fn delete(
+    State(state): State<AppState>,
+    path: Path<String>,
+) -> Result<Json<Done>, ApiError> {
+    delete_account(&state, id(path, NO_SUCH_ACCOUNT)?, BY_CLI).await?;
+    Ok(Json(Done {}))
+}
+
+/// Deletes the account for good, whether or not its provider is still in the
+/// config. An account already deleted is `no such account`.
+pub(crate) async fn delete_account(
+    state: &AppState,
+    id: i64,
+    by: &'static str,
+) -> Result<(), ApiError> {
+    let store = state.store.clone();
+    finished(async move {
+        store.delete_account(id).await?;
+        tracing::info!(account_id = id, by, "account deleted");
         Ok(())
     })
     .await

@@ -254,6 +254,17 @@ A version from before ChatGPT sign-ins does not start on a database that holds
 a `chatgpt` account: it cannot read the kind. A database without such an account
 still works for it, the new table of refresh claims being ignored. Once an
 account has been signed in, the way back is the copy made before the upgrade.
+Deleting the account does not make the database work for such a version again:
+its row stays, marked deleted, and the kind is still `chatgpt`.
+
+A version from before this one does not know that an account is deleted, and
+starts on the database all the same. It lists a deleted account as a disabled
+one without a secret, under its name followed by `#` and its id, such as
+`one#1`: it sends no request to it and refuses to enable it. Such an account
+must not be given a secret there with `torii account replace <id>`, also when a
+reset of the master key lists it, as that version would use it again.
+`torii account order` there must name such an account too, by that name, or it
+refuses the order. This version goes on treating the account as deleted.
 
 A version without the [Web UI](#web-ui) does not start with a `[ui]` table in
 `config.toml`, whatever it says. Remove the table before you go back to one.
@@ -290,9 +301,9 @@ For PostgreSQL, once torii is stopped. An existing
 A copy opens with the master key that was in use when it was made.
 **Everything since the copy was made is lost.** While this version still runs,
 note what is disabled (`torii key list`, `torii project list`,
-`torii account list`), and which keys were deleted or replaced since the copy:
-the log has a line for each such change, with the key's id, but the listings do
-not show it. The copy knows none of this.
+`torii account list`), and which keys were deleted or replaced and which
+accounts were deleted since the copy: the log has a line for each such change,
+with its id, but the listings do not show it. The copy knows none of this.
 
 Keep this order. `deploy/install-service.sh` starts the service as soon as it
 has installed it, so the database must be back before.
@@ -341,6 +352,9 @@ What was changed since the copy was made is as it was before:
   keys of one are disabled one by one.
 - A key that was deleted or replaced works again with its old secret. The older
   version cannot delete or replace a key, so disable such a key.
+- An account that was deleted since the copy was made works again, with the
+  secret it had, and requests go to it again. An older version cannot delete an
+  account, so disable it there.
 - An account has its earlier secret. If you replaced it because it leaked,
   **revoke it at the provider**: the older version has no `account replace`. Add
   the new secret with `torii account add` under another name, and disable the old
@@ -983,6 +997,7 @@ torii account order my-provider third second first
 torii account disable 1
 torii account enable 1        # also ends a cooldown
 torii account replace 1       # a new secret, read as `add` reads it
+torii account delete 2        # for good; the name can be used again
 
 # The key is printed once. Only a hash of it is stored.
 torii key create nax --providers my-provider --limit day:requests=500
@@ -1017,8 +1032,10 @@ On PostgreSQL the report behind `torii usage` and `torii status` may take 60 s,
 where other calls to the database get 5 s.
 
 Account names, key labels and project names are 1 to 64 of `a-z 0-9 . _ -`; a
-project name starts with a letter or digit. Changes take effect at once. There
-is no command to delete an account: disable it.
+project name starts with a letter or digit. Changes take effect at once. An
+account can be deleted for good, with `torii account delete <id>` or on the
+Accounts page of the web UI; disable it instead if you may want it back. torii empties the
+stored secret, and no command brings the account back: add a new one.
 
 `key replace` keeps the key's id, label, project, providers, limits and usage,
 and leaves a disabled key disabled. To change a key without a gap, create a
@@ -1026,6 +1043,13 @@ second one, move the tool to it, and delete the first later; the new key starts
 with no usage against its own limits. A deleted key's label can be used again,
 as can a deleted project's name. Their usage stays in the reports, under the
 name followed by the id and a mark, such as `app#1 (deleted)`.
+
+The same holds for a deleted account: its name can be used again, for a new
+account of the same provider, and both keep their rows in the reports, the
+deleted one as `prov/one#1 (deleted)`. A request already under way when it is
+deleted finishes, and no new one is sent to it. torii forgets the secret, and
+nothing else: the key, or the ChatGPT sign-in, stays valid at the provider until
+you revoke it there.
 
 When a provider key expires or is revoked, `account replace` keeps the account's
 id, name, place in the order and usage, and leaves it enabled and not resting,
@@ -1398,7 +1422,7 @@ of `127.0.0.1` and sign in again.
 |---|---|
 | All projects | what needs attention, such as reached limits and accounts that cannot be used; each project with its keys, requests today and shared limits; makes a project |
 | A project | its shared limits, keys and usage by model; edits, disables, enables and deletes it; makes, edits, replaces, disables, enables and deletes keys |
-| Accounts | each account's state and use today; orders, disables and enables them |
+| Accounts | each account's state and use today; orders, disables, enables and deletes them |
 | Usage | a chart of requests, tokens or cost, and totals, for 24 hours, 7 or 30 days, by project, key, provider, account, model or tag |
 
 Adding an account, and giving one a new secret, stay commands: a secret is never

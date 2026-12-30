@@ -9,7 +9,8 @@ use super::{Backend, Store, StoreError};
 /// Its name in `meta`.
 pub(super) const NAME: &str = "master_check";
 
-pub(super) const HAS_ACCOUNTS: &str = "SELECT EXISTS (SELECT 1 FROM accounts)";
+pub(super) const HAS_ACCOUNTS: &str =
+    "SELECT EXISTS (SELECT 1 FROM accounts WHERE deleted = FALSE)";
 
 /// What an account's secret is written under.
 pub(super) enum Under {

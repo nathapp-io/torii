@@ -3,6 +3,8 @@
 #[path = "admin_cli/api.rs"]
 mod api;
 mod common;
+#[path = "admin_cli/delete.rs"]
+mod delete;
 #[path = "admin_cli/keys.rs"]
 mod keys;
 #[path = "admin_cli/projects.rs"]
@@ -154,6 +156,19 @@ async fn order_changes_which_account_answers() {
         "{}",
         partial.stderr
     );
+}
+
+#[tokio::test]
+async fn account_list_shows_rest_until_as_rfc3339() {
+    let (upstream, gateway) = setup().await;
+    let key = gateway.key("caller").await;
+    gateway.account("prov", "resting", "sk-resting").await;
+    answer(&upstream, 429, "");
+
+    assert_eq!(proxy(&gateway, &key, "prov").await, 429);
+    let listed = ok(&gateway, &["account", "list"]).await;
+
+    assert_eq!(row(&listed.stdout, "resting")[4], "2027-01-15T08:05:00Z");
 }
 
 #[tokio::test]

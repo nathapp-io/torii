@@ -165,6 +165,7 @@ fn actions(view: &View, account: &AccountInfo, up: bool, down: bool) -> Markup {
         @if account.state != "disabled" {
             (link(&format!("{at}/disable"), "Disable", name))
         }
+        (link(&format!("{at}/delete"), "Delete", name))
     }
 }
 

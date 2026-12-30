@@ -26,6 +26,7 @@ async fn routes(operator: &Operator) -> Vec<(String, bool)> {
         asked(format!("keys/{id}/delete")),
         only(format!("keys/{id}/enable")),
         asked(format!("accounts/{first}/disable")),
+        asked(format!("accounts/{first}/delete")),
         only(format!("accounts/{first}/enable")),
         only(format!("accounts/{second}/up")),
         only(format!("accounts/{first}/down")),
@@ -212,6 +213,7 @@ async fn what_is_gone_is_said_to_be() {
         ("projects/app-one/enable".to_string(), "project"),
         ("projects/%FF/delete".to_string(), "project"),
         ("accounts/999/disable".to_string(), "account"),
+        ("accounts/999/delete".to_string(), "account"),
         ("accounts/x/up".to_string(), "account"),
         (format!("accounts/0{account}/enable"), "account"),
     ];

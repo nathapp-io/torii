@@ -62,7 +62,7 @@ impl Postgres {
                         .await?;
                     let found = sqlx::query(
                     "SELECT id, provider, name, kind, position, enabled, disabled_reason, secret
-                     FROM accounts ORDER BY provider, position FOR UPDATE",
+                     FROM accounts WHERE deleted = FALSE ORDER BY provider, position FOR UPDATE",
                 )
                 .fetch_all(&mut *tx)
                 .await?;

@@ -54,6 +54,32 @@ const LISTINGS: [&[&str]; 4] = [
 ];
 
 #[tokio::test]
+async fn reset_omits_deleted_account_and_preserves_its_reason() {
+    let fresh = Fresh::new().await;
+    let old = fresh.new_key();
+    fresh.keep_check(&old).await;
+    fresh
+        .account("prov", "one", &old.seal(b"sk-marker-one"))
+        .await;
+    let deleted = fresh.store.list_accounts(None).await.unwrap().remove(0);
+    fresh.store.delete_account(deleted.id).await.unwrap();
+    let new = fresh.new_key();
+
+    let ran = fresh.reset(&["--discard-secrets"]);
+
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(!ran.stdout.contains("one"), "{}", ran.stdout);
+    let sql = format!(
+        "SELECT disabled_reason FROM accounts WHERE id = {}",
+        deleted.id
+    );
+    let rows = fresh.db.rows(&sql).await;
+    assert_eq!(rows[0][0].text().as_deref(), Some("deleted by operator"));
+    assert_eq!(fresh.secret(deleted.id).await, Vec::<u8>::new());
+    assert!(fresh.check_opens_with(&new).await);
+}
+
+#[tokio::test]
 async fn after_a_reset_everything_but_the_secrets_is_there() {
     let upstream = FakeUpstream::start().await;
     let (fresh, _) = set_up(&upstream).await;

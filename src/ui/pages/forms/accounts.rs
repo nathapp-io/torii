@@ -1,4 +1,4 @@
-//! Stopping, waking and ordering provider accounts.
+//! Stopping, waking, deleting and ordering provider accounts.
 
 use axum::extract::State;
 use axum::response::Response;
@@ -44,12 +44,14 @@ impl Found {
     }
 }
 
+/// The account asked about, as it is stored now.
+async fn asking(signed: SignedIn, app: App, path: Named) -> Result<Found, Response> {
+    let ctx = Context::read(signed, app).await?;
+    Found::of(ctx, path).await
+}
+
 pub(super) async fn ask_disable(s: SignedIn, State(app): State<App>, path: Named) -> Response {
-    let found = match Context::read(s, app).await {
-        Ok(ctx) => Found::of(ctx, path).await,
-        Err(failed) => return failed,
-    };
-    let found = match found {
+    let found = match asking(s, app, path).await {
         Ok(found) => found,
         Err(refused) => return refused,
     };
@@ -63,6 +65,29 @@ pub(super) async fn ask_disable(s: SignedIn, State(app): State<App>, path: Named
         button: Some("Disable the account"),
         project: None,
         action: format!("accounts/{}/disable", account.id),
+        back: BACK.to_string(),
+    };
+    found.ctx.ask(Current::Accounts, question, None).await
+}
+
+/// Deleting is not undone by torii, and the secret is the operator's to
+/// revoke, so both are said before the account goes.
+pub(super) async fn ask_delete(s: SignedIn, State(app): State<App>, path: Named) -> Response {
+    let found = match asking(s, app, path).await {
+        Ok(found) => found,
+        Err(refused) => return refused,
+    };
+    let account = found.account();
+    let question = Question {
+        title: format!("Delete the account {}?", account.name),
+        lines: vec![
+            format!("It is an account of the provider {}.", account.provider),
+            "This cannot be undone. Its usage stays in the reports.".to_string(),
+            "Its key or sign-in stays valid at the provider until you revoke it there.".to_string(),
+        ],
+        button: Some("Delete the account"),
+        project: None,
+        action: format!("accounts/{}/delete", account.id),
         back: BACK.to_string(),
     };
     found.ctx.ask(Current::Accounts, question, None).await
@@ -87,6 +112,24 @@ pub(super) async fn disable(
     let state = &found.ctx.listed.state;
     let done = admin::disable_account(state, found.account().id, BY_UI).await;
     let said = format!("The account {} is disabled.", found.account().name);
+    found.done(done, vec![said]).await
+}
+
+/// The account goes, whether or not it is enabled, and whether or not its
+/// provider is still in the config.
+pub(super) async fn delete(
+    s: SignedIn,
+    State(app): State<App>,
+    path: Named,
+    Form(_): Form<Sent>,
+) -> Response {
+    let found = match sent_for(s, app, path).await {
+        Ok(found) => found,
+        Err(refused) => return refused,
+    };
+    let state = &found.ctx.listed.state;
+    let done = admin::delete_account(state, found.account().id, BY_UI).await;
+    let said = format!("The account {} is deleted.", found.account().name);
     found.done(done, vec![said]).await
 }
 

@@ -204,4 +204,7 @@ async fn every_change_is_finished_and_logged_for_a_caller_that_leaves() {
     gateway
         .left(change, "account order set provider=\"prov\"")
         .await;
+    let change = accounts::delete_account(state, 1, "cli");
+    gateway.left(change, "account deleted account_id=1").await;
+    assert!(state.store.list_accounts(None).await.unwrap().is_empty());
 }

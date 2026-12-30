@@ -98,6 +98,16 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
         holder     TEXT   NOT NULL,
         until      BIGINT NOT NULL
     );"#,
+    // 5: a deleted account keeps its row, marked, its secret emptied and its
+    // name suffixed with `#` and its id, as a deleted key does. A version that
+    // does not know the column shows it as a disabled account without a
+    // secret, under that name: it sends no request to it and refuses to enable
+    // it. One exception is accepted and named in the README: on such a version
+    // `torii account replace <id>` gives it a secret and that version then uses
+    // it; it also lists the account after a reset of the master key, and
+    // `torii account order` there must name it. This version goes on treating
+    // it as deleted. So the mark is not raised.
+    r#"ALTER TABLE accounts ADD COLUMN deleted BOOLEAN NOT NULL DEFAULT FALSE;"#,
 ];
 
 /// Applies the pending steps, all in one transaction that one process at a

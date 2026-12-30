@@ -91,6 +91,16 @@ impl Store {
         }
     }
 
+    /// Deletes an account for good. Its row stays, marked, with no secret and
+    /// under a name that frees the old one (`name#id`), for the ledger and for
+    /// requests that already listed it.
+    pub async fn delete_account(&self, id: i64) -> Result<(), StoreError> {
+        match &*self.backend {
+            Backend::Sqlite(db) => db.delete_account(id).await,
+            Backend::Postgres(db) => db.delete_account(id).await,
+        }
+    }
+
     async fn insert_account(
         &self,
         provider: &str,

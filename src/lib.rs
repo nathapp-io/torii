@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod auth;
+pub(crate) mod calendar;
 pub mod chatgpt;
 pub mod cli;
 pub mod clock;
