@@ -26,9 +26,9 @@ async fn accounts_are_shown_by_provider_in_their_order() {
 
     let body = browser.page("accounts").await;
 
-    assert_eq!(row_of(&body, "first"), "first Ready 0 0");
+    assert_eq!(row_of(&body, "first"), "first #1 Ready 0 0");
     let second = row_of(&body, "second");
-    assert_eq!(second, "second Disabled by operator 1 1,234");
+    assert_eq!(second, "second #2 Disabled by operator 1 1,234");
     assert!(body.find(">first<").unwrap() < body.find(">second<").unwrap());
     for provider in ["prov", "spare"] {
         let command = format!("torii account add {provider} &lt;name&gt;");
@@ -51,7 +51,7 @@ async fn an_account_disabled_without_a_reason_is_only_disabled() {
 
     let body = browser.page("accounts").await;
 
-    assert_eq!(row_of(&body, "first"), "first Disabled 0 0");
+    assert_eq!(row_of(&body, "first"), "first #1 Disabled 0 0");
 }
 
 #[tokio::test]
@@ -73,15 +73,16 @@ async fn a_resting_account_says_until_when_and_why() {
 
     let body = browser.page("accounts").await;
 
-    for (name, shown) in [
-        ("spent", "Resting until 09:00 UTC, out of quota"),
-        ("failing", "Resting until 08:00 UTC, after an error"),
+    for (id, name, shown) in [
+        (1, "spent", "Resting until 09:00 UTC, out of quota"),
+        (2, "failing", "Resting until 08:00 UTC, after an error"),
         (
+            3,
             "refusing",
             "Resting until 08:05 UTC, the request was rejected",
         ),
     ] {
-        assert_eq!(row_of(&body, name), format!("{name} {shown} 0 0"));
+        assert_eq!(row_of(&body, name), format!("{name} #{id} {shown} 0 0"));
     }
 }
 
@@ -100,12 +101,36 @@ async fn an_account_that_cannot_be_used_says_why() {
 
     assert_eq!(
         row_of(&body, "refused"),
-        "refused Disabled: the provider refused the secret 0 0"
+        "refused #1 Disabled: the provider refused the secret 0 0"
     );
     assert_eq!(
         row_of(&body, "empty"),
-        "empty Disabled: the account has no secret 0 0"
+        "empty #2 Disabled: the account has no secret 0 0"
     );
+}
+
+#[tokio::test]
+async fn a_new_secret_is_given_by_the_number_beside_the_name() {
+    let browser = Browser::open().await;
+    let gateway = &browser.ui.gateway;
+    gateway.account("prov", "first", "secret").await;
+    let words = "To give an account a new secret, run torii account replace <id> , \
+                 with the number beside its name.";
+
+    let body = browser.page("accounts").await;
+
+    let of = |provider: &str| {
+        text(between(
+            &body,
+            &format!("<h2>{provider}</h2>"),
+            "</section>",
+        ))
+    };
+    let shown = |provider: &str| of(provider).replace("&lt;", "<").replace("&gt;", ">");
+    assert!(shown("prov").contains(words), "{}", shown("prov"));
+    // One without an account has none to give it to, and a sign-in has none.
+    assert!(!shown("spare").contains("replace"), "{}", shown("spare"));
+    assert!(!shown("openai-codex").contains("replace"));
 }
 
 #[tokio::test]

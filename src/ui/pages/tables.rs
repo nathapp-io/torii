@@ -116,6 +116,11 @@ fn row(columns: &[&str], cells: Vec<Markup>) -> Markup {
     }
 }
 
+/// The name that heads a row, with the id that commands take.
+pub(super) fn named(name: &str, id: i64) -> Markup {
+    html! { span { (name) } " " span class="id" { "#" (id) } }
+}
+
 pub(super) fn text(value: impl std::fmt::Display) -> Markup {
     html! { (value.to_string()) }
 }

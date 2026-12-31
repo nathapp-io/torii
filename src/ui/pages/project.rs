@@ -13,7 +13,7 @@ use super::layout::{Current, Listed, View, as_of, page};
 use super::refused;
 use super::stopped::{self, Stopped};
 use super::tables::{
-    ACTIONS, RANGES, Range, button, choice, link, range, styled_button, table, text, usage,
+    ACTIONS, RANGES, Range, button, choice, link, named, range, styled_button, table, text, usage,
 };
 use crate::admin::{self, History, KeyInfo, ProjectInfo};
 use crate::store::{DEFAULT_PROJECT, GroupBy, Scope};
@@ -245,7 +245,7 @@ fn keys(view: &View, project: &ProjectInfo) -> Markup {
         .filter(|key| key.project == project.name)
         .map(|key| {
             vec![
-                text(&key.label),
+                named(&key.label, key.id),
                 text(providers(&key.providers, all)),
                 text(view.today(Scope::Key(key.id))),
                 own(view, key),
