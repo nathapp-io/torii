@@ -1,17 +1,15 @@
 //! What needs the operator, for the first page: what is refused now, and which
 //! accounts cannot be used.
 
-use std::collections::BTreeMap;
-
 use maud::{Html as Markup, html};
 
-use super::accounts::words;
 use super::figures::{refused_until, rules, stamp, time};
 use super::layout::View;
 use super::refusals::Refusals;
 use super::stopped;
 use super::times::{self, LastUse};
 use crate::admin::{AccountInfo, KeyInfo};
+use crate::attention::{self, OfProvider, by_provider, stopped_by_itself, words};
 use crate::store::Scope;
 
 struct Item {
@@ -63,39 +61,31 @@ pub(super) fn attention(
 /// that stopped by themselves. One that the operator disabled is as wanted.
 fn of_accounts(view: &View, accounts: &[AccountInfo]) -> Vec<Item> {
     let now = stamp(view.listed.state.clock.now());
-    let mut by: BTreeMap<&str, Vec<&AccountInfo>> = BTreeMap::new();
-    for account in accounts {
-        by.entry(&account.provider).or_default().push(account);
-    }
-    // Requests go only to a provider that is configured.
     let configured = &view.listed.state.config.providers;
-    by.retain(|provider, _| configured.contains_key(*provider));
-    let (some, none): (Vec<_>, Vec<_>) = by
+    let (some, none): (Vec<_>, Vec<_>) = by_provider(accounts, configured)
         .into_iter()
-        .partition(|(_, of)| of.iter().any(|account| account.state == "active"));
+        .partition(OfProvider::has_ready);
     let item = |name: String, says: String, at: Option<String>| Item {
         name,
         page: Some("accounts".to_string()),
         says,
         at,
     };
-    // Resting ones are still tried when there is no other.
-    let resting = |of: &[&AccountInfo]| of.iter().any(|account| account.state == "cooling");
-    let failing = none.iter().filter(|(_, of)| !resting(of));
-    let empty = failing.map(|(provider, _)| {
+    let failing = none.iter().filter(|of| !of.has_resting());
+    let empty = failing.map(|of| {
         let says = "No account can be used, so its requests fail.";
-        item(format!("Provider {provider}"), says.to_string(), None)
+        item(format!("Provider {}", of.provider), says.to_string(), None)
     });
     let mut items: Vec<Item> = empty.collect();
     let mut stopped: Vec<&AccountInfo> = some
         .iter()
         .chain(&none)
-        .flat_map(|(_, of)| of.iter().copied())
+        .flat_map(|of| of.accounts.iter().copied())
         .filter(|account| stopped_by_itself(account))
         .collect();
     stopped.sort_by_key(|account| (&account.provider, &account.name));
     items.extend(stopped.into_iter().map(|account| {
-        let (_, says) = words(account, &now);
+        let says = words(account, &now);
         let at = account.until.clone().filter(|_| account.state == "cooling");
         item(
             format!("Account {} of {}", account.name, account.provider),
@@ -104,15 +94,6 @@ fn of_accounts(view: &View, accounts: &[AccountInfo]) -> Vec<Item> {
         )
     }));
     items
-}
-
-fn stopped_by_itself(account: &AccountInfo) -> bool {
-    let reason = account.reason.as_deref().unwrap_or("disabled");
-    match account.state.as_str() {
-        "active" => false,
-        "disabled" => !reason.starts_with("disabled"),
-        _ => true,
-    }
 }
 
 /// The projects and then the keys whose own limits refuse requests, or cannot
@@ -198,11 +179,6 @@ fn of_unknown_keys(view: &View, refused: &Refusals) -> Option<Item> {
     })
 }
 
-/// The keys that the operator means to work: one of a disabled project is as
-/// stopped as it was wanted.
 fn wanted<'a>(view: &'a View) -> impl Iterator<Item = &'a KeyInfo> {
-    view.listed.keys.iter().filter(|key| {
-        let project = view.project_of(key);
-        key.enabled && project.is_some_and(|project| project.enabled)
-    })
+    attention::wanted(&view.listed.keys, &view.listed.projects)
 }

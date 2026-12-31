@@ -338,6 +338,14 @@ impl Pool {
         state.reason.filter(|_| state.is_cooling(now))
     }
 
+    /// Whether the account has answered since it last rested, if it ever did.
+    pub(crate) fn is_proven(&self, account_id: i64) -> bool {
+        let cooling = self.cooling();
+        cooling
+            .get(&account_id)
+            .is_none_or(|state| state.until.is_none())
+    }
+
     /// Forgets the account's cooldown and backoff, and what the requests under
     /// way will say about it: for an account the operator has changed.
     pub fn clear(&self, account_id: i64) {

@@ -8,13 +8,12 @@ use maud::{Html as Markup, html};
 use super::figures::{stamp, time};
 use super::layout::{Listed, View};
 use crate::admin::{self, KeyInfo};
+use crate::attention::{Expiry, expiry};
 use crate::limits::{Metric, Window};
 use crate::store::Scope;
 use crate::ui::numbers::WAIT;
 
 const DAY: Duration = Duration::from_secs(86_400);
-/// How long before its expiry a key needs attention.
-const SOON: Duration = Duration::from_secs(7 * 86_400);
 /// How long a key lies idle before it does.
 const IDLE_DAYS: u64 = 30;
 
@@ -87,16 +86,16 @@ pub(super) fn attention(
     now: SystemTime,
 ) -> Option<(String, Option<String>)> {
     let shown = |at: SystemTime| (time(&stamp(at), &stamp(now)), Some(stamp(at)));
-    match key.expires {
-        Some(at) if at <= now => {
+    match expiry(key, now) {
+        Some(Expiry::Ended(at)) => {
             let (ended, at) = shown(at);
             return Some((format!("Expired {ended}, so its requests are refused"), at));
         }
-        Some(at) if at <= now + SOON => {
+        Some(Expiry::Soon(at)) => {
             let (ends, at) = shown(at);
             return Some((format!("Expires {ends}"), at));
         }
-        _ => {}
+        None => {}
     }
     let days = |since: SystemTime| {
         let days = now.duration_since(since).unwrap_or_default().as_secs() / DAY.as_secs();

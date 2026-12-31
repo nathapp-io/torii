@@ -4,7 +4,10 @@ use std::time::SystemTime;
 
 use maud::{Html as Markup, html};
 
+use crate::amounts::amount;
+pub(super) use crate::amounts::{count, money};
 use crate::calendar;
+pub(super) use crate::calendar::brief as time;
 use crate::cost::Cost;
 use crate::limits::{LimitRule, Metric, Window, parse_rule, window_end};
 use crate::store::Scope;
@@ -13,29 +16,6 @@ use crate::ui::numbers::{Numbers, Total};
 /// The rules as the listings give them; `None` when they cannot be read.
 pub(super) fn rules(texts: &[String]) -> Option<Vec<LimitRule>> {
     texts.iter().map(|text| parse_rule(text).ok()).collect()
-}
-
-/// A whole number with a comma at every thousand.
-pub(super) fn count(value: f64) -> String {
-    let digits = format!("{value:.0}");
-    let mut written = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            written.push(',');
-        }
-        written.push(digit);
-    }
-    written
-}
-
-/// A sum of dollars. Less than a cent keeps its digits, so that it does not
-/// read as nothing.
-pub(super) fn money(value: f64) -> String {
-    match value {
-        v if v > 0.0 && v < 0.01 => format!("${v:.4}"),
-        v if v.fract() == 0.0 => format!("${}", count(v)),
-        v => format!("${v:.2}"),
-    }
 }
 
 /// `money`, and what is missing from it.
@@ -75,18 +55,6 @@ pub(super) fn stamp(at: SystemTime) -> String {
     calendar::rfc3339(at)
 }
 
-/// `at` in UTC to the minute, with its date only when that is not today's.
-/// Both are RFC 3339.
-pub(super) fn time(at: &str, now: &str) -> String {
-    let (Some(date), Some(clock)) = (at.get(..10), at.get(11..16)) else {
-        return at.to_string();
-    };
-    match now.get(..10) == Some(date) {
-        true => format!("{clock} UTC"),
-        false => format!("{date} {clock} UTC"),
-    }
-}
-
 /// Until when the reached ones of `rules` refuse requests, in RFC 3339: the
 /// end of the last of their windows, as `limits::check` tells a caller.
 pub(super) fn refused_until(
@@ -102,14 +70,6 @@ pub(super) fn refused_until(
         .map(|rule| window_end(rule.window, now))
         .max()
         .map(stamp)
-}
-
-fn amount(metric: Metric, value: f64) -> String {
-    match metric {
-        Metric::CostUsd => money(value),
-        _ if value.fract() == 0.0 => count(value),
-        _ => value.to_string(),
-    }
 }
 
 /// The use of one rule, `-` when it could not be read, and `unknown` when no
@@ -175,7 +135,7 @@ impl Use {
             ceiling,
             of,
             limit,
-            reached: used.is_some_and(|used| used >= rule.ceiling),
+            reached: used.is_some_and(|used| rule.is_reached_by(used)),
             partial,
             percent: used
                 .filter(|_| !unknown)

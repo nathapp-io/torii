@@ -186,6 +186,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         stop: old_stop,
         load: old_load,
         ledger: old_ledger,
+        alerts: old_alerts,
         trusted_proxies: old_proxies,
         chatgpt: old_chatgpt,
         providers: old,
@@ -196,6 +197,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         stop: new_stop,
         load: new_load,
         ledger: new_ledger,
+        alerts: new_alerts,
         trusted_proxies: new_proxies,
         chatgpt: new_chatgpt,
         providers: new,
@@ -214,6 +216,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         ("stop", old_stop != new_stop),
         ("load", old_load != new_load),
         ("ledger", old_ledger != new_ledger),
+        ("alerts", old_alerts != new_alerts),
         ("trusted_proxies", old_proxies != new_proxies),
         ("chatgpt", old_chatgpt != new_chatgpt),
     ];

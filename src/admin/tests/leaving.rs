@@ -73,6 +73,7 @@ impl Gateway {
             slowdown: Arc::default(),
             load: Arc::default(),
             refusals: Arc::default(),
+            alerts: Arc::default(),
             chatgpt: Arc::default(),
         };
         Gateway { state, db, log }

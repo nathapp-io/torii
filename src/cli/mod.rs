@@ -3,6 +3,7 @@
 //! file.
 
 mod account;
+mod alerts;
 mod ask;
 mod backup;
 mod key;
@@ -126,6 +127,9 @@ pub enum Command {
     Refused(refused::RefusedArgs),
     /// List single requests, the newest first
     Requests(requests::RequestsArgs),
+    /// Try out the alerts
+    #[command(subcommand)]
+    Alerts(alerts::AlertsCommand),
     /// Apply the config file to the running gateway
     Reload,
     /// Get a one-time link that signs in to the web UI
@@ -216,6 +220,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
         Command::Usage(args) => report::usage(args, &client).await,
         Command::Refused(args) => refused::run(args, &client).await,
         Command::Requests(args) => requests::run(args, &client).await,
+        Command::Alerts(command) => alerts::run(command, &client).await,
         Command::Reload => reload::run(&client).await,
         Command::Ui => ui::run(&client).await,
     }

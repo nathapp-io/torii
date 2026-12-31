@@ -129,6 +129,7 @@ impl TestGateway {
             slowdown: Arc::default(),
             load: Arc::default(),
             refusals: Arc::default(),
+            alerts: Arc::default(),
             chatgpt: Arc::default(),
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

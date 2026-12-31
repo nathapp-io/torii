@@ -6,10 +6,11 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use maud::{Html as Markup, html};
 
-use super::figures::{count, stamp, time};
+use super::figures::{count, stamp};
 use super::layout::{Current, Listed, View, as_of, page};
 use super::tables::{ACTIONS, button, link, named, table, text};
 use crate::admin::{self, AccountInfo, NO_SECRET};
+use crate::attention::words;
 use crate::config::AuthStyle;
 use crate::store::{AccountKind, Totals};
 use crate::ui::App;
@@ -176,35 +177,19 @@ fn actions(view: &View, account: &AccountInfo, up: bool, down: bool) -> Markup {
     }
 }
 
-/// The state as a class of the dot, and in words.
-pub(super) fn words(account: &AccountInfo, now: &str) -> (&'static str, String) {
-    let reason = account.reason.as_deref().unwrap_or_default();
+/// The state as a class of the dot.
+fn dot(account: &AccountInfo) -> &'static str {
     match account.state.as_str() {
-        "active" => ("ready", "Ready".to_string()),
-        "cooling" => {
-            let why = match reason {
-                "quota" => "out of quota",
-                "transient" => "after an error",
-                "rejected" => "the request was rejected",
-                other => other,
-            };
-            let until = account.until.as_deref().unwrap_or_default();
-            let until = time(until, now);
-            ("resting", format!("Resting until {until}, {why}"))
-        }
-        "unreadable" => ("bad", format!("Secret unreadable: {reason}")),
-        // Most reasons say so themselves.
-        _ => match reason.strip_prefix("disabled ") {
-            Some(how) => ("off", format!("Disabled {how}")),
-            None if reason.is_empty() => ("off", "Disabled".to_string()),
-            None => ("off", format!("Disabled: {reason}")),
-        },
+        "active" => "ready",
+        "cooling" => "resting",
+        "unreadable" => "bad",
+        _ => "off",
     }
 }
 
 /// The state in words, beside a dot that repeats it in colour.
 fn state(account: &AccountInfo, now: &str) -> Markup {
-    let (kind, words) = words(account, now);
+    let (kind, words) = (dot(account), words(account, now));
     let rests = account.until.as_deref().filter(|_| kind == "resting");
     html! {
         span class={ "state " (kind) } data-utc=[rests] { (words) }

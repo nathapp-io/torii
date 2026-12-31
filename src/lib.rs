@@ -1,6 +1,9 @@
 //! torii: a pass-through gateway between our tools and LLM providers.
 
 pub mod admin;
+pub mod alerts;
+mod amounts;
+mod attention;
 pub mod auth;
 pub mod backup;
 pub(crate) mod calendar;
@@ -13,6 +16,7 @@ pub mod limits;
 pub mod live;
 pub mod log_file;
 mod master;
+mod numbers;
 pub mod paths;
 pub mod pool;
 pub mod proxy;
@@ -23,6 +27,7 @@ pub mod retention;
 pub mod secret;
 mod server;
 mod setup;
+mod shared;
 mod stopping;
 pub mod store;
 pub mod ui;
@@ -98,6 +103,7 @@ pub struct AppState {
     /// What the requests under way take.
     pub load: Arc<proxy::Load>,
     pub refusals: Arc<refusals::Refusals>,
+    pub alerts: Arc<alerts::Turn>,
     /// What this instance remembers about ChatGPT sign-ins.
     pub chatgpt: Arc<chatgpt::logins::ChatGptState>,
 }
@@ -209,6 +215,7 @@ pub async fn serve_with(
     let mut storing = tokio::task::JoinSet::new();
     storing.spawn(refusals::keep_storing(state.clone()));
     storing.spawn(retention::keep_pruning(state.clone(), live.clone()));
+    storing.spawn(alerts::keep_looking(state.clone(), live.clone()));
     let gateway = Gateway::new(state, live.clone());
     let stopping = gateway.stopping().clone();
     let ui = gateway.ui().clone();
@@ -339,6 +346,7 @@ async fn start(
         slowdown: Arc::default(),
         load: Arc::default(),
         refusals: Arc::default(),
+        alerts: Arc::default(),
         chatgpt: Arc::default(),
     };
     let listen = state.config.listen;
