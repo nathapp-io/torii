@@ -33,6 +33,8 @@ the secret is read from stdin, never from the command line; <id> is the number t
 
 const ACCOUNT_DELETE_USAGE: &str = "torii: usage: torii account delete <id> [--yes]";
 
+const ACCOUNT_TEST_USAGE: &str = "torii: usage: torii account test <id>";
+
 const KEY_USAGE: &str = "\
 torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--limit RULE]...
                                [--expires 30d|2027-03-01]
@@ -68,6 +70,8 @@ pub enum CliError {
          with this one"
     )]
     OlderGateway,
+    #[error("{0}")]
+    TestFailed(String),
     #[error("nothing was changed")]
     Declined,
     #[error("the sign-in was refused in the browser")]
@@ -128,9 +132,11 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
     let takes_secret = args
         .windows(2)
         .any(|pair| pair[0] == "account" && (pair[1] == "add" || pair[1] == "replace"));
-    let deletes_account = args
-        .windows(2)
-        .any(|pair| pair[0] == "account" && pair[1] == "delete");
+    let of_account = |word: &str| {
+        let mut pairs = args.windows(2);
+        pairs.any(|pair| pair[0] == "account" && pair[1] == word)
+    };
+    let (deletes_account, tests_account) = (of_account("delete"), of_account("test"));
     let mut words = args
         .iter()
         .filter(|arg| !arg.starts_with('-') && *arg != "help");
@@ -152,6 +158,10 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
     // A secret typed where an id belongs, or beside it, would be quoted too.
     if deletes_account && !asked_for_help {
         eprintln!("{ACCOUNT_DELETE_USAGE}");
+        return Err(ExitCode::from(2));
+    }
+    if tests_account && !asked_for_help {
+        eprintln!("{ACCOUNT_TEST_USAGE}");
         return Err(ExitCode::from(2));
     }
     // A key pasted where an id belongs would be quoted too. The help that

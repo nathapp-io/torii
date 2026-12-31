@@ -177,9 +177,10 @@ fn moment(at: &str, now: &str) -> String {
     }
 }
 
+/// With a space that does not break, as the column is narrow.
 fn took(millis: u64) -> String {
     match millis {
-        0..1000 => format!("{millis} ms"),
-        _ => format!("{:.1} s", millis as f64 / 1000.0),
+        0..1000 => format!("{millis}\u{a0}ms"),
+        _ => format!("{:.1}\u{a0}s", millis as f64 / 1000.0),
     }
 }

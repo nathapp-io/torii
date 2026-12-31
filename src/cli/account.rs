@@ -5,9 +5,9 @@ use std::io::{BufRead, IsTerminal};
 use clap::Subcommand;
 use hyper::Method;
 
-use super::{CliError, ask, table};
+use super::{CliError, ask, older, table};
 use crate::admin::client::Client;
-use crate::admin::{AccountInfo, Done, NewAccount, NewOrder, NewSecret};
+use crate::admin::{AccountInfo, Done, NewAccount, NewOrder, NewSecret, Tested, Verdict};
 
 #[derive(Subcommand)]
 pub enum AccountCommand {
@@ -43,6 +43,10 @@ pub enum AccountCommand {
     },
     /// List the accounts
     List,
+    /// Send one request with its secret, to the provider's `test_path`
+    Test {
+        id: i64,
+    },
     /// Enable an account and end its cooldown
     Enable {
         id: i64,
@@ -98,6 +102,7 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
             client.delete::<Done>(&format!("/accounts/{id}")).await?;
         }
         AccountCommand::List => list(client).await?,
+        AccountCommand::Test { id } => test(client, id).await?,
         AccountCommand::Enable { id } => {
             let target = format!("/accounts/{id}/enable");
             client.post::<Done>(&target).await?;
@@ -118,6 +123,29 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Fails unless the account works, so that a script can tell.
+async fn test(client: &Client, id: i64) -> Result<(), CliError> {
+    let target = format!("/accounts/{id}/test");
+    let tested: Tested = client.post(&target).await.map_err(older)?;
+    let came = match tested.status {
+        Some(status) => format!("the provider answered {status} in {} ms", tested.latency_ms),
+        None => format!("no answer after {} ms", tested.latency_ms),
+    };
+    let what = match tested.verdict {
+        Verdict::Works => {
+            println!("account {id} works: {came}");
+            return Ok(());
+        }
+        Verdict::Refused => "its secret was refused",
+        Verdict::OutOfQuota => "it is out of quota",
+        Verdict::Unexpected => "unexpected answer",
+        Verdict::NotReached => "the provider was not reached",
+    };
+    Err(CliError::TestFailed(format!(
+        "account {id}: {what}: {came}"
+    )))
 }
 
 /// The account as a question names it. One that is not there is left for the

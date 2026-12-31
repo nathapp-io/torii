@@ -2,10 +2,7 @@
 //! error messages never echo configured values in case one was put there anyway.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::OpenOptions;
-use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use axum::http::HeaderValue;
@@ -15,12 +12,14 @@ use url::{Host, Url};
 use crate::wire::Wire;
 
 mod chatgpt;
+mod file;
 mod ledger;
 mod load;
 mod paths;
 mod price;
 mod proxies;
 mod stop;
+mod test_path;
 mod ui;
 pub use chatgpt::{CODEX_CLIENT_ID, ChatGptConfig};
 pub use ledger::LedgerConfig;
@@ -34,8 +33,6 @@ pub use ui::UiConfig;
 const DEFAULT_PORT: u16 = 8060;
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
 const USER_AGENT_MAX_CHARS: usize = 128;
-/// 1 MB, far more than a config needs.
-const MAX_FILE_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -103,6 +100,8 @@ pub struct ProviderConfig {
     pub user_agent: Option<HeaderValue>,
     pub prices: HashMap<String, Price>,
     pub allow_paths: AllowPaths,
+    /// Where `torii account test` sends its request, below `base_url`.
+    pub test_path: Option<String>,
     /// Not from the file: a provider torii has without being told.
     pub built_in: bool,
 }
@@ -147,11 +146,12 @@ struct RawProvider {
     #[serde(default)]
     prices: HashMap<String, Price>,
     allow_paths: Option<Vec<String>>,
+    test_path: Option<String>,
 }
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
-        Config::parse(&read_file(path)?)
+        Config::parse(&file::read(path)?)
     }
 
     pub fn parse(text: &str) -> Result<Config, ConfigError> {
@@ -206,35 +206,6 @@ impl Config {
             )
         })
     }
-}
-
-/// The text of a regular file, or of a link to one, of at most the size a
-/// config may have.
-fn read_file(path: &Path) -> Result<String, ConfigError> {
-    let failed = |cause| ConfigError::Read {
-        path: path.to_path_buf(),
-        cause,
-    };
-    // So that opening a pipe does not wait for its writer. It is then refused.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(failed)?;
-    if !file.metadata().map_err(failed)?.is_file() {
-        let path = path.to_path_buf();
-        return Err(ConfigError::NotAFile { path });
-    }
-    // One byte past the limit at most, also of a file that grows.
-    let mut bytes = Vec::new();
-    let mut limited = file.take(MAX_FILE_BYTES + 1);
-    limited.read_to_end(&mut bytes).map_err(failed)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        let path = path.to_path_buf();
-        return Err(ConfigError::TooLarge { path });
-    }
-    String::from_utf8(bytes)
-        .map_err(|_| failed(std::io::Error::other("the file is not valid UTF-8")))
 }
 
 /// The parser's message and line number, without its quote of the source line.
@@ -325,6 +296,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         })
         .transpose()?;
     let allow_paths = paths::read(raw.allow_paths).map_err(|why| invalid("allow_paths", why))?;
+    let test_path = test_path::read(raw.test_path).map_err(|why| invalid("test_path", why))?;
     Ok(ProviderConfig {
         id,
         base_url,
@@ -334,6 +306,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         user_agent,
         prices: raw.prices,
         allow_paths,
+        test_path,
         built_in: false,
     })
 }

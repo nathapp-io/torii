@@ -1,5 +1,7 @@
 //! The CLI, driving the built binary against a running gateway.
 
+#[path = "admin_cli/account_test.rs"]
+mod account_test;
 #[path = "admin_cli/api.rs"]
 mod api;
 #[path = "admin_cli/ask.rs"]
