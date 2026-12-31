@@ -11,6 +11,8 @@ mod common;
 mod delete;
 #[path = "admin_cli/expiry.rs"]
 mod expiry;
+#[path = "admin_cli/json.rs"]
+mod json;
 #[path = "admin_cli/kept.rs"]
 mod kept;
 #[path = "admin_cli/keys.rs"]

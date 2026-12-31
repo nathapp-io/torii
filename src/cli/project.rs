@@ -3,6 +3,7 @@
 use clap::{ArgGroup, Subcommand};
 use hyper::Method;
 
+use super::output::Format;
 use super::{
     CliError, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
 };
@@ -15,7 +16,7 @@ use crate::admin::{
 #[derive(Subcommand)]
 pub enum ProjectCommand {
     /// List the projects
-    List,
+    List(Format),
     /// Create a project
     Create {
         name: String,
@@ -66,7 +67,7 @@ pub enum ProjectCommand {
 
 pub(super) async fn run(command: ProjectCommand, client: &Client) -> Result<(), CliError> {
     match command {
-        ProjectCommand::List => list(client).await?,
+        ProjectCommand::List(format) => list(&format, client).await?,
         ProjectCommand::Create {
             name,
             providers,
@@ -135,8 +136,11 @@ fn path(name: &str, rest: &str) -> Result<String, CliError> {
     Ok(format!("/projects/{name}{rest}"))
 }
 
-async fn list(client: &Client) -> Result<(), CliError> {
+async fn list(format: &Format, client: &Client) -> Result<(), CliError> {
     let projects: Vec<ProjectInfo> = client.get("/projects").await?;
+    if format.printed(&projects)? {
+        return Ok(());
+    }
     let rows: Vec<_> = projects
         .into_iter()
         .map(|project| {

@@ -2,6 +2,7 @@
 
 use clap::Args;
 
+use super::output::Format;
 use super::{CliError, older, table};
 use crate::admin::RequestInfo;
 use crate::admin::client::Client;
@@ -10,7 +11,7 @@ use crate::admin::client::Client;
 /// key pasted where an id belongs.
 pub(super) const USAGE: &str = "\
 torii: usage: torii requests [--key ID | --project NAME | --account ID] [--failed]
-                             [--since 24h] [--last 50]
+                             [--since 24h] [--last 50] [--json]
 ID is the number that `torii key list` or `torii account list` shows, never a key";
 
 #[derive(Args)]
@@ -33,6 +34,8 @@ pub struct RequestsArgs {
     /// How many to show at most, up to 1000
     #[arg(long, value_name = "N", default_value_t = 50)]
     last: u32,
+    #[command(flatten)]
+    format: Format,
 }
 
 pub(super) async fn run(args: RequestsArgs, client: &Client) -> Result<(), CliError> {
@@ -52,6 +55,9 @@ pub(super) async fn run(args: RequestsArgs, client: &Client) -> Result<(), CliEr
         .append_pair("last", &args.last.to_string());
     let target = format!("/requests?{}", query.finish());
     let requests: Vec<RequestInfo> = client.get_report(&target).await.map_err(older)?;
+    if args.format.printed(&requests)? {
+        return Ok(());
+    }
     let rows: Vec<_> = requests.into_iter().map(cells).collect();
     let header = [
         "TIME", "KEY", "PROVIDER", "ACCOUNT", "MODEL", "STATUS", "END", "TOKENS", "COST_USD", "MS",

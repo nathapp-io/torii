@@ -8,6 +8,7 @@ mod backup;
 mod key;
 mod login;
 mod master_key;
+mod output;
 mod project;
 mod refused;
 mod reload;
@@ -33,12 +34,12 @@ the secret is read from stdin, never from the command line; <id> is the number t
 
 const ACCOUNT_DELETE_USAGE: &str = "torii: usage: torii account delete <id> [--yes]";
 
-const ACCOUNT_TEST_USAGE: &str = "torii: usage: torii account test <id>";
+const ACCOUNT_TEST_USAGE: &str = "torii: usage: torii account test <id> [--json]";
 
 const KEY_USAGE: &str = "\
 torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--limit RULE]...
                                [--expires 30d|2027-03-01]
-              torii key list
+              torii key list [--json]
               torii key edit <id> [--label NEW] [--project NAME] [--providers a,b | --all-providers]
                                   [--expires 30d|2027-03-01 | --no-expiry]
               torii key replace|delete <id> [--yes]
@@ -72,6 +73,8 @@ pub enum CliError {
     OlderGateway,
     #[error("{0}")]
     TestFailed(String),
+    #[error("the reply cannot be written as JSON")]
+    Json,
     #[error("nothing was changed")]
     Declined,
     #[error("the sign-in was refused in the browser")]
@@ -114,7 +117,7 @@ pub enum Command {
     /// Copy the database and the config into a new folder, torii running or not
     Backup(backup::BackupArgs),
     /// Show each account and what it did today
-    Status,
+    Status(output::Format),
     /// Show usage totals
     Usage(report::UsageArgs),
     /// Show which keys were refused, why and how often
@@ -207,7 +210,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
         Command::Key(command) => key::run(command, &client).await,
         Command::Project(command) => project::run(command, &client).await,
         Command::Account(command) => account::run(command, &client).await,
-        Command::Status => report::status(&client).await,
+        Command::Status(format) => report::status(&format, &client).await,
         Command::Usage(args) => report::usage(args, &client).await,
         Command::Refused(args) => refused::run(args, &client).await,
         Command::Requests(args) => requests::run(args, &client).await,

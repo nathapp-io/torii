@@ -2,6 +2,7 @@
 
 use clap::Args;
 
+use super::output::Format;
 use super::{CliError, older, table};
 use crate::admin::RefusedRow;
 use crate::admin::client::Client;
@@ -11,6 +12,8 @@ pub struct RefusedArgs {
     /// How far back: <n>h or <n>d, at most 90 days are kept
     #[arg(long, default_value = "24h", allow_hyphen_values = true)]
     since: String,
+    #[command(flatten)]
+    format: Format,
 }
 
 pub(super) async fn run(args: RefusedArgs, client: &Client) -> Result<(), CliError> {
@@ -21,6 +24,9 @@ pub(super) async fn run(args: RefusedArgs, client: &Client) -> Result<(), CliErr
         .get(&format!("/refusals?{query}"))
         .await
         .map_err(older)?;
+    if args.format.printed(&refused)? {
+        return Ok(());
+    }
     let rows: Vec<_> = refused
         .into_iter()
         .map(|row| {

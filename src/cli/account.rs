@@ -5,6 +5,7 @@ use std::io::{BufRead, IsTerminal};
 use clap::Subcommand;
 use hyper::Method;
 
+use super::output::Format;
 use super::{CliError, ask, older, table};
 use crate::admin::client::Client;
 use crate::admin::{AccountInfo, Done, NewAccount, NewOrder, NewSecret, Tested, Verdict};
@@ -42,10 +43,12 @@ pub enum AccountCommand {
         yes: bool,
     },
     /// List the accounts
-    List,
+    List(Format),
     /// Send one request with its secret, to the provider's `test_path`
     Test {
         id: i64,
+        #[command(flatten)]
+        format: Format,
     },
     /// Enable an account and end its cooldown
     Enable {
@@ -101,8 +104,8 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
             }
             client.delete::<Done>(&format!("/accounts/{id}")).await?;
         }
-        AccountCommand::List => list(client).await?,
-        AccountCommand::Test { id } => test(client, id).await?,
+        AccountCommand::List(format) => list(&format, client).await?,
+        AccountCommand::Test { id, format } => test(client, id, &format).await?,
         AccountCommand::Enable { id } => {
             let target = format!("/accounts/{id}/enable");
             client.post::<Done>(&target).await?;
@@ -126,16 +129,19 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
 }
 
 /// Fails unless the account works, so that a script can tell.
-async fn test(client: &Client, id: i64) -> Result<(), CliError> {
+async fn test(client: &Client, id: i64, format: &Format) -> Result<(), CliError> {
     let target = format!("/accounts/{id}/test");
     let tested: Tested = client.post(&target).await.map_err(older)?;
+    let printed = format.printed(&tested)?;
     let came = match tested.status {
         Some(status) => format!("the provider answered {status} in {} ms", tested.latency_ms),
         None => format!("no answer after {} ms", tested.latency_ms),
     };
     let what = match tested.verdict {
         Verdict::Works => {
-            println!("account {id} works: {came}");
+            if !printed {
+                println!("account {id} works: {came}");
+            }
             return Ok(());
         }
         Verdict::Refused => "its secret was refused",
@@ -176,8 +182,11 @@ fn read_secret() -> Result<String, CliError> {
     Ok(line.strip_suffix('\r').unwrap_or(line).to_string())
 }
 
-async fn list(client: &Client) -> Result<(), CliError> {
+async fn list(format: &Format, client: &Client) -> Result<(), CliError> {
     let accounts: Vec<AccountInfo> = client.get("/accounts").await?;
+    if format.printed(&accounts)? {
+        return Ok(());
+    }
     let rows: Vec<_> = accounts.into_iter().map(cells).collect();
     let header = ["ID", "PROVIDER", "NAME", "STATE", "UNTIL", "REASON"];
     print!("{}", table(header, &rows, "there are no accounts"));
