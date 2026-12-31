@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::response::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{ApiError, StatusRow, UsageRow, accounts};
 use crate::AppState;
@@ -17,7 +17,7 @@ use crate::store::{GroupBy, ReportRow, Step, StepRow, Totals};
 pub(super) const DEFAULT_SINCE: &str = "24h";
 const SINCE_MAX: u64 = 3660;
 const HOUR_SECS: u64 = 3600;
-const DAY_SECS: u64 = 86_400;
+pub(crate) const DAY_SECS: u64 = 86_400;
 
 pub(super) async fn status(
     State(state): State<AppState>,
@@ -84,6 +84,19 @@ pub(super) async fn usage(
     };
     let span = span(query.since.as_deref().unwrap_or(DEFAULT_SINCE))?;
     usage_by(&state, by, span).await.map(Json)
+}
+
+/// How long usage is kept, of which `/usage` itself cannot tell: its answer is a
+/// list that older commands read.
+#[derive(Serialize, Deserialize)]
+pub struct Kept {
+    /// `None` when it is kept for good.
+    pub days: Option<u64>,
+}
+
+pub(super) async fn kept(State(state): State<AppState>) -> Json<Kept> {
+    let days = state.config.ledger.keep_days;
+    Json(Kept { days })
 }
 
 /// The totals of the time up to now that `span` covers.
@@ -201,7 +214,7 @@ fn usage_row(row: ReportRow) -> UsageRow {
 }
 
 /// `<n>h` or `<n>d`, with n from 1 to 3660.
-pub(super) fn span(since: &str) -> Result<Duration, ApiError> {
+pub(crate) fn span(since: &str) -> Result<Duration, ApiError> {
     let parts = since
         .strip_suffix('h')
         .map(|n| (n, HOUR_SECS))

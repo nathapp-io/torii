@@ -9,6 +9,7 @@ mod ledger;
 mod parallel;
 mod pool;
 mod projects;
+mod prune;
 mod refreshes;
 mod refusals;
 mod reset;

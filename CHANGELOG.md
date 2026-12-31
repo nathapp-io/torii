@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `[ledger] keep_days` in the config deletes usage older than that many days, from
+  35 to 3650. Without it usage is kept for good, as before. An older version does not
+  start with it in the config.
 - `torii backup <dir>` copies the SQLite database and the config into a new folder,
   torii running or not. `--keep N` deletes older backups, and `--with-master-key`
   adds the key that opens the accounts. `deploy/install-service.sh backup-daily

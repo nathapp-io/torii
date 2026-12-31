@@ -979,6 +979,7 @@ tiers = [
 | `stop.finish_secs` | How long the replies in flight have to end, counted from when the stop takes no new request. Default `3`, from `1` to `86400`. The web UI's own connections always have 3 seconds. |
 | `ui.enabled` | Whether the [Web UI](#web-ui) is served. Default `false`. |
 | `ui.listen` | The UI's address: loopback only by default, and not on the port of `listen`. `0.0.0.0` or `[::]` also works when `allow_non_loopback = true`. |
+| `ledger.keep_days` | How many days usage is kept; from 35 to 3650. Without it, for good. See [How long usage is kept](#how-long-usage-is-kept). |
 | `load.parallel_per_key`, `load.parallel_per_project` | How many requests one key, or all keys of one project together, may have under way; from 1 to 4096. No cap by default. See [Parallel requests](#parallel-requests). |
 | `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. |
 | `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
@@ -1645,6 +1646,33 @@ The times that usage is shown for are whole hours or days in UTC, as limits coun
 and the last one is not over yet: 7 days are today and the 6 days before. The
 `--since` of `torii usage` goes back from the present minute instead, so the two can
 differ.
+
+## How long usage is kept
+
+For good, unless the config says otherwise:
+
+```toml
+[ledger]
+keep_days = 400
+```
+
+Then torii deletes the ledger rows that are older, when it starts, once an hour and
+after a `torii reload` that changes the number, a thousand at a time. A line in the
+log says how many. A reload that takes the number back ends a run under way. **What is deleted is gone**, but for a backup from before (see
+[Backup and restore](#backup-and-restore)): reports no longer count it, and `torii usage` says so when `--since` goes back
+further. The newest row of each key stays and is counted, however old it is, so that
+the listing still tells when the key was last used.
+
+Give all instances on one PostgreSQL server the same number. Each deletes by its own
+from the usage they share, so the shortest one holds for all.
+
+Limits are not touched: 35 days, the least, is more than the longest month. The
+clock decides what is old, so see that it is right before you set this.
+
+A row takes about 200 bytes. With SQLite the file does not get smaller; the room is
+used for new rows. To make it smaller once, stop torii and run
+`sqlite3 ~/.torii/gateway.db VACUUM`. A version from before this setting does not start
+with it in the config.
 
 ## Refused requests
 

@@ -9,6 +9,8 @@ use crate::config::Price;
 use crate::usage::Usage;
 use crate::wire::Wire;
 
+mod prune;
+
 const TOKENS_PER_PRICE_UNIT: f64 = 1_000_000.0;
 
 #[derive(Clone, Debug)]

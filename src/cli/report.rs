@@ -1,9 +1,12 @@
 //! `torii status` and `torii usage`.
 
+use std::time::Duration;
+
 use clap::Args;
 
 use super::{CliError, account, table};
 use crate::admin::client::Client;
+use crate::admin::report::{DAY_SECS, Kept, span};
 use crate::admin::{StatusRow, UsageRow};
 use crate::cost::Cost;
 
@@ -65,5 +68,13 @@ pub(super) async fn usage(args: UsageArgs, client: &Client) -> Result<(), CliErr
         "UNKNOWN_USAGE",
     ];
     print!("{}", table(header, &rows, "there is no usage in that time"));
+    // An older gateway does not know the route, and keeps all.
+    if let Ok(Kept { days: Some(days) }) = client.get("/usage/kept").await
+        && span(&args.since).is_ok_and(|span| span > Duration::from_secs(days * DAY_SECS))
+    {
+        eprintln!(
+            "usage is kept for {days} days: of what is older, only the last request of a key is in it"
+        );
+    }
     Ok(())
 }

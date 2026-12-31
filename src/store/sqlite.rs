@@ -8,6 +8,7 @@ mod keys;
 mod ledger;
 mod parallel;
 mod projects;
+mod prune;
 mod refreshes;
 mod refusals;
 mod reset;
