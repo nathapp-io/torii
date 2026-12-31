@@ -462,3 +462,74 @@ async fn a_gateway_starts_from_a_backup_and_its_master_key() {
     let usage = store.report(GroupBy::Key, UNIX_EPOCH).await.unwrap();
     assert!(usage[0].totals.requests >= 1);
 }
+
+/// As a kill or a shutdown leaves it. It may hold a master key.
+#[tokio::test]
+async fn what_a_killed_backup_left_goes_with_a_later_one() {
+    let home = stopped_home().await;
+    let into = TempDir::new().unwrap();
+    let left = |day: &str, tail: &str, files: &[&str]| {
+        let name = format!(".torii-{day}T080000Z.tmp-{tail}");
+        fs::create_dir(into.path().join(&name)).unwrap();
+        for file in files {
+            fs::write(into.path().join(&name).join(file), "").unwrap();
+        }
+        name
+    };
+    let random = "0123456789abcdef0123456789abcdef";
+    left("20270113", random, &["gateway.db", "gateway.db-journal"]);
+    left("20270112", random, &["gateway.db", "master.key"]);
+    left("20270111", random, &[]);
+    let mut stay = [
+        // Perhaps still being made.
+        left("20270115", random, &["gateway.db"]),
+        left("20270110", random, &["gateway.db", "notes.txt"]),
+        left("20270109", "mine", &["gateway.db"]),
+    ];
+
+    let one = made(
+        home.path(),
+        into.path(),
+        Options::default(),
+        start() + DAY / 24,
+    );
+
+    stay.sort();
+    let mut expected = stay.to_vec();
+    expected.push("torii-20270115T090000Z".to_string());
+    assert_eq!(names(into.path()), expected);
+    assert_eq!(one.dropped.len(), 0, "they were no backups");
+}
+
+/// `serve` does not start then either. With `--keep` the backups that have the
+/// config would go one by one.
+#[tokio::test]
+async fn a_config_that_is_named_must_be_there() {
+    let home = stopped_home().await;
+    let into = TempDir::new().unwrap();
+    let setup = Setup {
+        config_file: Some(home.path().join("zz-gone.toml")),
+        ..setup(home.path())
+    };
+
+    let error = backup(&setup, into.path(), keep(1), start()).unwrap_err();
+
+    let error = format!("{error:#}");
+    assert!(error.contains("TORII_CONFIG_FILE"), "{error}");
+    assert!(!error.contains("zz-gone"), "{error}");
+    assert!(names(into.path()).is_empty());
+}
+
+/// The Finder puts it into a folder that was looked at.
+#[tokio::test]
+async fn a_backup_that_was_looked_at_in_the_finder_is_dropped_too() {
+    let home = stopped_home().await;
+    let into = TempDir::new().unwrap();
+    let old = made(home.path(), into.path(), Options::default(), start());
+    fs::write(old.dir.join(".DS_Store"), "").unwrap();
+
+    let new = made(home.path(), into.path(), keep(1), start() + DAY);
+
+    assert_eq!(new.dropped, [old.dir]);
+    assert_eq!(names(into.path()), ["torii-20270116T080000Z"]);
+}

@@ -4,7 +4,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
 
@@ -16,7 +16,16 @@ use crate::store::{copy_database, is_sound};
 const DATABASE: &str = "gateway.db";
 const CONFIG: &str = "config.toml";
 const MASTER_KEY: &str = "master.key";
+/// Between the name and the random part of a folder that is being filled.
+const WORK: &str = ".tmp-";
 const PREFIX: &str = "torii-";
+/// What a backup's folder may hold. The Finder leaves a file of its own in a
+/// folder it shows.
+const FILES: [&str; 4] = [CONFIG, MASTER_KEY, ".DS_Store", DATABASE];
+/// What SQLite may have beside a copy that is being made.
+const SIDE_FILES: [&str; 3] = ["gateway.db-journal", "gateway.db-wal", "gateway.db-shm"];
+/// When the folder of a backup that has not come to an end is given up on.
+const CUT_SHORT: Duration = Duration::from_secs(12 * 3600);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -64,8 +73,9 @@ pub fn backup(
     if dir.symlink_metadata().is_ok() {
         bail!("{} is there already", dir.display());
     }
+    drop_cut_short(into, now);
     let work = into.join(format!(
-        ".{}.tmp-{:032x}",
+        ".{}{WORK}{:032x}",
         name_at(now),
         rand::random::<u128>()
     ));
@@ -113,6 +123,9 @@ fn fill(setup: &Setup, work: &Path, options: Options) -> anyhow::Result<bool> {
         .clone()
         .unwrap_or_else(|| setup.home.config());
     let has_config = config.try_exists().context("cannot look for the config")?;
+    if !has_config && setup.config_file.is_some() {
+        bail!("the config file named by TORII_CONFIG_FILE is not there");
+    }
     if has_config {
         copy_file(&config, &work.join(CONFIG)).context("cannot copy the config")?;
     }
@@ -143,7 +156,7 @@ fn drop_older(into: &Path, new: &Path, keep: u32) -> anyhow::Result<(Vec<PathBuf
     let kept = usize::try_from(keep).unwrap_or(usize::MAX).max(1) - 1;
     let (mut dropped, mut stuck) = (Vec::new(), 0);
     for path in older.into_iter().skip(kept) {
-        match remove(&path) {
+        match remove(&path, &FILES) {
             Ok(()) => dropped.push(path),
             Err(_) => stuck += 1,
         }
@@ -151,36 +164,62 @@ fn drop_older(into: &Path, new: &Path, keep: u32) -> anyhow::Result<(Vec<PathBuf
     Ok((dropped, stuck))
 }
 
-/// Whether `path` is a folder that `backup` made and that holds nothing else.
-fn is_backup(path: &Path) -> bool {
-    let named = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(is_name);
-    // Of the link itself, if it is one.
-    let folder = path.symlink_metadata().is_ok_and(|found| found.is_dir());
-    named && folder && holds_only_ours(path).unwrap_or(false)
+/// Deletes what backups left in `into` that were killed, as a master key may be
+/// in it. No trouble with that keeps a new backup from being made.
+fn drop_cut_short(into: &Path, now: SystemTime) {
+    let Some(before) = now.checked_sub(CUT_SHORT).map(name_at) else {
+        return;
+    };
+    let files = [FILES.as_slice(), &SIDE_FILES].concat();
+    for entry in fs::read_dir(into).into_iter().flatten().flatten() {
+        let path = entry.path();
+        // The names sort by time.
+        let old = name_of(&path)
+            .and_then(work_name)
+            .is_some_and(|name| name < before.as_str());
+        if old && holds_only(&path, &files) {
+            let _ = remove(&path, &files);
+        }
+    }
 }
 
-fn holds_only_ours(path: &Path) -> std::io::Result<bool> {
-    let mut database = false;
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let ours = [DATABASE, CONFIG, MASTER_KEY]
-            .iter()
-            .any(|own| name == *own);
-        if !ours || !entry.file_type()?.is_file() {
+/// The name that the folder called `name` would have got when whole.
+fn work_name(name: &str) -> Option<&str> {
+    let (name, random) = name.strip_prefix('.')?.split_once(WORK)?;
+    let random = random.len() == 32 && random.bytes().all(|b| b.is_ascii_hexdigit());
+    (random && is_name(name)).then_some(name)
+}
+
+/// Whether `path` is a folder that `backup` made and that holds nothing else.
+fn is_backup(path: &Path) -> bool {
+    name_of(path).is_some_and(is_name) && path.join(DATABASE).exists() && holds_only(path, &FILES)
+}
+
+fn name_of(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()
+}
+
+/// Whether `path` is a folder, not a link to one, with no more than `files`.
+fn holds_only(path: &Path, files: &[&str]) -> bool {
+    let look = || -> std::io::Result<bool> {
+        if !path.symlink_metadata()?.is_dir() {
             return Ok(false);
         }
-        database |= name == DATABASE;
-    }
-    Ok(database)
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if !files.iter().any(|own| name == *own) || !entry.file_type()?.is_file() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    look().unwrap_or(false)
 }
 
 /// File by file: a folder into which something came meanwhile stays.
-fn remove(path: &Path) -> std::io::Result<()> {
-    for name in [CONFIG, MASTER_KEY, DATABASE] {
+fn remove(path: &Path, files: &[&str]) -> std::io::Result<()> {
+    for name in files {
         match fs::remove_file(path.join(name)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
             _ => {}

@@ -129,6 +129,10 @@ fn what_cannot_be_written_to_the_file_goes_to_stderr() {
     let lines: Vec<&str> = said.lines().collect();
     assert_eq!(lines.len(), 3, "{said}");
     assert!(lines[0].contains("cannot write the log file"), "{said}");
+    assert!(
+        !said.contains("torii.log"),
+        "it repeats the setting: {said}"
+    );
     assert_eq!(lines[1..], ["line 0001", "line 0002"]);
     // As soon as it can be, it is again, and a new trouble is said anew.
     std::fs::create_dir(&logs).unwrap();
@@ -182,4 +186,46 @@ fn many_threads_lose_and_cut_no_line() {
         .flat_map(|thread| (0..2000).map(move |n| format!("{thread} {n:04} end")))
         .collect();
     assert_eq!(lines, expected);
+}
+
+/// Such as in a folder that torii may not write to.
+#[test]
+fn a_full_file_that_cannot_be_put_aside_grows_and_that_is_said_once() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("torii.log");
+    let taken = dir.path().join("torii.log.1");
+    std::fs::create_dir_all(taken.join("full")).unwrap();
+    let file = LogFile::new(path.clone(), 10, 1);
+    let mut stderr = Vec::new();
+
+    for n in 0..3 {
+        file.write_line(line(n).as_bytes(), &mut stderr);
+    }
+
+    assert_eq!(read(&path), line(0) + &line(1) + &line(2));
+    let said = String::from_utf8(stderr).unwrap();
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(
+        said.contains("cannot put the full log file aside"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&taken).unwrap();
+    log(&file, &line(3));
+    assert_eq!(read(&path), line(3));
+}
+
+/// As `: > torii.log` does: what is counted is what is in it.
+#[test]
+fn a_file_that_was_emptied_is_not_full() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("torii.log");
+    let file = LogFile::new(path.clone(), 20, 2);
+    log(&file, &line(0));
+    log(&file, &line(1));
+
+    std::fs::write(&path, "").unwrap();
+    log(&file, &line(2));
+
+    assert_eq!(names(dir.path()), ["torii.log"]);
+    assert_eq!(read(&path), line(2));
 }

@@ -2,8 +2,8 @@
 //! goes to stderr: no trouble with the log keeps a request from its answer.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{Error, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -26,6 +26,8 @@ struct State {
     file: Option<Open>,
     /// Whether stderr was told of the present trouble.
     told: bool,
+    /// The same, of a full file that stays where it is.
+    told_full: bool,
 }
 
 /// The file at the path, and what tells it from one that takes its place.
@@ -54,16 +56,25 @@ impl LogFile {
         // Nothing that holds it can leave more than a size too small.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match self.append(&mut state, line) {
-            Ok(()) => state.told = false,
+            Ok(None) => (state.told, state.told_full) = (false, false),
+            Ok(Some(error)) => {
+                state.told = false;
+                if !std::mem::replace(&mut state.told_full, true) {
+                    let _ = writeln!(
+                        stderr,
+                        "torii: cannot put the full log file aside: {error}; until it can, the \
+                         file grows"
+                    );
+                }
+            }
             Err(error) => {
                 // Opened anew for the next line.
                 state.file = None;
                 // Nobody is left to tell when stderr fails too.
                 if !std::mem::replace(&mut state.told, true) {
-                    let path = self.path.display();
                     let _ = writeln!(
                         stderr,
-                        "torii: cannot write the log file {path}: {error}; until it can, the log \
+                        "torii: cannot write the log file: {error}; until it can, the log \
                          goes here"
                     );
                 }
@@ -72,24 +83,28 @@ impl LogFile {
         }
     }
 
-    fn append(&self, state: &mut State, line: &[u8]) -> std::io::Result<()> {
-        let open = match state.file.take() {
-            // Not when it was moved or removed: nobody would find the line.
-            Some(open) if id_at(&self.path) == Some(open.id) => open,
+    /// Returns why a full file could not be put aside, if so. The line is in it
+    /// then: a file that grows too large is better than none.
+    fn append(&self, state: &mut State, line: &[u8]) -> std::io::Result<Option<Error>> {
+        let found = std::fs::metadata(&self.path).ok();
+        // Looked at each time, as others may empty the file or move it away.
+        let mut open = match (state.file.take(), found) {
+            (Some(open), Some(found)) if id(&found) == open.id => Open {
+                size: found.len(),
+                ..open
+            },
             _ => open(&self.path)?,
         };
-        let length = line.len() as u64;
-        let full = open.size > 0 && open.size + length > self.max_bytes;
-        let open = match full && self.put_aside().is_ok() {
-            true => self::open(&self.path)?,
-            // A file that grows too large is better than none.
-            false => open,
-        };
-        let open = state.file.insert(open);
+        let mut trouble = None;
+        if open.size > 0 && open.size + line.len() as u64 > self.max_bytes {
+            match self.put_aside() {
+                Ok(()) => open = self::open(&self.path)?,
+                Err(error) => trouble = Some(error),
+            }
+        }
         // One call, so that a line of another process does not come between.
-        open.file.write_all(line)?;
-        open.size += length;
-        Ok(())
+        state.file.insert(open).file.write_all(line)?;
+        Ok(trouble)
     }
 
     /// Moves each file one on; the last one is replaced.
@@ -125,14 +140,13 @@ fn open(path: &Path) -> std::io::Result<Open> {
     }
     Ok(Open {
         size: found.len(),
-        id: (found.dev(), found.ino()),
+        id: id(&found),
         file,
     })
 }
 
-fn id_at(path: &Path) -> Option<(u64, u64)> {
-    let found = std::fs::metadata(path).ok()?;
-    Some((found.dev(), found.ino()))
+fn id(found: &Metadata) -> (u64, u64) {
+    (found.dev(), found.ino())
 }
 
 /// What the log's lines are written through, each in one call.

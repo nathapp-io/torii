@@ -72,9 +72,9 @@ Keep the path short: a Unix socket path has a length limit of about 100 bytes.
 
 `serve` keeps the directory open to its owner only.
 
-The CLI talks to the running gateway, so every command except `serve` and
-`master-key` needs it to be running. `master-key new` runs on its own, and
-`master-key reset` with torii stopped. If the service does not stay up, read `~/.torii/logs/torii.err.log`;
+The CLI talks to the running gateway, so every command except `serve`,
+`backup` and `master-key` needs it to be running. `backup` and `master-key new`
+run on their own, and `master-key reset` with torii stopped. If the service does not stay up, read `~/.torii/logs/torii.err.log`;
 a bad config, a port in use, a database that cannot be opened or a wrong master
 key makes launchd restart it over and over.
 
@@ -89,8 +89,8 @@ balancer need PostgreSQL; see [Several instances](#several-instances).
 Data is not copied from one to the other. A new database starts empty: add the
 accounts and gateway keys again.
 
-`serve` and `master-key reset` read these variables; an empty one counts as
-unset. The other commands need none of them.
+`serve`, `master-key reset` and `backup` read these variables; an empty one counts
+as unset. The other commands need none of them.
 
 | Variable | Meaning |
 |---|---|
@@ -99,7 +99,7 @@ unset. The other commands need none of them.
 | `TORII_DATABASE_ALLOW_PLAINTEXT` | `true` permits an unencrypted connection to another machine. |
 | `TORII_MASTER_KEY_FILE` | The master key file, on either database (see [Master key](#master-key)). |
 | `TORII_LOG_FILE` | A file for the log of `serve`, an absolute path (see [What is logged](#what-is-logged)). Without it the log goes to stderr. |
-| `TORII_CONFIG_FILE` | The config file, for `serve` alone: `config.toml` in the home directory without it. It may be outside the home directory, and a reload reads the same file. |
+| `TORII_CONFIG_FILE` | The config file, for `serve` and `backup`: `config.toml` in the home directory without it. It may be outside the home directory, and a reload reads the same file. |
 
 On Linux, `SSL_CERT_FILE` names the certificate authorities that providers are
 checked against, in place of the system's: the file must hold every one needed,
@@ -237,8 +237,9 @@ It makes a folder such as `torii-20270115T080000Z`, named by the time in UTC, wi
 `gateway.db` and `config.toml`, for you only. The copy holds all that was stored
 when it began, and requests go on meanwhile. It is checked before the folder gets
 its name: a backup that fails leaves nothing behind, deletes no older one and
-exits with 1. `--keep` deletes only folders of that name that hold nothing but a
-backup's files.
+exits with 1. One that is killed leaves a hidden folder, `.torii-<time>.tmp-<random>`,
+which the next backup deletes once it is 12 hours old. `--keep` deletes only
+folders with a backup's name that hold nothing but a backup's files.
 
 With the launchd service, `deploy/install-service.sh` can make one every day:
 
@@ -270,18 +271,32 @@ tools, such as `pg_dump`, and copy the config and the master key yourself.
 To go back to a backup, on macOS (`~/.torii` stands for the home):
 
 ```sh
-launchctl bootout gui/$(id -u)/io.torii
-while launchctl print gui/$(id -u)/io.torii >/dev/null 2>&1; do sleep 1; done
-mkdir -m 700 ~/torii-before-restore
-# With the -wal and -shm files: they must not be paired with another database.
-mv ~/.torii/gateway.db* ~/torii-before-restore/
-cp -p ~/torii-backups/torii-20270115T080000Z/gateway.db ~/.torii/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.torii.plist
+backup=~/torii-backups/torii-20270115T080000Z   # the one to go back to
+aside=~/torii-before-restore-$(date +%s)        # the present database goes here
+
+# Each step only after the one before it. With the -wal and -shm files, as they
+# must not be paired with another database.
+test -f "$backup/gateway.db" &&
+  { launchctl bootout gui/$(id -u)/io.torii
+    while launchctl print gui/$(id -u)/io.torii >/dev/null 2>&1; do sleep 1; done; } &&
+  mkdir -m 700 "$aside" &&
+  mv ~/.torii/gateway.db* "$aside"/ &&
+  cp -p "$backup/gateway.db" ~/.torii/ &&
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.torii.plist &&
+  echo "torii runs on $backup"
 ```
+
+On Linux, stop and start torii with `systemctl` instead, and copy as the user that
+torii runs as.
+
+**Keys, accounts and projects are then as they were at the time of the backup.** A
+key that was deleted, replaced, disabled or limited since works again as before:
+do that again at once. Keys made since are gone.
 
 Copy `config.toml` too if you want the settings of that time. On a new machine,
 put both files and the master key, as `master.key` with mode 600, into the home
-before the first start. With another master key torii does not start and says so.
+before the first start. With another master key torii does not start and says so,
+if there are accounts in the backup.
 Usage from after the backup is gone, so limits count less than was used. A ChatGPT
 sign-in from before may have to be made again, as each refresh ends the token
 before it.
@@ -1718,7 +1733,9 @@ The log goes to stderr, or to the file named in `TORII_LOG_FILE`. The launchd
 service uses `~/.torii/logs/torii.log`. When a line would make that file larger
 than 10 MB it becomes `torii.log.1`, the one before it `torii.log.2`, and so on:
 five are kept, so the log takes at most 60 MB. While the file cannot be written,
-the log goes to stderr and torii serves on. Give each torii a file of its own.
+the log goes to stderr and torii serves on. While a full one cannot be moved, for
+which torii must be allowed to write to its folder, it grows, and stderr says so
+once. Give each torii a file of its own, and no link: that would be moved.
 What ends a start, such as an error in the config, is on stderr in any case; for
 the service that is `~/.torii/logs/torii.err.log`. A `torii.err.log` from before
 `TORII_LOG_FILE` keeps its old lines; empty it if you do not need them.
