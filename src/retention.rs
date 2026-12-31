@@ -16,19 +16,43 @@ const PAUSE: Duration = Duration::from_millis(100);
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const HOUR_SECS: u64 = 3600;
 
-/// Deletes the rows older than `keep` at `now` and returns how many. The newest
-/// row of each key stays. After an error the rest waits for the next time.
-pub async fn prune(store: &Store, keep: Duration, now: SystemTime) -> Result<u64, StoreError> {
+pub struct Pruned {
+    /// How many rows are gone, also when it ended early.
+    pub rows: u64,
+    /// Why it did. The rest waits for the next time.
+    pub error: Option<StoreError>,
+}
+
+/// Deletes the rows older than `keep` at `now`, but for the newest one of each
+/// key, for as long as that is `wanted`.
+pub async fn prune(
+    store: &Store,
+    keep: Duration,
+    now: SystemTime,
+    wanted: impl Fn() -> bool,
+) -> Pruned {
     let before = now.checked_sub(keep).unwrap_or(UNIX_EPOCH);
     let mut gone = 0;
+    let mut error = None;
     loop {
-        let rows = store.prune_ledger(before, AT_ONCE).await?;
-        gone += rows;
-        if rows < u64::from(AT_ONCE) {
-            return Ok(gone);
+        match store.prune_ledger(before, AT_ONCE).await {
+            Ok(rows) => {
+                gone += rows;
+                if rows < u64::from(AT_ONCE) {
+                    break;
+                }
+            }
+            Err(why) => {
+                error = Some(why);
+                break;
+            }
         }
         tokio::time::sleep(PAUSE).await;
+        if !wanted() {
+            break;
+        }
     }
+    Pruned { rows: gone, error }
 }
 
 /// Prunes at the start, once an hour, and after a reload that changed the time,
@@ -43,10 +67,14 @@ pub(crate) async fn keep_pruning(state: AppState, live: Arc<Live>) {
             // Also after a failure, so that it is said once an hour.
             done = Some((hour, keep));
             if let Some(keep) = keep {
-                match prune(&state.store, keep, now).await {
-                    Ok(0) => {}
-                    Ok(rows) => tracing::info!(rows, "old usage was deleted"),
-                    Err(error) => tracing::warn!(%error, "old usage could not be deleted"),
+                // A reload may come because the number was wrong.
+                let wanted = || live.current().ledger.keep() == Some(keep);
+                let Pruned { rows, error } = prune(&state.store, keep, now, wanted).await;
+                if rows > 0 {
+                    tracing::info!(rows, "old usage was deleted");
+                }
+                if let Some(error) = error {
+                    tracing::warn!(%error, "old usage could not be deleted");
                 }
             }
         }

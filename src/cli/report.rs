@@ -72,7 +72,9 @@ pub(super) async fn usage(args: UsageArgs, client: &Client) -> Result<(), CliErr
     if let Ok(Kept { days: Some(days) }) = client.get("/usage/kept").await
         && span(&args.since).is_ok_and(|span| span > Duration::from_secs(days * DAY_SECS))
     {
-        eprintln!("usage is kept for {days} days, so what is older is not in it");
+        eprintln!(
+            "usage is kept for {days} days: of what is older, only the last request of a key is in it"
+        );
     }
     Ok(())
 }

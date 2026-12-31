@@ -1658,10 +1658,13 @@ keep_days = 400
 
 Then torii deletes the ledger rows that are older, when it starts, once an hour and
 after a `torii reload` that changes the number, a thousand at a time. A line in the
-log says how many. **What is deleted is gone**, but for a backup from before (see
-[Backup and restore](#backup-and-restore)): `torii usage` and the web UI no longer
-count it, and `torii usage` says so when `--since` goes back further. The newest row
-of each key stays, so that the listing still tells when the key was last used.
+log says how many. A reload that takes the number back ends a run under way. **What is deleted is gone**, but for a backup from before (see
+[Backup and restore](#backup-and-restore)): reports no longer count it, and `torii usage` says so when `--since` goes back
+further. The newest row of each key stays and is counted, however old it is, so that
+the listing still tells when the key was last used.
+
+Give all instances on one PostgreSQL server the same number. Each deletes by its own
+from the usage they share, so the shortest one holds for all.
 
 Limits are not touched: 35 days, the least, is more than the longest month. The
 clock decides what is old, so see that it is right before you set this.
