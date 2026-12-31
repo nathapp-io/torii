@@ -10,6 +10,7 @@ use super::Refusal;
 use crate::AppState;
 use crate::config::LoadConfig;
 use crate::limits::{self, LimitRule, Reached, Rules, Watched, Window};
+use crate::refusals::Reason;
 use crate::store::{FoundProject, Scope, StoreError};
 use crate::wire::{GatewayErrorKind, Wire, gateway_error};
 
@@ -24,7 +25,7 @@ pub(super) async fn over_limit(
     key_uncounted: Option<SystemTime>,
     project: FoundProject,
     wire: Wire,
-) -> Result<Option<Response>, Refusal> {
+) -> Result<Option<(Response, Reason)>, Refusal> {
     let (limits, shared) = (limits?, project.limits?);
     let of_key = Scope::Key(key_id);
     let of_project = Scope::Project(project.id);
@@ -38,7 +39,7 @@ pub(super) async fn over_limit(
     };
     let now = state.clock.now();
     if let Some(reached) = limits::check(&state.store, key, project_rules, now).await? {
-        return Ok(Some(limit_reached(wire, &reached, now)));
+        return Ok(Some((limit_reached(wire, &reached, now), Reason::Limit)));
     }
     // Each only with its own setting and its own rules: the key's stop is not
     // the project's, nor the other way round.
@@ -66,7 +67,7 @@ pub(super) async fn over_limit(
             let shared = matches!(scope, Scope::Project(_));
             (Reverse(limits::window_end(rule.window, now)), shared)
         });
-    Ok(chosen.map(|(scope, rule)| stopped(wire, scope, &rule, now)))
+    Ok(chosen.map(|(scope, rule)| (stopped(wire, scope, &rule, now), Reason::Uncounted)))
 }
 
 /// The refusal of a request while as many as the config allows are under way.

@@ -72,6 +72,7 @@ impl Gateway {
             http: crate::http_client().unwrap(),
             slowdown: Arc::default(),
             load: Arc::default(),
+            refusals: Arc::default(),
             chatgpt: Arc::default(),
         };
         Gateway { state, db, log }

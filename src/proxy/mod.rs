@@ -2,6 +2,7 @@
 //! its limits, forward to an account that can answer, and relay the reply.
 
 mod attempt;
+mod authenticate;
 mod body;
 mod caller;
 pub mod forward;
@@ -25,9 +26,10 @@ use axum::response::Response;
 use tokio::time::Instant;
 
 use crate::AppState;
-use crate::auth::{KeyHeader, extract_caller_key, is_gateway_key};
+use crate::auth::KeyHeader;
 use crate::config::{ProviderConfig, WireSetting};
 use crate::pool::session_key;
+use crate::refusals::Reason;
 use crate::store::{
     FoundKey, FoundProject, GatewayKey, StoreError, UNAVAILABLE_MESSAGE, log_unavailable,
 };
@@ -36,13 +38,13 @@ use crate::wire::{GatewayErrorKind, Wire, detect, gateway_error};
 
 pub(crate) use attempt::fits;
 use attempt::{Outbound, forwarded_headers, with_user_agent};
+use authenticate::{Denied, authenticate, slow_down};
 use body::RequestBody;
 use forward::{filter_response_headers, normalise_rest, upstream_url};
 use limit::{over_limit, too_many};
 pub use load::Load;
 use reach::reachable;
 use record::{Recorder, RequestLog};
-use slowdown::DELAY;
 pub use slowdown::Slowdown;
 use stream::{Finished, tee_body};
 
@@ -140,14 +142,15 @@ pub async fn handle(
     let admitted = async {
         let (found, header) = match authenticate(&state, &head.headers).await {
             Ok(authenticated) => authenticated,
-            Err(refusal) => {
-                // Set first: a caller may leave during the delay.
-                if refusal.kind == GatewayErrorKind::Unauthorized {
+            Err(denied) => {
+                // All set first: a caller may leave during the delay.
+                if let Denied::Key(key_id, reason) = denied {
                     log.status = StatusCode::UNAUTHORIZED.as_u16();
+                    state.refusals.note(at, key_id, reason);
+                    let proxies = &state.config.trusted_proxies;
+                    slow_down(&state, caller::address(peer, &head.headers, proxies)).await;
                 }
-                let address = caller::address(peer, &head.headers, &state.config.trusted_proxies);
-                slow_down(&state, address, &refusal).await;
-                return Err(Answer::from(refusal));
+                return Err(Answer::Refused(denied.into(), None));
             }
         };
         let FoundKey {
@@ -171,12 +174,15 @@ pub async fn handle(
         let cap = &state.config.load;
         match state.load.enter(key.id, project_id, cap) {
             Ok(slot) => log.slot = Some(slot),
-            Err(scope) => return Err(Answer::Ready(too_many(wire, scope, cap))),
+            Err(scope) => {
+                let refused = too_many(wire, scope, cap);
+                return Err(Answer::Ready(refused, Reason::Parallel));
+            }
         }
-        if let Some(refused) =
+        if let Some((refused, reason)) =
             over_limit(&state, key.id, limits, uncounted_since, project, wire).await?
         {
-            return Err(Answer::Ready(refused));
+            return Err(Answer::Ready(refused, reason));
         }
         Ok(Admitted {
             caller: Caller {
@@ -192,6 +198,9 @@ pub async fn handle(
     match admitted.await {
         Ok(admitted) => relay(&state, admitted, wire, head, body, log).await,
         Err(answer) => {
+            if let Some(reason) = answer.reason() {
+                state.refusals.note(at, log.key_id, reason);
+            }
             // For who has a key, not for anyone.
             if log.key_id.is_some() {
                 tokio::spawn(body::discard(body));
@@ -203,54 +212,41 @@ pub async fn handle(
     }
 }
 
-/// How a request that is not forwarded is answered.
+/// How a request that is not forwarded is answered, and what it is counted as,
+/// if it is not counted yet.
 enum Answer {
-    Refused(Refusal),
-    Ready(Response),
+    Refused(Refusal, Option<Reason>),
+    Ready(Response, Reason),
 }
 
 impl From<Refusal> for Answer {
     fn from(refusal: Refusal) -> Answer {
-        Answer::Refused(refusal)
+        let reason = match refusal.kind {
+            GatewayErrorKind::Forbidden => Some(Reason::Forbidden),
+            GatewayErrorKind::BadRequest
+            | GatewayErrorKind::MethodNotAllowed
+            | GatewayErrorKind::UnknownProvider => Some(Reason::Invalid),
+            // The gateway's own trouble.
+            _ => None,
+        };
+        Answer::Refused(refusal, reason)
     }
 }
 
 impl Answer {
-    fn into_response(self, wire: Wire) -> Response {
+    fn reason(&self) -> Option<Reason> {
         match self {
-            Answer::Refused(refusal) => gateway_error(wire, refusal.kind, refusal.message),
-            Answer::Ready(response) => response,
+            Answer::Refused(_, reason) => *reason,
+            Answer::Ready(_, reason) => Some(*reason),
         }
     }
-}
 
-/// Delays the refusal of an address that keeps failing. A good key never waits.
-async fn slow_down(state: &AppState, address: std::net::IpAddr, refusal: &Refusal) {
-    let bad_key = refusal.kind == GatewayErrorKind::Unauthorized;
-    if bad_key && state.slowdown.failed(address, Instant::now()) {
-        tokio::time::sleep(DELAY).await;
+    fn into_response(self, wire: Wire) -> Response {
+        match self {
+            Answer::Refused(refusal, _) => gateway_error(wire, refusal.kind, refusal.message),
+            Answer::Ready(response, _) => response,
+        }
     }
-}
-
-/// An unknown key, a disabled or expired one, one of a disabled project and a
-/// missing one get the same answer.
-async fn authenticate(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<(FoundKey, KeyHeader), Refusal> {
-    let refused = || Refusal::new(GatewayErrorKind::Unauthorized, "invalid gateway key");
-    // Checked before the database is asked, so that garbage costs no read.
-    let presented = extract_caller_key(headers)
-        .filter(|presented| is_gateway_key(&presented.secret))
-        .ok_or_else(refused)?;
-    let found = state
-        .store
-        .find_key(&presented.secret)
-        .await?
-        .filter(|found| found.key.enabled && found.project.enabled)
-        .filter(|found| found.expires_at.is_none_or(|at| state.clock.now() < at))
-        .ok_or_else(refused)?;
-    Ok((found, presented.header))
 }
 
 /// The allow-lists of the key and of its project, both of which must allow the

@@ -35,6 +35,7 @@ async fn enable_is_finished_for_a_caller_that_leaves() {
         http: crate::http_client().unwrap(),
         slowdown: Arc::default(),
         load: Arc::default(),
+        refusals: Arc::default(),
         chatgpt: Arc::default(),
     };
     // So that the store write is still waiting when the caller leaves.
@@ -88,6 +89,7 @@ async fn replacing_ends_the_cooldown_for_a_caller_that_leaves() {
         http: crate::http_client().unwrap(),
         slowdown: Arc::default(),
         load: Arc::default(),
+        refusals: Arc::default(),
         chatgpt: Arc::default(),
     };
     let held = match db.is_postgres() {
@@ -135,6 +137,7 @@ async fn an_account_counts_as_written_before_its_secret_is_stored() {
         http: crate::http_client().unwrap(),
         slowdown: Arc::default(),
         load: Arc::default(),
+        refusals: Arc::default(),
         chatgpt: Arc::default(),
     };
     let new = store.add_account("prov", "other", b"sealed").await.unwrap();

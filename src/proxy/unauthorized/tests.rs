@@ -40,6 +40,7 @@ async fn setup() -> (TestDb, AppState, Account, Vec<u8>) {
         http: crate::http_client().unwrap(),
         slowdown: Arc::default(),
         load: Arc::default(),
+        refusals: Arc::default(),
         chatgpt: Arc::default(),
     };
     (db, state, account, sealed)
