@@ -6,7 +6,8 @@
   read of the database.
 - At a terminal, `torii key replace`, `torii key delete` and
   `torii account delete` name the key or account and ask first. `--yes` skips
-  the question. Without a terminal they go on as before.
+  the question, which a script started from a terminal needs. When stdin is
+  not a terminal they go on as before.
 - The web UI shows the use of a token or cost limit as `unknown`, not as
   nothing, when none of the requests made could be counted toward it. It shows
   the id that commands take beside each key and account, and a key's label no

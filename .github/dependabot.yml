@@ -44,3 +44,6 @@ updates:
       # A new major version cannot read the data of the old one.
       - dependency-name: postgres
         update-types: ["version-update:semver-major"]
+      # 3.2 is the line with long support that the examples are written for.
+      - dependency-name: haproxy
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
