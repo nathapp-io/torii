@@ -67,6 +67,7 @@ pub(super) fn codex() -> ProviderConfig {
         user_agent: None,
         prices: HashMap::new(),
         allow_paths: AllowPaths::default(),
+        test_path: None,
         built_in: true,
     }
 }

@@ -445,6 +445,16 @@ tfoot td {
   font-weight: 400;
 }
 
+/* A time to the second, and the reader's own under it. */
+.moment {
+  white-space: nowrap;
+}
+
+.moment .own-time {
+  display: block;
+  font-size: 14px;
+}
+
 .count {
   text-align: right;
 }

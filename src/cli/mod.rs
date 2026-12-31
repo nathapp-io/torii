@@ -8,10 +8,12 @@ mod backup;
 mod key;
 mod login;
 mod master_key;
+mod output;
 mod project;
 mod refused;
 mod reload;
 mod report;
+mod requests;
 mod ui;
 
 use std::process::ExitCode;
@@ -32,10 +34,12 @@ the secret is read from stdin, never from the command line; <id> is the number t
 
 const ACCOUNT_DELETE_USAGE: &str = "torii: usage: torii account delete <id> [--yes]";
 
+const ACCOUNT_TEST_USAGE: &str = "torii: usage: torii account test <id> [--json]";
+
 const KEY_USAGE: &str = "\
 torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--limit RULE]...
                                [--expires 30d|2027-03-01]
-              torii key list
+              torii key list [--json]
               torii key edit <id> [--label NEW] [--project NAME] [--providers a,b | --all-providers]
                                   [--expires 30d|2027-03-01 | --no-expiry]
               torii key replace|delete <id> [--yes]
@@ -67,6 +71,12 @@ pub enum CliError {
          with this one"
     )]
     OlderGateway,
+    #[error("{0}")]
+    TestFailed(String),
+    #[error("the reply cannot be written as JSON")]
+    Json,
+    #[error("cannot write to stdout")]
+    Stdout,
     #[error("nothing was changed")]
     Declined,
     #[error("the sign-in was refused in the browser")]
@@ -109,11 +119,13 @@ pub enum Command {
     /// Copy the database and the config into a new folder, torii running or not
     Backup(backup::BackupArgs),
     /// Show each account and what it did today
-    Status,
+    Status(output::Format),
     /// Show usage totals
     Usage(report::UsageArgs),
     /// Show which keys were refused, why and how often
     Refused(refused::RefusedArgs),
+    /// List single requests, the newest first
+    Requests(requests::RequestsArgs),
     /// Apply the config file to the running gateway
     Reload,
     /// Get a one-time link that signs in to the web UI
@@ -125,13 +137,16 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
     let takes_secret = args
         .windows(2)
         .any(|pair| pair[0] == "account" && (pair[1] == "add" || pair[1] == "replace"));
-    let deletes_account = args
-        .windows(2)
-        .any(|pair| pair[0] == "account" && pair[1] == "delete");
+    let of_account = |word: &str| {
+        let mut pairs = args.windows(2);
+        pairs.any(|pair| pair[0] == "account" && pair[1] == word)
+    };
+    let (deletes_account, tests_account) = (of_account("delete"), of_account("test"));
     let mut words = args
         .iter()
         .filter(|arg| !arg.starts_with('-') && *arg != "help");
-    let of_keys = words.next().is_some_and(|word| word == "key");
+    let first = words.next().map(String::as_str);
+    let (of_keys, of_requests) = (first == Some("key"), first == Some("requests"));
     let error = match Cli::try_parse_from(std::iter::once("torii".to_string()).chain(args)) {
         Ok(cli) => return Ok(cli.command),
         Err(error) => error,
@@ -150,11 +165,19 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
         eprintln!("{ACCOUNT_DELETE_USAGE}");
         return Err(ExitCode::from(2));
     }
+    if tests_account && !asked_for_help {
+        eprintln!("{ACCOUNT_TEST_USAGE}");
+        return Err(ExitCode::from(2));
+    }
     // A key pasted where an id belongs would be quoted too. The help that
     // clap gives for a command without its subcommand quotes nothing.
     let bare = error.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
     if of_keys && !asked_for_help && !bare {
         eprintln!("{KEY_USAGE}");
+        return Err(ExitCode::from(2));
+    }
+    if of_requests && !asked_for_help {
+        eprintln!("{}", requests::USAGE);
         return Err(ExitCode::from(2));
     }
     // Nothing is left to do if the message cannot be written.
@@ -189,9 +212,10 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
         Command::Key(command) => key::run(command, &client).await,
         Command::Project(command) => project::run(command, &client).await,
         Command::Account(command) => account::run(command, &client).await,
-        Command::Status => report::status(&client).await,
+        Command::Status(format) => report::status(&format, &client).await,
         Command::Usage(args) => report::usage(args, &client).await,
         Command::Refused(args) => refused::run(args, &client).await,
+        Command::Requests(args) => requests::run(args, &client).await,
         Command::Reload => reload::run(&client).await,
         Command::Ui => ui::run(&client).await,
     }

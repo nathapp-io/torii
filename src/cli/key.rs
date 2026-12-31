@@ -3,6 +3,7 @@
 use clap::{ArgGroup, Subcommand};
 use hyper::Method;
 
+use super::output::{Format, print};
 use super::{
     CliError, ask, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
 };
@@ -30,7 +31,7 @@ pub enum KeyCommand {
         expires: Option<String>,
     },
     /// List the keys
-    List,
+    List(Format),
     /// Rename a key, move it, change its providers or until when it works
     #[command(group(ArgGroup::new("change").required(true).multiple(true)))]
     Edit {
@@ -111,7 +112,7 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
             show(&created);
             warn(&created.warnings);
         }
-        KeyCommand::List => list(client).await?,
+        KeyCommand::List(format) => list(&format, client).await?,
         KeyCommand::Edit {
             id,
             label,
@@ -198,8 +199,11 @@ fn show(created: &CreatedKey) {
     eprintln!("shown once; store it now");
 }
 
-async fn list(client: &Client) -> Result<(), CliError> {
+async fn list(format: &Format, client: &Client) -> Result<(), CliError> {
     let keys: Vec<KeyInfo> = client.get("/keys").await?;
+    if format.printed(&keys)? {
+        return Ok(());
+    }
     let rows: Vec<_> = keys
         .into_iter()
         .map(|key| {
@@ -236,6 +240,6 @@ async fn list(client: &Client) -> Result<(), CliError> {
         "EXPIRES",
         "LAST_USED",
     ];
-    print!("{}", table(header, &rows, "there are no keys"));
+    print(&table(header, &rows, "there are no keys"))?;
     Ok(())
 }

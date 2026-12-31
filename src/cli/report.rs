@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use clap::Args;
 
+use super::output::{Format, print};
 use super::{CliError, account, table};
 use crate::admin::client::Client;
 use crate::admin::report::{DAY_SECS, Kept, span};
@@ -18,10 +19,15 @@ pub struct UsageArgs {
     /// How far back: <n>h or <n>d
     #[arg(long, default_value = "24h", allow_hyphen_values = true)]
     since: String,
+    #[command(flatten)]
+    format: Format,
 }
 
-pub(super) async fn status(client: &Client) -> Result<(), CliError> {
+pub(super) async fn status(format: &Format, client: &Client) -> Result<(), CliError> {
     let status: Vec<StatusRow> = client.get_report("/status").await?;
+    if format.printed(&status)? {
+        return Ok(());
+    }
     let rows: Vec<_> = status
         .into_iter()
         .map(|row| {
@@ -36,7 +42,7 @@ pub(super) async fn status(client: &Client) -> Result<(), CliError> {
     let header = [
         "ID", "PROVIDER", "NAME", "STATE", "UNTIL", "REASON", "REQUESTS", "TOKENS", "SESSIONS",
     ];
-    print!("{}", table(header, &rows, "there are no accounts"));
+    print(&table(header, &rows, "there are no accounts"))?;
     Ok(())
 }
 
@@ -46,6 +52,21 @@ pub(super) async fn usage(args: UsageArgs, client: &Client) -> Result<(), CliErr
         .append_pair("since", &args.since)
         .finish();
     let usage: Vec<UsageRow> = client.get_report(&format!("/usage?{query}")).await?;
+    if !args.format.printed(&usage)? {
+        print(&usage_table(&args.by, usage))?;
+    }
+    // An older gateway does not know the route, and keeps all.
+    if let Ok(Kept { days: Some(days) }) = client.get("/usage/kept").await
+        && span(&args.since).is_ok_and(|span| span > Duration::from_secs(days * DAY_SECS))
+    {
+        eprintln!(
+            "usage is kept for {days} days: of what is older, only the last request of a key is in it"
+        );
+    }
+    Ok(())
+}
+
+fn usage_table(by: &str, usage: Vec<UsageRow>) -> String {
     let rows: Vec<_> = usage
         .into_iter()
         .map(|row| {
@@ -59,7 +80,7 @@ pub(super) async fn usage(args: UsageArgs, client: &Client) -> Result<(), CliErr
             ]
         })
         .collect();
-    let group = args.by.to_uppercase();
+    let group = by.to_uppercase();
     let header = [
         group.as_str(),
         "REQUESTS",
@@ -67,14 +88,5 @@ pub(super) async fn usage(args: UsageArgs, client: &Client) -> Result<(), CliErr
         "COST_USD",
         "UNKNOWN_USAGE",
     ];
-    print!("{}", table(header, &rows, "there is no usage in that time"));
-    // An older gateway does not know the route, and keeps all.
-    if let Ok(Kept { days: Some(days) }) = client.get("/usage/kept").await
-        && span(&args.since).is_ok_and(|span| span > Duration::from_secs(days * DAY_SECS))
-    {
-        eprintln!(
-            "usage is kept for {days} days: of what is older, only the last request of a key is in it"
-        );
-    }
-    Ok(())
+    table(header, &rows, "there is no usage in that time")
 }

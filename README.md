@@ -959,6 +959,7 @@ auth = "mirror"                  # default
 idle_timeout_secs = 600          # default
 allow_insecure_http = false      # default
 # user_agent = "example-tool/1.0"  # unset by default
+# test_path = "models"           # unset by default; see Testing an account
 
 [providers.my-provider.prices."example-model"]
 input = 0.5                      # USD per million tokens
@@ -988,6 +989,7 @@ tiers = [
 | `wire` | `auto`, `anthropic-messages`, `openai-chat`, `openai-responses` or `opaque`. `auto` reads the path: `/messages`, `/chat/completions`, `/responses` and `/responses/compact`, else `opaque`. It decides how usage is read and the shape of gateway errors. |
 | `auth` | How the account secret is sent: `mirror` (the header the caller used for its key), `bearer`, `x-api-key`, `header:<name>`, `chatgpt` or `none`. |
 | `allow_paths` | What a gateway key may call at this provider; see [Paths a key can reach](#paths-a-key-can-reach). Every path by default. |
+| `test_path` | The path below `base_url` that `torii account test` asks for; see [Testing an account](#testing-an-account). Unset by default. |
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
 | `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body that is streamed (over 32 MB, or without room in `load.body_memory_mb`), that includes the whole upload. A reply that keeps coming has no overall deadline. |
@@ -1107,6 +1109,7 @@ torii account disable 1
 torii account enable 1        # also ends a cooldown
 torii account replace 1       # a new secret, read as `add` reads it
 torii account delete 2        # for good; the name can be used again
+torii account test 1          # does its secret work? needs `test_path` in the config
 
 # The key is printed once. Only a hash of it is stored.
 torii key create nax --providers my-provider --limit day:requests=500
@@ -1127,6 +1130,7 @@ torii key delete 2            # for good
 
 torii status                  # each account, today's requests and tokens (UTC), live sessions
 torii refused --since 24h     # which keys were refused, why and how often
+torii requests --failed       # single requests; also --key, --project, --account
 torii usage --by key --since 24h   # key, project, provider, account, model or tag; <n>h or <n>d
 ```
 
@@ -1646,6 +1650,71 @@ The times that usage is shown for are whole hours or days in UTC, as limits coun
 and the last one is not over yet: 7 days are today and the 6 days before. The
 `--since` of `torii usage` goes back from the present minute instead, so the two can
 differ.
+
+## Single requests
+
+`torii requests` lists the last 50 requests of the last 24 hours, the newest first.
+The page **Requests** of the web UI shows the latest 100, and each project links to
+its own.
+
+```sh
+torii requests --failed --since 7d       # what went wrong this week
+torii requests --key 3 --last 200        # or --project NAME, or --account ID
+```
+
+`--last` goes up to 1000 and `--since` back to 90 days. `--failed` keeps those with a
+status of 400 or more and those whose reply did not end. Of these the column `END` says
+`cut` when the status alone would look good: the provider broke off, or the caller left
+before the end. A `-` stands for what is not known, such as the tokens of a reply that
+did not report any. torii keeps no text of a request or a reply.
+
+A request that torii refused itself is not in the list, as it never reached a provider:
+see [Refused requests](#refused-requests).
+
+## Testing an account
+
+`torii account test <id>` sends one `GET` with the account's secret and says what came
+of it: `works`, or that the secret was refused, the account is out of quota, the
+provider was not reached, or gave an answer that means none of these. It exits with 1
+unless the account works. Name the path for each provider, below its `base_url`:
+
+```toml
+[providers.my-provider]
+base_url = "https://api.example.test/v1"
+test_path = "models"
+```
+
+Choose one that costs nothing **and needs a good key**. A list of models often does, but
+some providers give it to anybody, and then every secret seems to work. Try it with a
+wrong key first. OpenRouter, for one, has `key` for this, below
+`https://openrouter.ai/api/v1`.
+
+A good answer also ends the account's rest. Any other changes nothing: no test disables
+an account or has it rest. A disabled account can be tested and stays disabled. The
+request is not in the ledger, and counts toward no limit.
+
+With `auth = "mirror"` there is no caller whose header the secret could follow: it goes
+as `Authorization: Bearer`, or as `x-api-key` when `wire` is `anthropic-messages`. If the
+provider reads another header, a good secret is refused, so set `auth`; the answer names
+the header that was used. A ChatGPT sign-in cannot be tested, nor an account of a provider
+with `auth = "none"`. A version from before this setting does not start
+with it in the config.
+
+## Listings for scripts
+
+With `--json`, `key list`, `project list`, `account list`, `account test`, `status`,
+`usage`, `refused` and `requests` print one JSON value and nothing else on stdout; an
+empty listing is `[]`. Notes and errors go to stderr, and the exit code is the same as
+without it. Times are in UTC, as in `2027-01-15T08:00:00Z`.
+
+```sh
+torii requests --failed --json | jq -r '.[] | "\(.at) \(.key) \(.status)"'
+```
+
+In `requests`, what is not known is `null`. In `usage`, `cost_usd` is a sum that may lack
+some: of the `counted` requests, those that reported tokens, `unpriced` have no cost. So
+a `cost_usd` of 0 means nothing was spent only when `unpriced` is 0 too. Fields may be
+added later; ignore those you do not know.
 
 ## How long usage is kept
 

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::browser::*;
 
-const PAGES: [&str; 4] = ["", "projects/app-one", "accounts", "usage"];
+const PAGES: [&str; 5] = ["", "projects/app-one", "accounts", "usage", "requests"];
 
 #[tokio::test]
 async fn every_page_has_the_side_list() {
@@ -23,7 +23,7 @@ async fn every_page_has_the_side_list() {
         assert!(list.contains("app-two 2"), "{page}: {list}");
         assert!(list.contains("default 0"), "{page}: {list}");
         let others = between(&body, "<header class=\"side\">", "</header>");
-        for entry in ["All projects", "Accounts", "Usage", "Sign out"] {
+        for entry in ["All projects", "Accounts", "Usage", "Requests", "Sign out"] {
             assert!(text(others).contains(entry), "{page}: {others}");
         }
         let path = &browser.session.path;
@@ -49,6 +49,7 @@ async fn the_current_entry_is_marked() {
         ),
         ("accounts", format!("href=\"{path}accounts\"")),
         ("usage", format!("href=\"{path}usage\"")),
+        ("requests", format!("href=\"{path}requests\"")),
     ];
 
     for (page, href) in entries {

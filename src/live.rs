@@ -238,6 +238,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         user_agent,
         prices,
         allow_paths,
+        test_path,
         // No setting of the operator's.
         built_in: _,
     } = old;
@@ -252,6 +253,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         ("user_agent", *user_agent != new.user_agent),
         ("prices", *prices != new.prices),
         ("allow_paths", *allow_paths != new.allow_paths),
+        ("test_path", *test_path != new.test_path),
     ];
     listed(settings)
 }

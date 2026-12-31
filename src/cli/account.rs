@@ -5,9 +5,10 @@ use std::io::{BufRead, IsTerminal};
 use clap::Subcommand;
 use hyper::Method;
 
-use super::{CliError, ask, table};
+use super::output::{Format, print};
+use super::{CliError, ask, older, table};
 use crate::admin::client::Client;
-use crate::admin::{AccountInfo, Done, NewAccount, NewOrder, NewSecret};
+use crate::admin::{AccountInfo, Done, NewAccount, NewOrder, NewSecret, Tested, Verdict};
 
 #[derive(Subcommand)]
 pub enum AccountCommand {
@@ -42,7 +43,13 @@ pub enum AccountCommand {
         yes: bool,
     },
     /// List the accounts
-    List,
+    List(Format),
+    /// Send one request with its secret, to the provider's `test_path`
+    Test {
+        id: i64,
+        #[command(flatten)]
+        format: Format,
+    },
     /// Enable an account and end its cooldown
     Enable {
         id: i64,
@@ -97,7 +104,8 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
             }
             client.delete::<Done>(&format!("/accounts/{id}")).await?;
         }
-        AccountCommand::List => list(client).await?,
+        AccountCommand::List(format) => list(&format, client).await?,
+        AccountCommand::Test { id, format } => test(client, id, &format).await?,
         AccountCommand::Enable { id } => {
             let target = format!("/accounts/{id}/enable");
             client.post::<Done>(&target).await?;
@@ -118,6 +126,36 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Fails unless the account works, so that a script can tell.
+async fn test(client: &Client, id: i64, format: &Format) -> Result<(), CliError> {
+    let target = format!("/accounts/{id}/test");
+    let tested: Tested = client.post(&target).await.map_err(older)?;
+    let printed = format.printed(&tested)?;
+    let came = match tested.status {
+        Some(status) => format!("the provider answered {status} in {} ms", tested.latency_ms),
+        None => format!("no answer after {} ms", tested.latency_ms),
+    };
+    let what = match tested.verdict {
+        Verdict::Works => {
+            if !printed {
+                println!("account {id} works: {came}");
+            }
+            return Ok(());
+        }
+        Verdict::Refused => format!("its secret, sent in `{}`, was refused", tested.sent_in),
+        Verdict::OutOfQuota => "it is out of quota".to_string(),
+        Verdict::Unexpected => "unexpected answer".to_string(),
+        Verdict::NotReached => "the provider was not reached".to_string(),
+    };
+    // A good secret in a header that the provider does not read looks bad.
+    let hint = match tested.verdict == Verdict::Refused && tested.mirrored {
+        true => "\nif the provider reads its key from another header, set `auth` in the config",
+        false => "",
+    };
+    let said = format!("account {id}: {what}: {came}{hint}");
+    Err(CliError::TestFailed(said))
 }
 
 /// The account as a question names it. One that is not there is left for the
@@ -148,11 +186,14 @@ fn read_secret() -> Result<String, CliError> {
     Ok(line.strip_suffix('\r').unwrap_or(line).to_string())
 }
 
-async fn list(client: &Client) -> Result<(), CliError> {
+async fn list(format: &Format, client: &Client) -> Result<(), CliError> {
     let accounts: Vec<AccountInfo> = client.get("/accounts").await?;
+    if format.printed(&accounts)? {
+        return Ok(());
+    }
     let rows: Vec<_> = accounts.into_iter().map(cells).collect();
     let header = ["ID", "PROVIDER", "NAME", "STATE", "UNTIL", "REASON"];
-    print!("{}", table(header, &rows, "there are no accounts"));
+    print(&table(header, &rows, "there are no accounts"))?;
     Ok(())
 }
 

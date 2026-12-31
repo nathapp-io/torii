@@ -63,6 +63,7 @@ fn app(gateway: Gateway, sessions: Arc<Sessions>) -> Router {
         .route("/s/{path}/projects/{name}", get(pages::project::one))
         .route("/s/{path}/accounts", get(pages::accounts::list))
         .route("/s/{path}/usage", get(pages::usage::totals))
+        .route("/s/{path}/requests", get(pages::requests::latest))
         .route("/s/{path}/sign-out", post(sign_out))
         .route("/s/{path}/{*rest}", any(missing))
         .merge(pages::forms::routes())

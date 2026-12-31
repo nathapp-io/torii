@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `torii requests` lists single requests, the newest first, with their status, tokens,
+  cost and time taken: of one key, project or account, and with `--failed` only those
+  that failed or were cut off. The web UI has a page for them.
+- `torii account test <id>` sends one request with an account's secret and says whether
+  it works. It asks for the provider's new `test_path`, and sends nothing without one.
+  An older version does not start with `test_path` in the config.
+- `--json` on `torii key list`, `project list`, `account list`, `account test`, `status`,
+  `usage`, `refused` and `requests` prints JSON for scripts.
 - `[ledger] keep_days` in the config deletes usage older than that many days, from
   35 to 3650. Without it usage is kept for good, as before. An older version does not
   start with it in the config.

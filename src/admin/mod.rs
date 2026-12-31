@@ -1,6 +1,7 @@
 //! The operator's API. It is served only on the admin Unix socket, never on the
 //! address callers use. The types here are also what the CLI reads and writes.
 
+mod account_test;
 mod accounts;
 pub mod client;
 mod keys;
@@ -11,6 +12,7 @@ mod projects;
 mod refusals;
 mod reload;
 pub(crate) mod report;
+mod requests;
 mod rules;
 pub mod socket;
 mod ui;
@@ -29,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Gateway;
 use crate::store::{AccountKind, StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
+pub use account_test::{Tested, Verdict};
 pub(crate) use accounts::{
     NO_SECRET, accounts, delete_account, disable_account, enable_account, order_accounts,
 };
@@ -47,6 +50,8 @@ pub(crate) use projects::{
 pub use refusals::RefusedRow;
 pub(crate) use refusals::refused_since;
 pub(crate) use report::{GroupHistory, History, usage_history, used_today};
+pub use requests::RequestInfo;
+pub(crate) use requests::requests;
 pub use ui::UiCode;
 pub(crate) use uncounted::stopped;
 pub use uncounted::{NewUncounted, Uncounted};
@@ -246,6 +251,10 @@ impl ApiError {
         ApiError::new(StatusCode::BAD_REQUEST, message)
     }
 
+    fn conflict(message: &str) -> ApiError {
+        ApiError::new(StatusCode::CONFLICT, message)
+    }
+
     fn not_found(message: &str) -> ApiError {
         ApiError::new(StatusCode::NOT_FOUND, message)
     }
@@ -368,6 +377,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/accounts", get(accounts::list).post(accounts::add))
         .route("/accounts/{id}", delete(accounts::delete))
         .route("/accounts/{id}/secret", put(accounts::replace))
+        .route("/accounts/{id}/test", post(account_test::test))
         .route("/accounts/{id}/enable", post(accounts::enable))
         .route("/accounts/{id}/disable", post(accounts::disable))
         .route("/logins", post(logins::start))
@@ -379,6 +389,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/usage", get(report::usage))
         .route("/usage/kept", get(report::kept))
         .route("/refusals", get(refusals::list))
+        .route("/requests", get(requests::list))
         .route("/reload", post(reload::reload))
         .route("/ui/code", post(ui::code))
         .fallback(|| async { ApiError::not_found("no such route") })

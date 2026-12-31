@@ -16,11 +16,11 @@ use crate::pool::CoolingReason;
 use crate::proxy::fits;
 use crate::store::{Account, StoreError};
 
-const NO_SUCH_ACCOUNT: &str = "no such account";
-const UNKNOWN_PROVIDER: &str = "`provider` is not configured";
+pub(super) const NO_SUCH_ACCOUNT: &str = "no such account";
+pub(super) const UNKNOWN_PROVIDER: &str = "`provider` is not configured";
 const BY_OPERATOR: &str = "disabled by operator";
-const UNREADABLE: &str = "stored secret could not be opened";
-const NOT_FITTING: &str = "the provider's `auth` does not fit this account";
+pub(super) const UNREADABLE: &str = "stored secret could not be opened";
+pub(super) const NOT_FITTING: &str = "the provider's `auth` does not fit this account";
 pub(crate) const NO_SECRET: &str = "the account has no secret";
 const SIGNED_IN: &str = "a ChatGPT account is signed in with `torii account login`";
 const SIGNED_IN_AGAIN: &str =

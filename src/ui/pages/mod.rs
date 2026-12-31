@@ -10,6 +10,7 @@ mod layout;
 pub(super) mod project;
 pub(super) mod projects;
 mod refusals;
+pub(super) mod requests;
 mod sign_in;
 mod stopped;
 mod tables;

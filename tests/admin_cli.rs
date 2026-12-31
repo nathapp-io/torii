@@ -1,5 +1,7 @@
 //! The CLI, driving the built binary against a running gateway.
 
+#[path = "admin_cli/account_test.rs"]
+mod account_test;
 #[path = "admin_cli/api.rs"]
 mod api;
 #[path = "admin_cli/ask.rs"]
@@ -9,6 +11,8 @@ mod common;
 mod delete;
 #[path = "admin_cli/expiry.rs"]
 mod expiry;
+#[path = "admin_cli/json.rs"]
+mod json;
 #[path = "admin_cli/kept.rs"]
 mod kept;
 #[path = "admin_cli/keys.rs"]
@@ -23,6 +27,8 @@ mod refused;
 mod reload;
 #[path = "admin_cli/replace.rs"]
 mod replace;
+#[path = "admin_cli/requests.rs"]
+mod requests;
 #[path = "admin_cli/socket.rs"]
 mod socket;
 #[path = "admin_cli/support.rs"]
