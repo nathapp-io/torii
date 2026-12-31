@@ -252,6 +252,26 @@ async fn counts_are_by_the_hour_and_are_kept_for_90_days() {
     );
 }
 
+/// Also on a gateway that refuses nothing any more.
+#[tokio::test]
+async fn old_counts_go_when_nothing_new_is_refused() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let refusals = Refusals::default();
+    let start = UNIX_EPOCH + 1000 * DAY;
+    refusals.note(start, Some(1), Reason::Limit);
+    refusals.store(&store, start).await.unwrap();
+
+    refusals.prune(&store, start + 90 * DAY).await.unwrap();
+    assert_eq!(of(&refusals, &store).await.len(), 1);
+    refusals
+        .prune(&store, start + 90 * DAY + HOUR)
+        .await
+        .unwrap();
+
+    assert_eq!(of(&refusals, &store).await, []);
+}
+
 #[tokio::test]
 async fn a_stop_stores_what_waits() {
     let home = tempfile::TempDir::new().unwrap();

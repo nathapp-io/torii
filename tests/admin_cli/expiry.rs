@@ -116,6 +116,12 @@ async fn an_expired_key_is_listed_as_that_and_a_new_secret_does_not_revive_it() 
                    `torii key edit <id>` gives it a later --expires or --no-expiry";
     assert!(replaced.stderr.contains(warning), "{}", replaced.stderr);
     assert_eq!(replaced.stdout.lines().count(), 1);
+    ok(&gateway, &["key", "disable", "1"]).await;
+    let enabled = ok(&gateway, &["key", "enable", "1"]).await;
+    assert!(enabled.stderr.contains(warning), "{}", enabled.stderr);
+    ok(&gateway, &["key", "edit", "1", "--no-expiry"]).await;
+    let enabled = ok(&gateway, &["key", "enable", "1"]).await;
+    assert_eq!(enabled.stderr, "");
 }
 
 #[tokio::test]

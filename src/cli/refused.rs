@@ -2,9 +2,9 @@
 
 use clap::Args;
 
-use super::{CliError, table};
+use super::{CliError, older, table};
 use crate::admin::RefusedRow;
-use crate::admin::client::{Client, ClientError};
+use crate::admin::client::Client;
 
 #[derive(Args)]
 pub struct RefusedArgs {
@@ -38,17 +38,10 @@ pub(super) async fn run(args: RefusedArgs, client: &Client) -> Result<(), CliErr
     Ok(())
 }
 
-/// What a gateway from before this command says of its route.
-fn older(error: ClientError) -> CliError {
-    match error {
-        ClientError::Refused(said) if said == "no such route" => CliError::OlderGateway,
-        other => other.into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::admin::client::ClientError;
 
     #[test]
     fn a_gateway_that_does_not_know_the_route_is_said_to_be_older() {

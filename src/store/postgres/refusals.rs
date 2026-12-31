@@ -6,8 +6,9 @@ use super::{Postgres, begin};
 use crate::store::{RefusalRow, StoreError};
 
 impl Postgres {
-    /// `rows` are in the order of the table's key, in every instance, so that
-    /// two that add to the same rows cannot deadlock.
+    /// `rows` come in one order in every instance, by hour, key and then as
+    /// `Reason` lists the reasons, so that two that add to the same rows cannot
+    /// deadlock. So a new reason goes to the end of that list.
     pub(in crate::store) async fn add_refusals(
         &self,
         rows: Vec<RefusalRow>,

@@ -103,7 +103,8 @@ pub(super) async fn run(command: ProjectCommand, client: &Client) -> Result<(), 
         }
         ProjectCommand::Parallel { name, cap } => {
             let target = path(&name, "/parallel")?;
-            client.send::<Done>(Method::PUT, &target, &cap).await?;
+            let set = client.send::<Done>(Method::PUT, &target, &cap).await;
+            set.map_err(super::older)?;
         }
         ProjectCommand::Uncounted { name, setting } => {
             let target = path(&name, "/uncounted")?;

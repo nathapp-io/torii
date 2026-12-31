@@ -119,7 +119,8 @@ pub struct KeyInfo {
     pub expires_at: Option<String>,
     #[serde(default)]
     pub expired: bool,
-    /// When its last forwarded request came; `None` too when there was none.
+    /// When its last request came that was not refused; `None` too when there
+    /// was none.
     #[serde(default)]
     pub last_used: Option<String>,
     /// As stored, for the gateway's own use; not sent.
@@ -147,6 +148,8 @@ pub struct NewLimits {
 
 #[derive(Serialize, Deserialize)]
 pub struct Warnings {
+    /// A gateway from before a warning was added may send none.
+    #[serde(default)]
     pub warnings: Vec<String>,
 }
 

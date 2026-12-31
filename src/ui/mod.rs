@@ -41,6 +41,8 @@ struct App {
     sessions: Arc<Sessions>,
     /// Of this opening too.
     numbers: Arc<numbers::Cache>,
+    /// Those of the month, when only the totals want them.
+    month: Arc<numbers::Cache>,
 }
 
 impl FromRef<App> for Arc<Sessions> {
@@ -70,6 +72,7 @@ fn app(gateway: Gateway, sessions: Arc<Sessions>) -> Router {
             gateway,
             sessions,
             numbers: Arc::default(),
+            month: Arc::default(),
         });
     guard::around(pages)
 }

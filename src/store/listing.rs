@@ -66,8 +66,9 @@ impl Store {
         Ok(listed.collect())
     }
 
-    /// When the last forwarded request of each key that is not deleted came,
-    /// also while its row waits to be stored.
+    /// When the last request of each key that is not deleted came that is in the
+    /// usage reports, also while its row waits to be stored. One that no account
+    /// could answer is such a request, a refused one is not.
     pub async fn last_used(&self) -> Result<HashMap<i64, SystemTime>, StoreError> {
         // Copied first: a row that is stored meanwhile is then seen twice, not
         // missed.

@@ -97,7 +97,8 @@ impl Refusals {
     }
 
     /// Adds the counts to those in the database, and lets go there of what is
-    /// too old at `now`. After a failure they wait for the next time.
+    /// too old at `now`, as `prune` does. After a failure they wait for the
+    /// next time.
     pub async fn store(&self, store: &Store, now: SystemTime) -> Result<(), StoreError> {
         let _turn = self.turn.lock().await;
         // A copy, so that nothing is lost when this is dropped half way.
@@ -113,8 +114,7 @@ impl Refusals {
                 reason: reason.name().to_string(),
                 count: i64::try_from(count).unwrap_or(i64::MAX),
             });
-        let oldest = hour_of(now.checked_sub(KEPT).unwrap_or(UNIX_EPOCH));
-        store.add_refusals(rows.collect(), oldest).await?;
+        store.add_refusals(rows.collect(), oldest(now)).await?;
         let mut waiting = self.waiting();
         for (of, stored) in counts {
             if let Some(count) = waiting.get_mut(&of) {
@@ -125,6 +125,11 @@ impl Refusals {
             }
         }
         Ok(())
+    }
+
+    /// Lets go in the database of what is too old at `now`.
+    pub async fn prune(&self, store: &Store, now: SystemTime) -> Result<(), StoreError> {
+        store.prune_refusals(oldest(now)).await
     }
 
     /// The counts of the hour that `since` is in and of all later ones, by
@@ -170,13 +175,23 @@ impl Refusals {
 
 /// Stores the counts again and again, until it is dropped.
 pub(crate) async fn keep_storing(state: AppState) {
+    let mut pruned = None;
     loop {
         tokio::time::sleep(STORED_EVERY).await;
         let now = state.clock.now();
+        // Once an hour, also while nothing is refused.
+        if pruned != Some(hour_of(now)) && state.refusals.prune(&state.store, now).await.is_ok() {
+            pruned = Some(hour_of(now));
+        }
         if let Err(error) = state.refusals.store(&state.store, now).await {
             tracing::warn!(%error, "the counts of refused requests wait to be stored");
         }
     }
+}
+
+/// The first hour that is still kept at `now`.
+fn oldest(now: SystemTime) -> i64 {
+    hour_of(now.checked_sub(KEPT).unwrap_or(UNIX_EPOCH))
 }
 
 fn hour_of(at: SystemTime) -> i64 {

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::AppState;
 use crate::calendar::rfc3339;
-use crate::store::{DEFAULT_PROJECT, KeyChange, KeyTimes, Scope, StoreError};
+use crate::store::{DEFAULT_PROJECT, KeyChange, KeyTimes, Scope, Store, StoreError};
 
 const NO_SUCH_KEY: &str = "no such key";
 const EXPIRED: &str = "the key has expired, so it does not work until `torii key edit <id>` gives \
@@ -87,7 +87,7 @@ pub(super) async fn list(State(state): State<AppState>) -> Result<Json<Vec<KeyIn
     Ok(Json(listed))
 }
 
-/// When the last forwarded request of each key came. A key without one, or that
+/// When the last request of each key came that was not refused. A key without one, or that
 /// is deleted, is left out.
 pub(crate) async fn last_used(state: &AppState) -> Result<HashMap<i64, SystemTime>, ApiError> {
     Ok(state.store.last_used().await?)
@@ -191,19 +191,24 @@ pub(crate) async fn replace_key(
     finished(async move {
         let key = store.replace_key(id).await?;
         tracing::info!(key_id = id, by, "key replaced");
-        // What cannot be read now must not keep the new key back.
-        let keys = store.key_listing().await.unwrap_or_default();
-        let found = keys.into_iter().find(|key| key.id == id);
-        let expired = found
-            .and_then(|key| key.expires_at)
-            .is_some_and(|at| at <= now);
         Ok(CreatedKey {
             id,
             key,
-            warnings: expired.then(|| EXPIRED.to_string()).into_iter().collect(),
+            warnings: expiry_warning(&store, id, now).await,
         })
     })
     .await
+}
+
+/// `EXPIRED` for a key that has. The change is made by now, so a listing that
+/// cannot be read is no failure.
+async fn expiry_warning(store: &Store, id: i64, now: SystemTime) -> Vec<String> {
+    let keys = store.key_listing().await.unwrap_or_default();
+    let found = keys.into_iter().find(|key| key.id == id);
+    let expired = found
+        .and_then(|key| key.expires_at)
+        .is_some_and(|at| at <= now);
+    expired.then(|| EXPIRED.to_string()).into_iter().collect()
 }
 
 pub(super) async fn delete(
@@ -231,9 +236,9 @@ pub(crate) async fn delete_key(
 pub(super) async fn enable(
     State(state): State<AppState>,
     path: Path<String>,
-) -> Result<Json<Done>, ApiError> {
-    set_key_enabled(&state, id(path, NO_SUCH_KEY)?, true, BY_CLI).await?;
-    Ok(Json(Done {}))
+) -> Result<Json<Warnings>, ApiError> {
+    let warnings = set_key_enabled(&state, id(path, NO_SUCH_KEY)?, true, BY_CLI).await?;
+    Ok(Json(Warnings { warnings }))
 }
 
 pub(super) async fn disable(
@@ -244,13 +249,15 @@ pub(super) async fn disable(
     Ok(Json(Done {}))
 }
 
+/// Returns what keeps the key from working all the same.
 pub(crate) async fn set_key_enabled(
     state: &AppState,
     id: i64,
     enabled: bool,
     by: &'static str,
-) -> Result<(), ApiError> {
+) -> Result<Vec<String>, ApiError> {
     let store = state.store.clone();
+    let now = state.clock.now();
     finished(async move {
         if !store.set_key_enabled(id, enabled).await? {
             return Err(StoreError::NoSuchKey.into());
@@ -259,8 +266,9 @@ pub(crate) async fn set_key_enabled(
             tracing::info!(key_id = id, by, "key enabled");
         } else {
             tracing::info!(key_id = id, by, "key disabled");
+            return Ok(Vec::new());
         }
-        Ok(())
+        Ok(expiry_warning(&store, id, now).await)
     })
     .await
 }

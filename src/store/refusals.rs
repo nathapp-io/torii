@@ -26,6 +26,10 @@ impl Store {
         }
     }
 
+    pub(crate) async fn prune_refusals(&self, oldest: i64) -> Result<(), StoreError> {
+        self.add_refusals(Vec::new(), oldest).await
+    }
+
     pub(crate) async fn refusals_since(&self, hour: i64) -> Result<Vec<RefusalRow>, StoreError> {
         match &*self.backend {
             Backend::Sqlite(db) => db.refusals_since(hour).await,

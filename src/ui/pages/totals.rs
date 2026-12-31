@@ -8,10 +8,16 @@ use super::layout::View;
 use super::refusals::Refusals;
 use crate::admin::AccountInfo;
 use crate::limits::Window;
+use crate::ui::numbers::Numbers;
 
-pub(super) fn totals(view: &View, refused: &Refusals, accounts: Option<&[AccountInfo]>) -> Markup {
+pub(super) fn totals(
+    view: &View,
+    month: &Numbers,
+    refused: &Refusals,
+    accounts: Option<&[AccountInfo]>,
+) -> Markup {
     let today = view.numbers.total(Window::Day);
-    let month = view.numbers.total(Window::Month);
+    let month = month.total(Window::Month);
     let requests = today
         .as_ref()
         .map_or("-".to_string(), |total| count(total.requests as f64));

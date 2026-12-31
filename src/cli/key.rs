@@ -155,7 +155,8 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
             client.delete::<Done>(&format!("/keys/{id}")).await?;
         }
         KeyCommand::Enable { id } => {
-            client.post::<Done>(&format!("/keys/{id}/enable")).await?;
+            let target = format!("/keys/{id}/enable");
+            warn(&client.post::<Warnings>(&target).await?.warnings);
         }
         KeyCommand::Disable { id } => {
             client.post::<Done>(&format!("/keys/{id}/disable")).await?;
@@ -168,7 +169,8 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
         }
         KeyCommand::Parallel { id, cap } => {
             let target = format!("/keys/{id}/parallel");
-            client.send::<Done>(Method::PUT, &target, &cap).await?;
+            let set = client.send::<Done>(Method::PUT, &target, &cap).await;
+            set.map_err(super::older)?;
         }
         KeyCommand::Uncounted { id, setting } => {
             let target = format!("/keys/{id}/uncounted");

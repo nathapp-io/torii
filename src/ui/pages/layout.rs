@@ -57,13 +57,13 @@ impl Listed {
         app.numbers.numbers(&self.state, self.windows()).await
     }
 
-    /// `numbers`, with those of this month whether or not a limit counts in it.
-    pub async fn numbers_and_month(&self, app: &App) -> Arc<Numbers> {
-        let mut windows = self.windows();
-        if !windows.contains(&Window::Month) {
-            windows.push(Window::Month);
+    /// Those of this month. When no limit counts in it they are read apart, so
+    /// that a month that takes too long does not take the others with it.
+    pub async fn month(&self, app: &App) -> Arc<Numbers> {
+        match self.windows().contains(&Window::Month) {
+            true => self.numbers(app).await,
+            false => app.month.numbers(&self.state, vec![Window::Month]).await,
         }
-        app.numbers.numbers(&self.state, windows).await
     }
 
     /// `numbers` for a page that must not wait for them.

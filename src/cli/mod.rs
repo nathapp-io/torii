@@ -197,6 +197,14 @@ fn warn(warnings: &[String]) {
     }
 }
 
+/// What a gateway from before a command says of its route.
+fn older(error: ClientError) -> CliError {
+    match error {
+        ClientError::Refused(said) if said == "no such route" => CliError::OlderGateway,
+        other => other.into(),
+    }
+}
+
 /// The cap that `parallel` takes: a number, which the gateway judges, or
 /// `default` for the config's.
 fn cap(text: &str) -> Result<NewParallel, String> {

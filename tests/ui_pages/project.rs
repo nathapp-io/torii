@@ -232,6 +232,9 @@ async fn caps_of_their_own_are_shown_beside_the_limits() {
     store.set_key_parallel(two, Some(1)).await.unwrap();
     store.set_project_parallel("app", Some(20)).await.unwrap();
 
+    let home = browser.page("").await;
+    let app = row_of(&home, "app");
+    assert!(app.ends_with("at most 20 requests at a time"), "{app}");
     let body = browser.page("projects/app").await;
 
     let shared = text(between(&body, "<section class=\"shared\"", "</section>"));

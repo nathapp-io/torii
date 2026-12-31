@@ -1093,7 +1093,8 @@ and it works again. `key replace` keeps the expiry. A reply that is under way at
 that time goes on to its end.
 
 `key list` shows the expiry and when the key was last used: the time of its last
-request that was forwarded, `-` when there was none. The web UI also names, under
+request that was not refused, also if no account could answer it, and `-` when
+there was none. The web UI also names, under
 **Needs attention**, a key that has expired or will within 7 days, and one that
 was not used for 30 days.
 

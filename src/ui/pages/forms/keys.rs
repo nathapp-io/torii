@@ -269,10 +269,16 @@ async fn change(signed: SignedIn, app: App, path: Named, change: Change) -> Resp
             Err(error) => Err(error),
         },
         Change::Enable(enabled) => admin::set_key_enabled(state, key.id, enabled, BY_UI).await,
-        Change::Delete => admin::delete_key(state, key.id, BY_UI).await,
+        Change::Delete => admin::delete_key(state, key.id, BY_UI)
+            .await
+            .map(|()| Vec::new()),
     };
     match done {
-        Ok(()) => ctx.led_to(&back, vec![format!("The key {} is {what}.", key.label)]),
+        Ok(warnings) => {
+            let mut notices = vec![format!("The key {} is {what}.", key.label)];
+            notices.extend(warnings);
+            ctx.led_to(&back, notices)
+        }
         Err(error) if is_gone(&error, "key") => ctx.gone("key").await,
         Err(error) => ctx.not_done(Refusal::of(&error), &back).await,
     }
