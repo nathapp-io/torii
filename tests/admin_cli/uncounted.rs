@@ -120,6 +120,56 @@ async fn refuse_again_after_the_clock_moved_on_lets_a_stopped_key_go_on() {
     assert_eq!(proxy(&gateway, &key, "prov").await, 200);
 }
 
+/// Stop a project through one key and verify that both of its keys are refused.
+async fn stopped_project(upstream: &FakeUpstream, gateway: &TestGateway) -> [String; 2] {
+    ok(
+        gateway,
+        &["project", "create", "app", "--limit", "day:tokens=1000"],
+    )
+    .await;
+    let first = created(&ok(gateway, &["key", "create", "a", "--project", "app"]).await);
+    let second = created(&ok(gateway, &["key", "create", "b", "--project", "app"]).await);
+    ok(gateway, &["project", "uncounted", "app", "refuse"]).await;
+    uncounted_request(upstream, gateway, &first).await;
+    for key in [&first, &second] {
+        assert_eq!(proxy(gateway, key, "prov").await, 429);
+    }
+    [first, second]
+}
+
+/// Project recovery with `allow` releases every key, not just the offending key.
+#[tokio::test]
+async fn allow_lets_a_stopped_project_go_on() {
+    let (upstream, gateway) = ready().await;
+    let keys = stopped_project(&upstream, &gateway).await;
+
+    ok(&gateway, &["project", "uncounted", "app", "allow"]).await;
+
+    // Even further uncounted requests must no longer stop the project.
+    for key in &keys {
+        uncounted_request(&upstream, &gateway, key).await;
+    }
+    uncounted_request(&upstream, &gateway, &keys[0]).await;
+}
+
+/// Renewing `refuse` resets the project's timestamp without disabling refusal.
+#[tokio::test]
+async fn refuse_again_after_the_clock_moved_on_lets_a_stopped_project_go_on() {
+    let (upstream, gateway) = ready().await;
+    let keys = stopped_project(&upstream, &gateway).await;
+
+    // Stay inside the same day window so window expiry cannot mask a stale timestamp.
+    gateway.clock.advance(Duration::from_secs(1));
+    ok(&gateway, &["project", "uncounted", "app", "refuse"]).await;
+
+    for key in &keys {
+        answer(&upstream, 200, WITH_USAGE);
+        assert_eq!(proxy(&gateway, key, "prov").await, 200);
+    }
+    uncounted_request(&upstream, &gateway, &keys[0]).await;
+    assert_eq!(proxy(&gateway, &keys[1], "prov").await, 429);
+}
+
 /// AC-6: a project's setting shows in its last column, and warns when nothing
 /// counts toward it.
 #[tokio::test]
