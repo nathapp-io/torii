@@ -258,16 +258,17 @@ Deleting the account does not make the database work for such a version again:
 its row stays, marked deleted, and the kind is still `chatgpt`.
 
 A version from before this one does not start on a database in which
-`uncounted refuse` has ever been set on a key or project. Setting `allow` again
-does not remove this compatibility restriction. Before enabling `refuse`,
-replace **every older instance**, on every machine: an older instance already
-running does not recheck the database version and would let stopped keys go
-on. Keep a database copy from before enabling it if you need to roll back.
-Without ever setting `refuse`, this upgrade leaves the database compatible
+`uncounted refuse`, an expiry or a cap of its own has ever been set on a key or
+project. Taking them away again does not remove this compatibility restriction.
+Before the first of them is set, replace **every older instance**, on every
+machine: an older instance already running does not recheck the database version
+and would let stopped and expired keys go on. Keep a database copy from before
+if you need to roll back. Without ever setting one, this upgrade leaves the
+database compatible
 with the preceding version (subject to the other restrictions here).
 
 A version from before this one does not know that an account is deleted and,
-unless `refuse` has ever been set, starts on the database all the same. It lists
+unless one of these has ever been set, starts on the database all the same. It lists
 a deleted account as a disabled one without a secret, under its name followed
 by `#` and its id, such as
 `one#1`: it sends no request to it and refuses to enable it. Such an account
@@ -1044,8 +1045,11 @@ torii account delete 2        # for good; the name can be used again
 # The key is printed once. Only a hash of it is stored.
 torii key create nax --providers my-provider --limit day:requests=500
 torii key create ci           # --project NAME puts it in a project
+torii key create trial --expires 30d       # or up to a date: --expires 2027-03-01
 torii key list
 torii key edit 1 --label laptop    # also --project, --providers, --all-providers
+torii key edit 1 --expires 90d     # or --no-expiry
+torii key parallel 1 8        # its own cap on requests at a time; default: the config's
 torii key limit 1 day:requests=500 month:cost=20
 torii key limit 1             # no rules: clears the limits
 torii key uncounted 1 refuse  # stop on use a token or cost limit cannot count
@@ -1056,6 +1060,7 @@ torii key replace 1           # a new secret, printed once; the old one stops
 torii key delete 2            # for good
 
 torii status                  # each account, today's requests and tokens (UTC), live sessions
+torii refused --since 24h     # which keys were refused, why and how often
 torii usage --by key --since 24h   # key, project, provider, account, model or tag; <n>h or <n>d
 ```
 
@@ -1080,6 +1085,17 @@ they are about to change and ask. Anything but `y` or `yes` changes nothing and
 exits with 1. `--yes` skips the question. Nothing is asked when stdin is not a
 terminal, as in a cron job or a pipe; a script that you start from a terminal
 is asked, so give it `--yes`.
+
+A key with an expiry works up to that time and then gets the same 401 as an
+unknown one. Days count from now, and a date means its first moment in UTC. The
+key stays, with its label and limits: give it a later expiry, or `--no-expiry`,
+and it works again. `key replace` keeps the expiry. A reply that is under way at
+that time goes on to its end.
+
+`key list` shows the expiry and when the key was last used: the time of its last
+request that was forwarded, `-` when there was none. The web UI also names, under
+**Needs attention**, a key that has expired or will within 7 days, and one that
+was not used for 30 days.
 
 Account names, key labels and project names are 1 to 64 of `a-z 0-9 . _ -`; a
 project name starts with a letter or digit. Changes take effect at once. An
@@ -1419,6 +1435,10 @@ however that comes. One more is answered 429 with `retry-after: 1` and is not
 counted anywhere else. The place is taken before the limits above are checked, so
 the cap also bounds how far requests at the same moment can overshoot them.
 
+`torii key parallel <id> <n>` and `torii project parallel <name> <n>` set a cap for
+that key or project, which holds in place of the config's, be it higher or lower;
+`default` goes back. It holds from the next request on, without a reload.
+
 `torii reload` applies a new cap to the requests that come next and ends none that
 is under way. Each of several instances counts its own requests, so a key can have
 as many times the cap as there are instances.
@@ -1540,7 +1560,7 @@ of `127.0.0.1` and sign in again.
 
 | Page | What it does |
 |---|---|
-| All projects | what needs attention, such as reached limits, uncounted stops and accounts that cannot be used; each project with its keys, requests today and shared limits; makes a project |
+| All projects | the requests, refusals and cost of today, and the accounts that are ready; what needs attention, such as reached limits, uncounted stops, expired and unused keys, many unknown keys and accounts that cannot be used; each project with its keys, requests today and shared limits; makes a project |
 | A project | its shared limits, keys, uncounted setting and stops with recovery commands, and usage by model; edits, disables, enables and deletes it; makes, edits, replaces, disables, enables and deletes keys |
 | Accounts | each account's state and use today; orders, disables, enables and deletes them |
 | Usage | a chart of requests, tokens or cost, and totals, for 24 hours, 7 or 30 days, by project, key, provider, account, model or tag |
@@ -1570,12 +1590,13 @@ database, last):
   slashes or over-encoded characters, doubled slashes or backslashes: 400;
 - a gateway key in the query string, or in a header that would be forwarded:
   400;
-- a missing, unknown, disabled or deleted key, or one of a disabled project:
-  401. What does not have the form of a gateway key is refused without a look
+- a missing, unknown, disabled, expired or deleted key, or one of a disabled
+  project: 401. What does not have the form of a gateway key is refused without a look
   at the database, so also while that cannot be reached;
 - a provider that the key or its project does not allow, or a path that the
   provider's `allow_paths` does not: 403; an unknown provider: 404;
-- more requests at a time than `[load]` allows: 429, with `retry-after: 1`;
+- more requests at a time than `[load]`, or the key's or project's own cap,
+  allows: 429, with `retry-after: 1`;
 - a reached limit, or a key or project stopped by uncounted use with `refuse`:
   429, with `retry-after` until its window ends;
 - a database that cannot be reached or used, so that a key, a limit or an
@@ -1585,6 +1606,24 @@ database, last):
 Such an answer is sent at once. When the key was a good one, torii goes on taking
 the body and drops it, so that a caller that is still sending gets to read the
 answer: for up to 10 seconds and 32 MB, and until it pauses for half a second.
+
+None of these leaves a row in the usage reports. All but those of the gateway's
+own database trouble are counted by the hour, and `torii refused` lists them:
+
+| Reason | What it was |
+|---|---|
+| `unknown_key` | no key, or none that torii knows; all of them together, under `-` |
+| `disabled` | the key or its project is disabled |
+| `expired` | the key's expiry has passed |
+| `forbidden` | a provider or a path that the key may not use |
+| `limit` | a limit of the key or its project was reached |
+| `uncounted` | the key or its project was stopped by uncounted use |
+| `parallel` | too many requests at a time |
+| `invalid` | a method, path or header that is never forwarded, or no such provider |
+
+The counts are stored once a minute and at a stop, so a crash can lose the last
+minute's, and are kept for 90 days. Of several instances, the list holds what the
+others have stored.
 
 After 5 bad keys from one address within 60 seconds, each further one from that
 address waits 1 second for its 401, until 60 seconds pass without one. A valid

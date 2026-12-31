@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A key can expire: `--expires 30d` or `--expires 2027-03-01` on `torii key create`
+  and `torii key edit`, `--no-expiry` to take it away, and a date in the web UI's
+  forms. `torii key list` and the web UI show it, and when a key was last used.
+- Refused requests are counted by the hour, key and reason. `torii refused` lists
+  them, and the web UI shows those of today.
+- The first page of the web UI starts with the requests, refusals and cost of
+  today and the accounts that are ready, and names keys that expired, soon will,
+  or were not used for 30 days.
+- `torii key parallel` and `torii project parallel` give a key or a project a cap
+  of its own on requests at a time, in place of the one in `[load]`.
+- `torii key list` has the new columns `PARALLEL`, `EXPIRES` and `LAST_USED`, and
+  `torii project list` has `PARALLEL`. Replace every older instance before the
+  first expiry or cap of its own is set; from then on an older version does not
+  start on the database.
 - `allow_paths` holds the gateway keys to some paths of a provider, such as
   `["inference", "POST v1/audio"]`. Without it a key reaches every path, as
   before, and torii says so at start and at `torii reload`.
