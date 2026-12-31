@@ -1,0 +1,46 @@
+# Small updates come as one pull request a month for each kind.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+    groups:
+      small:
+        update-types: [minor, patch]
+    ignore:
+      # Pinned in Cargo.toml, which says why.
+      - dependency-name: sqlx
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+    groups:
+      small:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+    ignore:
+      # Raised by hand, together with rust-toolchain.toml.
+      - dependency-name: rust
+
+  - package-ecosystem: docker-compose
+    directory: /deploy/compose
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+    ignore:
+      # A new major version cannot read the data of the old one.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
