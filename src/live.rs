@@ -181,6 +181,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         listen: _,
         ui: _,
         stop: old_stop,
+        load: old_load,
         trusted_proxies: old_proxies,
         chatgpt: old_chatgpt,
         providers: old,
@@ -189,6 +190,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         listen: _,
         ui: _,
         stop: new_stop,
+        load: new_load,
         trusted_proxies: new_proxies,
         chatgpt: new_chatgpt,
         providers: new,
@@ -205,6 +207,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
     });
     let settings = [
         ("stop", old_stop != new_stop),
+        ("load", old_load != new_load),
         ("trusted_proxies", old_proxies != new_proxies),
         ("chatgpt", old_chatgpt != new_chatgpt),
     ];
@@ -227,6 +230,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         idle_timeout_secs,
         user_agent,
         prices,
+        allow_paths,
         // No setting of the operator's.
         built_in: _,
     } = old;
@@ -240,6 +244,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         ),
         ("user_agent", *user_agent != new.user_agent),
         ("prices", *prices != new.prices),
+        ("allow_paths", *allow_paths != new.allow_paths),
     ];
     listed(settings)
 }

@@ -15,11 +15,15 @@ use url::{Host, Url};
 use crate::wire::Wire;
 
 mod chatgpt;
+mod load;
+mod paths;
 mod price;
 mod proxies;
 mod stop;
 mod ui;
 pub use chatgpt::{CODEX_CLIENT_ID, ChatGptConfig};
+pub use load::LoadConfig;
+pub use paths::AllowPaths;
 pub use price::{Price, Tier};
 pub use proxies::TrustedProxies;
 pub use stop::StopConfig;
@@ -53,7 +57,7 @@ pub enum ConfigError {
     #[error("invalid config: `ui.listen` and `listen` must use different ports")]
     UiPort,
     #[error("invalid config: `{0}` must be {1}")]
-    Stop(&'static str, &'static str),
+    Range(&'static str, &'static str),
     #[error("invalid config: `trusted_proxies` must be addresses or networks, no host bits set")]
     TrustedProxies,
     #[error("invalid config: `{0}` {1}")]
@@ -96,6 +100,7 @@ pub struct ProviderConfig {
     /// Sent upstream in place of the caller's `user-agent`.
     pub user_agent: Option<HeaderValue>,
     pub prices: HashMap<String, Price>,
+    pub allow_paths: AllowPaths,
     /// Not from the file: a provider torii has without being told.
     pub built_in: bool,
 }
@@ -105,6 +110,7 @@ pub struct Config {
     pub listen: SocketAddr,
     pub ui: UiConfig,
     pub stop: StopConfig,
+    pub load: LoadConfig,
     pub trusted_proxies: TrustedProxies,
     pub chatgpt: ChatGptConfig,
     pub providers: BTreeMap<String, ProviderConfig>,
@@ -117,6 +123,7 @@ struct RawConfig {
     #[serde(default)]
     ui: ui::RawUi,
     stop: Option<stop::RawStop>,
+    load: Option<load::RawLoad>,
     trusted_proxies: Option<Vec<String>>,
     chatgpt: Option<chatgpt::RawChatGpt>,
     #[serde(default)]
@@ -135,6 +142,7 @@ struct RawProvider {
     allow_insecure_http: bool,
     #[serde(default)]
     prices: HashMap<String, Price>,
+    allow_paths: Option<Vec<String>>,
 }
 
 impl Config {
@@ -150,6 +158,7 @@ impl Config {
         };
         let ui = ui::read(raw.ui, listen)?;
         let stop = stop::read(raw.stop)?;
+        let load = load::read(raw.load)?;
         let trusted_proxies = proxies::read(raw.trusted_proxies)?;
         let chatgpt = chatgpt::read(raw.chatgpt)?;
         let mut providers: BTreeMap<_, _> = raw
@@ -165,6 +174,7 @@ impl Config {
             listen,
             ui,
             stop,
+            load,
             trusted_proxies,
             chatgpt,
             providers,
@@ -288,6 +298,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
             })
         })
         .transpose()?;
+    let allow_paths = paths::read(raw.allow_paths).map_err(|why| invalid("allow_paths", why))?;
     Ok(ProviderConfig {
         id,
         base_url,
@@ -296,6 +307,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         idle_timeout_secs: raw.idle_timeout_secs.unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS),
         user_agent,
         prices: raw.prices,
+        allow_paths,
         built_in: false,
     })
 }

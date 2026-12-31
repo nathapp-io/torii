@@ -1,0 +1,115 @@
+//! Which paths of a provider a gateway key reaches. An account's secret opens
+//! all of them, and most have nothing to do with running a model.
+
+use axum::http::Method;
+
+use crate::proxy::FORWARDED_METHODS;
+use crate::proxy::forward::normalise_rest;
+
+/// The word for the calls in `INFERENCE`.
+const INFERENCE_WORD: &str = "inference";
+
+/// What a path ends in, whatever comes before: a base URL may leave a version
+/// or a route of the provider's own to the caller.
+const INFERENCE: [(Method, &str); 7] = [
+    (Method::POST, "messages"),
+    (Method::POST, "messages/count_tokens"),
+    (Method::POST, "chat/completions"),
+    (Method::POST, "responses"),
+    (Method::POST, "responses/input_tokens"),
+    (Method::POST, "embeddings"),
+    (Method::GET, "models"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Allowed {
+    Inference,
+    /// A path and what is below it, for one method or for all.
+    Under {
+        method: Option<Method>,
+        path: String,
+    },
+}
+
+/// The `allow_paths` of a provider. The default allows every path.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct AllowPaths(Option<Vec<Allowed>>);
+
+impl AllowPaths {
+    /// Whether the setting is absent.
+    pub fn is_every(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// Whether `rest`, the path after the provider id as `normalise_rest`
+    /// accepts it, may be called. It is compared as it is written: what is
+    /// spelled in another way is not allowed.
+    pub fn allows(&self, method: &Method, rest: &str) -> bool {
+        let Some(allowed) = &self.0 else {
+            return true;
+        };
+        let rest = rest.trim_end_matches('/');
+        allowed.iter().any(|entry| match entry {
+            Allowed::Inference => INFERENCE
+                .iter()
+                .any(|(of, end)| of == method && ends_in(rest, end)),
+            Allowed::Under { method: of, path } => {
+                of.as_ref().is_none_or(|of| of == method) && is_under(rest, path)
+            }
+        })
+    }
+}
+
+/// Both compare whole segments.
+fn ends_in(path: &str, end: &str) -> bool {
+    path.strip_suffix(end)
+        .is_some_and(|before| before.is_empty() || before.ends_with('/'))
+}
+
+fn is_under(path: &str, above: &str) -> bool {
+    path.strip_prefix(above)
+        .is_some_and(|below| below.is_empty() || below.starts_with('/'))
+}
+
+/// The setting as the file spells it. The error is the reason, without the
+/// value.
+pub(super) fn read(raw: Option<Vec<String>>) -> Result<AllowPaths, &'static str> {
+    let Some(raw) = raw else {
+        return Ok(AllowPaths(None));
+    };
+    if raw.is_empty() {
+        return Err("must name at least one path; leave it out to allow every path");
+    }
+    let entries: Option<Vec<Allowed>> = raw.iter().map(|entry| allowed(entry)).collect();
+    entries.map(|entries| AllowPaths(Some(entries))).ok_or(
+        "must hold `inference` or paths such as v1/audio, each with a method such as POST \
+         and a space before it if only that one is allowed",
+    )
+}
+
+fn allowed(entry: &str) -> Option<Allowed> {
+    if entry == INFERENCE_WORD {
+        return Some(Allowed::Inference);
+    }
+    let (method, path) = match entry.split_once(' ') {
+        None => (None, entry),
+        Some((name, path)) => {
+            let known = FORWARDED_METHODS.iter().find(|of| of.as_str() == name)?;
+            (Some(known.clone()), path)
+        }
+    };
+    // Written with a slash at either end or without.
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    // A method alone would read as a path that no provider has.
+    let is_method = FORWARDED_METHODS.iter().any(|of| of.as_str() == path);
+    let written = path.bytes().all(|b| b.is_ascii_graphic()) && !path.contains(['?', '#']);
+    if path.is_empty() || is_method || !written {
+        return None;
+    }
+    let path = normalise_rest(path).ok()?;
+    Some(Allowed::Under { method, path })
+}
+
+#[cfg(test)]
+mod tests;

@@ -585,3 +585,29 @@ fn a_tier_without_a_cache_price_the_model_has_is_refused() {
         Config::parse(&price(&format!(", {field} = 0.0"))).unwrap();
     }
 }
+
+#[test]
+fn allowed_paths_and_load_are_read_from_the_file() {
+    let text = "[load]\nparallel_per_key = 8\n".to_string()
+        + &provider("allow_paths = [\"inference\", \"POST v1/audio\"]");
+
+    let config = Config::parse(&text).unwrap();
+
+    assert_eq!(config.load.parallel_per_key, Some(8));
+    let paths = &config.providers["p"].allow_paths;
+    assert!(paths.allows(&axum::http::Method::POST, "v1/audio/speech"));
+    assert!(!paths.allows(&axum::http::Method::GET, "v1/files"));
+    assert!(config.providers["openai-codex"].allow_paths.is_every());
+}
+
+#[test]
+fn a_bad_path_or_load_is_named_without_its_value() {
+    let path = error_of(&provider("allow_paths = [\"v1/zz-marker?x\"]"));
+    assert!(path.contains("provider `p`: `allow_paths`"), "{path}");
+    assert!(!path.contains("zz-marker"), "{path}");
+    let kind = error_of(&provider("allow_paths = \"zz-marker\""));
+    assert!(!kind.contains("zz-marker"), "{kind}");
+    let load = error_of("[load]\nparallel_per_key = 987654\n");
+    assert!(load.contains("load.parallel_per_key"), "{load}");
+    assert!(!load.contains("987654"), "{load}");
+}

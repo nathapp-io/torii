@@ -47,7 +47,7 @@ const CODEX_PREFIX: &str = "/backend-api/codex/";
 const TAG_HEADER: &str = "x-torii-tag";
 const KEY_MARKER: &str = "torii_";
 /// Compared exactly: method names are case-sensitive.
-const FORWARDED_METHODS: [Method; 7] = [
+pub(crate) const FORWARDED_METHODS: [Method; 7] = [
     Method::GET,
     Method::POST,
     Method::PUT,
