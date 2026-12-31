@@ -2,7 +2,7 @@
 
 use clap::Args;
 
-use super::output::Format;
+use super::output::{Format, print};
 use super::{CliError, older, table};
 use crate::admin::RefusedRow;
 use crate::admin::client::Client;
@@ -40,7 +40,7 @@ pub(super) async fn run(args: RefusedArgs, client: &Client) -> Result<(), CliErr
         .collect();
     let header = ["KEY", "REASON", "COUNT", "LAST_HOUR"];
     let none = "no request was refused in that time";
-    print!("{}", table(header, &rows, none));
+    print(&table(header, &rows, none))?;
     Ok(())
 }
 

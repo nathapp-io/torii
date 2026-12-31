@@ -2,7 +2,7 @@
 
 use clap::Args;
 
-use super::output::Format;
+use super::output::{Format, print};
 use super::{CliError, older, table};
 use crate::admin::RequestInfo;
 use crate::admin::client::Client;
@@ -64,7 +64,7 @@ pub(super) async fn run(args: RequestsArgs, client: &Client) -> Result<(), CliEr
     ];
     let none = "there is no such request in that time; those that torii refused itself are in \
                 `torii refused`";
-    print!("{}", table(header, &rows, none));
+    print(&table(header, &rows, none))?;
     Ok(())
 }
 

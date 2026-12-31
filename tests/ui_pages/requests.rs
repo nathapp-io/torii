@@ -168,8 +168,10 @@ async fn the_page_needs_a_session() {
     let browser = Browser::open().await;
     let target = format!("{}requests", browser.session.path);
 
+    let signed_in = browser.page("requests").await;
     let reply = browser.ui.get(&target, None).await;
 
-    assert_ne!(reply.status, 200);
+    assert!(signed_in.contains("<h1>Requests"), "{signed_in}");
+    assert_eq!(reply.status, 401);
     assert!(!reply.body.contains("<h1>Requests"), "{}", reply.body);
 }

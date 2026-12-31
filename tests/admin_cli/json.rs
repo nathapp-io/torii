@@ -81,6 +81,52 @@ async fn a_note_does_not_go_between_the_json() {
     assert_eq!(ran.stdout.trim(), "[]");
 }
 
+/// Whoever reads the output may have had enough, as `head` does.
+#[tokio::test]
+async fn a_reader_that_leaves_early_is_no_failure() {
+    let (_upstream, gateway) = setup().await;
+    gateway.key("voice").await;
+
+    for args in [&["key", "list"][..], &["key", "list", "--json"]] {
+        let home = gateway.home.path().to_path_buf();
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let ran = tokio::task::spawn_blocking(move || {
+            let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_torii"))
+                .args(args)
+                .env("TORII_HOME", home)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            drop(child.stdout.take());
+            child.wait_with_output().unwrap()
+        });
+        let ran = ran.await.unwrap();
+
+        assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
+        assert_eq!(ran.status.code(), Some(0));
+    }
+}
+
+/// Some terminals take one of them for the start of a command.
+#[tokio::test]
+async fn no_control_character_of_a_provider_is_printed_as_it_is() {
+    let (upstream, gateway) = setup().await;
+    gateway.account("prov", "one", "sk-one").await;
+    let key = gateway.key("voice").await;
+    let model = "m\u{9b}31m\u{7f}";
+    let reply = json!({"model": model, "usage": {"input_tokens": 1, "output_tokens": 1}});
+    answer(&upstream, 200, &reply.to_string());
+    assert_eq!(proxy(&gateway, &key, "prov").await, 200);
+
+    let ran = ok(&gateway, &["requests", "--json"]).await;
+
+    let text = ran.stdout.replace('\n', "");
+    assert!(!text.contains(char::is_control), "{text:?}");
+    let listed: Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(listed[0]["model"], model);
+}
+
 /// The answer is printed also when the account does not work.
 #[tokio::test]
 async fn an_account_test_prints_its_answer_and_fails_as_without_json() {

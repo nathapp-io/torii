@@ -75,6 +75,8 @@ pub enum CliError {
     TestFailed(String),
     #[error("the reply cannot be written as JSON")]
     Json,
+    #[error("cannot write to stdout")]
+    Stdout,
     #[error("nothing was changed")]
     Declined,
     #[error("the sign-in was refused in the browser")]

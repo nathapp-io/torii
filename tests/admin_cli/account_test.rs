@@ -203,9 +203,10 @@ async fn the_credential_goes_where_the_provider_takes_it() {
 
 #[tokio::test]
 async fn no_row_is_written_to_the_ledger() {
-    let (_upstream, gateway) = testable("").await;
+    let (upstream, gateway) = testable("").await;
 
-    test(&gateway).await;
+    assert_eq!(test(&gateway).await.code, Some(0));
+    assert_eq!(upstream.seen().len(), 1);
 
     let since = std::time::UNIX_EPOCH;
     let used = gateway.store.report(GroupBy::Provider, since).await;
@@ -221,8 +222,42 @@ async fn the_route_names_what_came_of_it() {
 
     let mut body: Value = serde_json::from_str(&body).unwrap();
     assert!(body["latency_ms"].take().is_u64(), "{body}");
-    let expected = json!({"status": 429, "latency_ms": null, "verdict": "out_of_quota"});
+    let expected = json!({
+        "status": 429, "latency_ms": null, "verdict": "out_of_quota",
+        "sent_in": "authorization", "mirrored": true,
+    });
     assert_eq!((status, body), (200, expected));
+}
+
+/// With `mirror` a good secret in the wrong header would else look bad.
+#[tokio::test]
+async fn a_refusal_names_the_header_that_the_secret_was_sent_in() {
+    for (more, header) in [
+        ("", "authorization"),
+        ("auth = \"x-api-key\"\n", "x-api-key"),
+    ] {
+        let (upstream, gateway) = testable(more).await;
+        answer(&upstream, 401, "");
+
+        let said = test(&gateway).await.stderr;
+
+        let expected = format!("its secret, sent in `{header}`, was refused");
+        assert!(said.contains(&expected), "{said}");
+        // Only there is it torii that chose the header.
+        assert_eq!(said.contains("set `auth`"), more.is_empty(), "{said}");
+    }
+}
+
+/// Any answer would read as a good secret.
+#[tokio::test]
+async fn an_account_whose_secret_is_never_sent_is_not_tested() {
+    let (upstream, gateway) = testable("auth = \"none\"\n").await;
+
+    let ran = test(&gateway).await;
+
+    assert_eq!(ran.code, Some(1));
+    assert!(ran.stderr.contains("no secret is sent"), "{}", ran.stderr);
+    assert!(upstream.seen().is_empty());
 }
 
 /// A secret pasted where the id belongs.

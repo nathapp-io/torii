@@ -3,7 +3,7 @@
 use clap::{ArgGroup, Subcommand};
 use hyper::Method;
 
-use super::output::Format;
+use super::output::{Format, print};
 use super::{
     CliError, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
 };
@@ -168,6 +168,6 @@ async fn list(format: &Format, client: &Client) -> Result<(), CliError> {
         "UNCOUNTED",
         "PARALLEL",
     ];
-    print!("{}", table(header, &rows, "there are no projects"));
+    print(&table(header, &rows, "there are no projects"))?;
     Ok(())
 }

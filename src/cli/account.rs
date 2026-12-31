@@ -5,7 +5,7 @@ use std::io::{BufRead, IsTerminal};
 use clap::Subcommand;
 use hyper::Method;
 
-use super::output::Format;
+use super::output::{Format, print};
 use super::{CliError, ask, older, table};
 use crate::admin::client::Client;
 use crate::admin::{AccountInfo, Done, NewAccount, NewOrder, NewSecret, Tested, Verdict};
@@ -144,14 +144,18 @@ async fn test(client: &Client, id: i64, format: &Format) -> Result<(), CliError>
             }
             return Ok(());
         }
-        Verdict::Refused => "its secret was refused",
-        Verdict::OutOfQuota => "it is out of quota",
-        Verdict::Unexpected => "unexpected answer",
-        Verdict::NotReached => "the provider was not reached",
+        Verdict::Refused => format!("its secret, sent in `{}`, was refused", tested.sent_in),
+        Verdict::OutOfQuota => "it is out of quota".to_string(),
+        Verdict::Unexpected => "unexpected answer".to_string(),
+        Verdict::NotReached => "the provider was not reached".to_string(),
     };
-    Err(CliError::TestFailed(format!(
-        "account {id}: {what}: {came}"
-    )))
+    // A good secret in a header that the provider does not read looks bad.
+    let hint = match tested.verdict == Verdict::Refused && tested.mirrored {
+        true => "\nif the provider reads its key from another header, set `auth` in the config",
+        false => "",
+    };
+    let said = format!("account {id}: {what}: {came}{hint}");
+    Err(CliError::TestFailed(said))
 }
 
 /// The account as a question names it. One that is not there is left for the
@@ -189,7 +193,7 @@ async fn list(format: &Format, client: &Client) -> Result<(), CliError> {
     }
     let rows: Vec<_> = accounts.into_iter().map(cells).collect();
     let header = ["ID", "PROVIDER", "NAME", "STATE", "UNTIL", "REASON"];
-    print!("{}", table(header, &rows, "there are no accounts"));
+    print(&table(header, &rows, "there are no accounts"))?;
     Ok(())
 }
 

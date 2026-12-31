@@ -91,6 +91,14 @@ async fn a_cut_reply_is_marked_and_counts_as_failed() {
         .header("x-api-key", &key)
         .body("{}");
     let _ = sent.send().await.unwrap().bytes().await;
+    // It is recorded when the gateway lets go of it, which may be later.
+    let recorded = async {
+        while !ok(&gateway, &["requests"]).await.stdout.contains("cut") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let recorded = tokio::time::timeout(Duration::from_secs(20), recorded).await;
+    recorded.expect("the cut reply is not listed");
     gateway.store.record(request(&gateway, 1, HOUR));
     gateway.store.record(LedgerRow {
         status: 503,

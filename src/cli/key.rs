@@ -3,7 +3,7 @@
 use clap::{ArgGroup, Subcommand};
 use hyper::Method;
 
-use super::output::Format;
+use super::output::{Format, print};
 use super::{
     CliError, ask, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
 };
@@ -240,6 +240,6 @@ async fn list(format: &Format, client: &Client) -> Result<(), CliError> {
         "EXPIRES",
         "LAST_USED",
     ];
-    print!("{}", table(header, &rows, "there are no keys"));
+    print(&table(header, &rows, "there are no keys"))?;
     Ok(())
 }

@@ -1694,8 +1694,10 @@ an account or has it rest. A disabled account can be tested and stays disabled. 
 request is not in the ledger, and counts toward no limit.
 
 With `auth = "mirror"` there is no caller whose header the secret could follow: it goes
-as `Authorization: Bearer`, or as `x-api-key` when `wire` is `anthropic-messages`. A
-ChatGPT sign-in cannot be tested. A version from before this setting does not start
+as `Authorization: Bearer`, or as `x-api-key` when `wire` is `anthropic-messages`. If the
+provider reads another header, a good secret is refused, so set `auth`; the answer names
+the header that was used. A ChatGPT sign-in cannot be tested, nor an account of a provider
+with `auth = "none"`. A version from before this setting does not start
 with it in the config.
 
 ## Listings for scripts

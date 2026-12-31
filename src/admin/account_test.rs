@@ -29,6 +29,8 @@ const NOT_SET: &str = "the provider has no `test_path` in the config: set it to 
                        good key and costs nothing, such as v1/models";
 const SIGN_IN: &str = "a ChatGPT sign-in cannot be tested; `torii account list` shows whether it \
                        has ended";
+const NO_AUTH: &str =
+    "no secret is sent to a provider with `auth` = \"none\", so there is nothing to test";
 const MOVED: &str = "the config or the account was just changed; try again";
 const UNUSABLE: &str = "the stored secret is not usable as a header value";
 
@@ -59,6 +61,10 @@ pub struct Tested {
     pub status: Option<u16>,
     pub latency_ms: u64,
     pub verdict: Verdict,
+    /// The header that the secret was sent in.
+    pub sent_in: String,
+    /// Whether torii chose that header, as `auth` leaves it to the caller.
+    pub mirrored: bool,
 }
 
 /// Also of a disabled account, which stays so. Only a good answer changes
@@ -80,6 +86,9 @@ pub(super) async fn test(
     if provider.auth == AuthStyle::ChatGpt {
         return Err(ApiError::invalid(SIGN_IN));
     }
+    if provider.auth == AuthStyle::None {
+        return Err(ApiError::invalid(NO_AUTH));
+    }
     let Some(test_path) = &provider.test_path else {
         return Err(ApiError::conflict(NOT_SET));
     };
@@ -94,7 +103,8 @@ pub(super) async fn test(
     }
     let secret = state.master.open(&sealed).ok();
     let secret = secret.ok_or_else(|| ApiError::conflict(UNREADABLE))?;
-    let headers = headers(provider, secret).ok_or_else(|| ApiError::conflict(UNUSABLE))?;
+    let (headers, sent_in) =
+        headers(provider, secret).ok_or_else(|| ApiError::conflict(UNUSABLE))?;
 
     let request = state
         .http
@@ -119,11 +129,14 @@ pub(super) async fn test(
         status,
         latency_ms,
         verdict,
+        sent_in,
+        mirrored: provider.auth == AuthStyle::Mirror,
     }))
 }
 
-/// `None` when the secret cannot be sent.
-fn headers(provider: &ProviderConfig, secret: Vec<u8>) -> Option<HeaderMap> {
+/// The headers to send, and the name of the one with the secret; `None` when
+/// it cannot be sent.
+fn headers(provider: &ProviderConfig, secret: Vec<u8>) -> Option<(HeaderMap, String)> {
     let anthropic = provider.wire == WireSetting::Fixed(Wire::AnthropicMessages);
     // `mirror` follows the caller's header, and here is no caller.
     let as_caller = match anthropic {
@@ -133,7 +146,8 @@ fn headers(provider: &ProviderConfig, secret: Vec<u8>) -> Option<HeaderMap> {
     let mut headers = HeaderMap::new();
     let secret = String::from_utf8(secret).ok()?;
     apply_credential(&mut headers, &provider.auth, as_caller, &secret).ok()?;
-    if headers.contains_key("x-api-key") {
+    let sent_in = headers.keys().next()?.to_string();
+    if sent_in == "x-api-key" {
         // That API answers nothing without it; others do not know it.
         let version = HeaderValue::from_static("2023-06-01");
         headers.insert("anthropic-version", version);
@@ -141,5 +155,5 @@ fn headers(provider: &ProviderConfig, secret: Vec<u8>) -> Option<HeaderMap> {
     if let Some(agent) = &provider.user_agent {
         headers.insert(USER_AGENT, agent.clone());
     }
-    Some(headers)
+    Some((headers, sent_in))
 }

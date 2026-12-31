@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use clap::Args;
 
-use super::output::Format;
+use super::output::{Format, print};
 use super::{CliError, account, table};
 use crate::admin::client::Client;
 use crate::admin::report::{DAY_SECS, Kept, span};
@@ -42,7 +42,7 @@ pub(super) async fn status(format: &Format, client: &Client) -> Result<(), CliEr
     let header = [
         "ID", "PROVIDER", "NAME", "STATE", "UNTIL", "REASON", "REQUESTS", "TOKENS", "SESSIONS",
     ];
-    print!("{}", table(header, &rows, "there are no accounts"));
+    print(&table(header, &rows, "there are no accounts"))?;
     Ok(())
 }
 
@@ -53,7 +53,7 @@ pub(super) async fn usage(args: UsageArgs, client: &Client) -> Result<(), CliErr
         .finish();
     let usage: Vec<UsageRow> = client.get_report(&format!("/usage?{query}")).await?;
     if !args.format.printed(&usage)? {
-        print!("{}", usage_table(&args.by, usage));
+        print(&usage_table(&args.by, usage))?;
     }
     // An older gateway does not know the route, and keeps all.
     if let Ok(Kept { days: Some(days) }) = client.get("/usage/kept").await
