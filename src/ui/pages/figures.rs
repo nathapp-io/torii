@@ -30,7 +30,7 @@ pub(super) fn count(value: f64) -> String {
 
 /// A sum of dollars. Less than a cent keeps its digits, so that it does not
 /// read as nothing.
-fn money(value: f64) -> String {
+pub(super) fn money(value: f64) -> String {
     match value {
         v if v > 0.0 && v < 0.01 => format!("${v:.4}"),
         v if v.fract() == 0.0 => format!("${}", count(v)),

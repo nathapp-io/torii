@@ -17,6 +17,8 @@ mod expiry;
 mod lists;
 #[path = "ui_pages/project.rs"]
 mod project;
+#[path = "ui_pages/requests.rs"]
+mod requests;
 #[path = "ui_pages/stopped.rs"]
 mod stopped;
 #[path = "ui_pages/totals.rs"]

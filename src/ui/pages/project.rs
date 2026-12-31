@@ -78,7 +78,7 @@ pub(in crate::ui) async fn one(
     page(&view, &project.name, body).into_response()
 }
 
-async fn unknown(signed: &SignedIn, app: &App, listed: &Listed) -> Response {
+pub(super) async fn unknown(signed: &SignedIn, app: &App, listed: &Listed) -> Response {
     let numbers = listed.numbers(app).await;
     let view = View::new(signed, listed, &numbers, Current::Nothing);
     let body = html! {
@@ -120,6 +120,9 @@ fn body(
             div class="heading" {
                 h2 { "Usage by model" }
                 (choice("Time range", range.value, &ranges))
+            }
+            p {
+                a href={ (base) "/requests?project=" (project.name) } { "Single requests of this project" }
             }
             @match &models {
                 Ok(history) => {

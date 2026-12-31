@@ -1,6 +1,7 @@
 //! Tables and the links that choose what one shows.
 
 use std::cmp::Reverse;
+use std::time::Duration;
 
 use maud::{Html as Markup, html};
 
@@ -11,7 +12,7 @@ use crate::cost::Cost;
 use crate::store::Step;
 
 /// The columns that hold counts, which line up on the right.
-const COUNTS: [&str; 8] = [
+const COUNTS: [&str; 9] = [
     "Keys",
     "Today",
     "Requests",
@@ -20,6 +21,7 @@ const COUNTS: [&str; 8] = [
     "Tokens today",
     "Cost",
     "Unknown usage",
+    "Took",
 ];
 
 /// The column that holds a row's links and buttons.
@@ -222,6 +224,12 @@ pub(super) struct Range {
     pub steps: u32,
     /// Which bars of the chart have room for their name.
     pub named_every: usize,
+}
+
+impl Range {
+    pub fn span(&self) -> Duration {
+        self.step.length() * self.steps
+    }
 }
 
 const fn of(

@@ -49,6 +49,7 @@ pub use refusals::RefusedRow;
 pub(crate) use refusals::refused_since;
 pub(crate) use report::{GroupHistory, History, usage_history, used_today};
 pub use requests::RequestInfo;
+pub(crate) use requests::requests;
 pub use ui::UiCode;
 pub(crate) use uncounted::stopped;
 pub use uncounted::{NewUncounted, Uncounted};
