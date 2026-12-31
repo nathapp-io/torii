@@ -2,7 +2,7 @@
 //! is made under another name and gets its own only when it is whole.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -43,6 +43,8 @@ pub struct Backup {
     /// The older ones that were deleted, and how many could not be.
     pub dropped: Vec<PathBuf>,
     pub stuck: usize,
+    /// Whether others may write to the folder, so that nothing was deleted.
+    pub shared: bool,
 }
 
 /// Makes a folder in `into`, named by the time `now`, with the database, the
@@ -73,7 +75,6 @@ pub fn backup(
     if dir.symlink_metadata().is_ok() {
         bail!("{} is there already", dir.display());
     }
-    drop_cut_short(into, now);
     let work = into.join(format!(
         ".{}{WORK}{:032x}",
         name_at(now),
@@ -93,15 +94,20 @@ pub fn backup(
         }
     };
     sync(into)?;
+    let shared = is_shared(into, &dir)?;
+    if !shared {
+        drop_cut_short(into, now);
+    }
     let (dropped, stuck) = match options.keep {
-        Some(keep) => drop_older(into, &dir, keep)?,
-        None => (Vec::new(), 0),
+        Some(keep) if !shared => drop_older(into, &dir, keep)?,
+        _ => (Vec::new(), 0),
     };
     Ok(Backup {
         dir,
         config,
         dropped,
         stuck,
+        shared,
     })
 }
 
@@ -164,8 +170,19 @@ fn drop_older(into: &Path, new: &Path, keep: u32) -> anyhow::Result<(Vec<PathBuf
     Ok((dropped, stuck))
 }
 
+/// Whether anybody but the user who made `new` in it may change what is in
+/// `into`. They could put a link in the place of an old backup while it is
+/// deleted, and the files of another folder would go.
+fn is_shared(into: &Path, new: &Path) -> anyhow::Result<bool> {
+    let look = || -> std::io::Result<bool> {
+        let folder = fs::metadata(into)?;
+        Ok(folder.uid() != fs::metadata(new)?.uid() || folder.mode() & 0o022 != 0)
+    };
+    look().context("cannot look at the folder of the backups")
+}
+
 /// Deletes what backups left in `into` that were killed, as a master key may be
-/// in it. No trouble with that keeps a new backup from being made.
+/// in it. No trouble with that is one of the new backup.
 fn drop_cut_short(into: &Path, now: SystemTime) {
     let Some(before) = now.checked_sub(CUT_SHORT).map(name_at) else {
         return;

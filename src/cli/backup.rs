@@ -56,6 +56,12 @@ fn report(made: &Backup, options: Options) {
     if !made.config {
         eprintln!("warning: there is no config file, so none is in it");
     }
+    if made.shared && options.keep.is_some() {
+        eprintln!(
+            "warning: no older backup was deleted, as others may write to the folder; make it \
+             yours alone with `chmod go-w`"
+        );
+    }
     if !made.dropped.is_empty() {
         eprintln!("deleted older backups: {}", made.dropped.len());
     }

@@ -533,3 +533,32 @@ async fn a_backup_that_was_looked_at_in_the_finder_is_dropped_too() {
     assert_eq!(new.dropped, [old.dir]);
     assert_eq!(names(into.path()), ["torii-20270116T080000Z"]);
 }
+
+/// There somebody else could put a link to another folder, such as the home, in
+/// the place of an old backup just before its files are deleted.
+#[tokio::test]
+async fn nothing_is_deleted_where_others_may_write() {
+    let home = stopped_home().await;
+    let into = TempDir::new().unwrap();
+    let old = made(home.path(), into.path(), Options::default(), start());
+    let cut = ".torii-20270101T080000Z.tmp-0123456789abcdef0123456789abcdef";
+    fs::create_dir(into.path().join(cut)).unwrap();
+    let dir = into.path().to_str().unwrap();
+
+    for mode in [0o770, 0o707, 0o1777] {
+        fs::set_permissions(into.path(), fs::Permissions::from_mode(mode)).unwrap();
+        let at = start() + DAY + Duration::from_secs(mode.into());
+        let one = made(home.path(), into.path(), keep(1), at);
+        assert!(one.shared && one.dropped.is_empty(), "{mode:o}");
+        fs::remove_dir_all(one.dir).unwrap();
+    }
+    let told = run(home.path(), &["backup", dir, "--keep", "1"]);
+
+    assert!(told.status.success(), "{}", said(&told));
+    assert!(said(&told).contains("chmod go-w"), "{}", said(&told));
+    assert!(old.dir.exists() && into.path().join(cut).exists());
+    fs::set_permissions(into.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let one = made(home.path(), into.path(), keep(1), start() + 9000 * DAY);
+    assert!(!one.shared);
+    assert_eq!(names(into.path()).len(), 1);
+}
