@@ -3,7 +3,7 @@
   "feature": "strict-limits",
   "branchName": "feat/strict-limits",
   "createdAt": "2026-12-30T15:36:07.528Z",
-  "updatedAt": "2026-12-30T17:25:42.678Z",
+  "updatedAt": "2026-12-30T17:42:46.500Z",
   "userStories": [
     {
       "id": "US-001",
@@ -469,14 +469,20 @@
       "dependencies": [
         "US-004"
       ],
-      "status": "pending",
-      "passes": false,
+      "status": "passed",
+      "passes": true,
       "attempts": 0,
       "escalations": [],
       "routing": {
         "complexity": "complex",
         "testStrategy": "test-after",
-        "reasoning": "compiled from the spec: 15 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)"
+        "reasoning": "compiled from the spec: 15 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "complex",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
       },
       "contextFiles": [
         "src/admin/keys.rs",
@@ -556,7 +562,8 @@
         },
         "costUsd": 0.000060081,
         "decidedAt": "2026-12-30T15:45:20.283Z"
-      }
+      },
+      "storyGitRef": "dc8fd924b54b4862a51d724245331170bd975a7e"
     },
     {
       "id": "US-006",
@@ -583,14 +590,20 @@
       "dependencies": [
         "US-005"
       ],
-      "status": "pending",
-      "passes": false,
+      "status": "passed",
+      "passes": true,
       "attempts": 0,
       "escalations": [],
       "routing": {
         "complexity": "complex",
         "testStrategy": "test-after",
-        "reasoning": "compiled from the spec: 15 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)"
+        "reasoning": "compiled from the spec: 15 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
+        "initialComplexity": "complex",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
       },
       "contextFiles": [
         "src/ui/pages/project.rs",
@@ -683,15 +696,21 @@
         "US-005",
         "US-006"
       ],
-      "status": "pending",
-      "passes": false,
+      "status": "passed",
+      "passes": true,
       "attempts": 0,
       "escalations": [],
       "routing": {
         "complexity": "complex",
         "testStrategy": "no-test",
         "reasoning": "compiled from the spec: 10 criteria -> complex (1-4 simple, 5-9 medium, 10+ complex)",
-        "noTestJustification": "documentation only; no code reads these files."
+        "noTestJustification": "documentation only; no code reads these files.",
+        "initialComplexity": "complex",
+        "modelTier": "balanced",
+        "agent": "native",
+        "initialAgent": "native",
+        "initialModelTier": "balanced",
+        "tierSource": "classifier"
       },
       "contextFiles": [
         "README.md",
