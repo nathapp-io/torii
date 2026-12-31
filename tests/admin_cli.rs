@@ -2,6 +2,8 @@
 
 #[path = "admin_cli/account_test.rs"]
 mod account_test;
+#[path = "admin_cli/alerts.rs"]
+mod alerts;
 #[path = "admin_cli/api.rs"]
 mod api;
 #[path = "admin_cli/ask.rs"]

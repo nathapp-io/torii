@@ -1,6 +1,8 @@
 //! The example deployments: their configs, and the script that replaces the
 //! instances behind them.
 
+#[path = "examples/alerts.rs"]
+mod alerts;
 #[path = "examples/compose.rs"]
 mod compose;
 #[path = "examples/kubernetes.rs"]

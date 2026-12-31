@@ -94,6 +94,10 @@ impl LimitRule {
             Metric::Tokens => totals.tokens as f64,
             Metric::CostUsd => totals.cost_usd,
         };
+        self.is_reached_by(used)
+    }
+
+    pub(crate) fn is_reached_by(&self, used: f64) -> bool {
         used >= self.ceiling
     }
 }

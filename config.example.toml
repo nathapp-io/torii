@@ -31,6 +31,12 @@ listen = "127.0.0.1:8060"
 # [ledger]
 # keep_days = 400            # from 35, more than a month that a limit counts, to 3650
 
+# A program that is run when something needs you, with the alert as JSON on its
+# stdin; see "Alerts" in README.md. None by default:
+# [alerts]
+# command = ["/path/to/program", "argument"]
+# limit_percent = 80         # how full a limit is when it is first told of; 1 to 99
+
 # The web UI, on a port of its own. It is off unless enabled, takes a loopback
 # address by default, and `torii reload` opens, moves and closes it. These are
 # the defaults:

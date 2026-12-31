@@ -11,6 +11,7 @@ use url::{Host, Url};
 
 use crate::wire::Wire;
 
+mod alerts;
 mod chatgpt;
 mod file;
 mod ledger;
@@ -21,6 +22,7 @@ mod proxies;
 mod stop;
 mod test_path;
 mod ui;
+pub use alerts::AlertsConfig;
 pub use chatgpt::{CODEX_CLIENT_ID, ChatGptConfig};
 pub use ledger::LedgerConfig;
 pub use load::{LoadConfig, MAX_PARALLEL};
@@ -113,6 +115,7 @@ pub struct Config {
     pub stop: StopConfig,
     pub load: LoadConfig,
     pub ledger: LedgerConfig,
+    pub alerts: AlertsConfig,
     pub trusted_proxies: TrustedProxies,
     pub chatgpt: ChatGptConfig,
     pub providers: BTreeMap<String, ProviderConfig>,
@@ -127,6 +130,7 @@ struct RawConfig {
     stop: Option<stop::RawStop>,
     load: Option<load::RawLoad>,
     ledger: Option<ledger::RawLedger>,
+    alerts: Option<alerts::RawAlerts>,
     trusted_proxies: Option<Vec<String>>,
     chatgpt: Option<chatgpt::RawChatGpt>,
     #[serde(default)]
@@ -164,6 +168,7 @@ impl Config {
         let stop = stop::read(raw.stop)?;
         let load = load::read(raw.load)?;
         let ledger = ledger::read(raw.ledger)?;
+        let alerts = alerts::read(raw.alerts)?;
         let trusted_proxies = proxies::read(raw.trusted_proxies)?;
         let chatgpt = chatgpt::read(raw.chatgpt)?;
         let mut providers: BTreeMap<_, _> = raw
@@ -181,6 +186,7 @@ impl Config {
             stop,
             load,
             ledger,
+            alerts,
             trusted_proxies,
             chatgpt,
             providers,

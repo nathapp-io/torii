@@ -63,6 +63,7 @@ impl Pages {
             slowdown: Arc::default(),
             load: Arc::default(),
             refusals: Arc::default(),
+            alerts: Arc::default(),
             chatgpt: Arc::default(),
         };
         let gateway = Gateway::new(state, live);

@@ -1,27 +1,22 @@
 //! The requests that were refused today, by key and by project.
 
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use maud::{Html as Markup, html};
 
 use super::figures::count;
 use super::layout::{Listed, View};
 use crate::admin;
+use crate::attention::{LATELY, unknown_keys};
 use crate::limits::{Window, window_start};
 use crate::ui::numbers::WAIT;
-
-/// How far back unknown keys are looked at: this hour and the one before.
-const LATELY: Duration = Duration::from_secs(3600);
-/// How many requests with an unknown key are more than a mistake.
-const MANY: u64 = 20;
 
 pub(super) struct Refusals(Option<Counts>);
 
 struct Counts {
     today: HashMap<Option<i64>, u64>,
-    unknown_lately: u64,
-    lately_since: SystemTime,
+    unknown: Option<(u64, SystemTime)>,
 }
 
 impl Refusals {
@@ -37,16 +32,11 @@ impl Refusals {
         };
         let mut counts = Counts {
             today: HashMap::new(),
-            unknown_lately: 0,
-            lately_since: now,
+            unknown: unknown_keys(&rows, now),
         };
         for row in rows {
             if row.hour >= midnight {
                 *counts.today.entry(row.key_id).or_default() += row.count;
-            }
-            if row.key_id.is_none() && row.hour + LATELY > lately {
-                counts.unknown_lately += row.count;
-                counts.lately_since = counts.lately_since.min(row.hour);
             }
         }
         Refusals(Some(counts))
@@ -78,8 +68,7 @@ impl Refusals {
     /// How many requests with a key that is none came lately, and since when,
     /// if they are many.
     pub fn unknown(&self) -> Option<(u64, SystemTime)> {
-        let counts = self.0.as_ref()?;
-        (counts.unknown_lately >= MANY).then_some((counts.unknown_lately, counts.lately_since))
+        self.0.as_ref()?.unknown
     }
 }
 

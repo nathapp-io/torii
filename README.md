@@ -981,6 +981,8 @@ tiers = [
 | `ui.enabled` | Whether the [Web UI](#web-ui) is served. Default `false`. |
 | `ui.listen` | The UI's address: loopback only by default, and not on the port of `listen`. `0.0.0.0` or `[::]` also works when `allow_non_loopback = true`. |
 | `ledger.keep_days` | How many days usage is kept; from 35 to 3650. Without it, for good. See [How long usage is kept](#how-long-usage-is-kept). |
+| `alerts.command` | The program that is told what needs you: a list with its absolute path and then its arguments. None by default. See [Alerts](#alerts). |
+| `alerts.limit_percent` | How full a limit is when it is first told of; from 1 to 99, by default 80. |
 | `load.parallel_per_key`, `load.parallel_per_project` | How many requests one key, or all keys of one project together, may have under way; from 1 to 4096. No cap by default. See [Parallel requests](#parallel-requests). |
 | `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. |
 | `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
@@ -1131,6 +1133,7 @@ torii key delete 2            # for good
 torii status                  # each account, today's requests and tokens (UTC), live sessions
 torii refused --since 24h     # which keys were refused, why and how often
 torii requests --failed       # single requests; also --key, --project, --account
+torii alerts test             # runs the command under [alerts] with a test alert
 torii usage --by key --since 24h   # key, project, provider, account, model or tag; <n>h or <n>d
 ```
 
@@ -1825,6 +1828,68 @@ This keeps connections from taking the descriptors that the database, the web UI
 and the `torii` commands need. It does not keep a caller who wants to from holding
 every place, without a key too: by opening new connections all the time, or with
 a request now and then on each. Only let networks you trust reach the port.
+
+## Alerts
+
+torii can run a program of yours when something needs you:
+
+```toml
+[alerts]
+command = ["/opt/torii/alert"]
+limit_percent = 80      # default
+```
+
+Run `torii reload`, and then `torii alerts test`, which runs it with a test alert.
+`deploy/alerts/` has two to copy: `macos.sh` shows a notification on a Mac, and
+`telegram.sh` sends a message to a chat.
+
+torii looks once a minute, at limits every 5 minutes, and less often when reading the
+usage takes long: up to once an hour. It tells of:
+
+| `event` | When |
+|---|---|
+| `provider_not_ready` | a provider has had no working account for 2 minutes |
+| `account_not_ready` | an account beside a working one has not worked for 10 minutes, or torii disabled it, as after a ChatGPT sign-in has ended |
+| `provider_ready`, `account_ready` | one of those works again |
+| `limit_near`, `limit_reached` | a key or project has used `limit_percent` of a limit, or all of it; each once in the limit's day, week or month |
+| `limits_unreadable` | the limits of a key or project cannot be read, so its requests fail |
+| `stopped` | a key or project was stopped by uncounted use |
+| `key_expires`, `key_expired` | a key expires within 7 days, or has expired |
+| `unknown_keys` | 20 or more requests came with a key that torii does not know, in this hour and the one before |
+| `held_back` | how many alerts were not told, as there were more than 20 in an hour |
+
+An account does not work while it rests or its secret cannot be opened, and when 3 or
+more of its requests failed since its last good answer: with 401, 402, 429 or a status
+from 500, or with no answer. So a revoked key is told of once it was used three times,
+unless the provider refuses it with another status, such as 403. torii may still show
+such an account as active, and goes on trying it. What you disabled yourself is not told.
+An account that only stopped resting is not yet said to work again: it must have
+answered a request. A new account, and one that you enabled or gave a new secret, counts
+as working until it fails.
+
+The program gets one JSON object on its stdin:
+
+```json
+{"event":"limit_near","text":"Key laptop in default has used 80% of its limit of 500 requests a day.","time":"2027-01-15T14:20:00Z","key":"laptop","project":"default","limit":"day:requests=500"}
+```
+
+`text` is a sentence to show as it is; `provider`, `account`, `key`, `project` and `limit`
+are there when the alert is about one. No secret is in it, and nothing from a request.
+There may be more events and fields later.
+
+It is run without a shell, one alert at a time. If it takes longer than 10 seconds, it is
+ended with all that it started. Of torii's environment it gets `PATH` and `HOME` only. What it
+prints is not kept. When it cannot be run or ends with another code than 0, the log says
+so, and it is run once more a minute later. torii refuses to run a program that other
+users of the machine may change, or whose folder, or one above it, they may; this is not
+checked for a script that is given as an argument.
+
+Which alerts were told is not stored: after a restart those that still hold are told once
+more. Of several instances, each tells what it sees, so give only one of them `[alerts]`.
+torii cannot tell you that it is down itself, or that a daily backup failed: let something
+else watch `GET /readyz` and the backup's log.
+
+A version from before alerts does not start with `[alerts]` in the config.
 
 ## What is logged
 

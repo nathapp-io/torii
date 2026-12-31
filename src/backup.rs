@@ -11,6 +11,7 @@ use anyhow::{Context, bail};
 use crate::Setup;
 use crate::calendar::rfc3339;
 use crate::secret::MasterKey;
+use crate::shared::{OTHERS_WRITE, open_above};
 use crate::store::{copy_database, is_sound};
 
 const DATABASE: &str = "gateway.db";
@@ -183,23 +184,13 @@ fn drop_older(into: &Path, new: &Path, keep: u32) -> anyhow::Result<(Vec<PathBuf
 /// old backup is while it is deleted, and the files of another folder would go.
 /// `into` is a path without links.
 fn is_shared(into: &Path, new: &Path) -> anyhow::Result<bool> {
-    const OTHERS_WRITE: u32 = 0o022;
-    // In such a folder only the owner of an entry may move it.
-    const STICKY: u32 = 0o1000;
     let look = || -> std::io::Result<bool> {
         let user = fs::metadata(new)?.uid();
         let folder = fs::symlink_metadata(into)?;
         if folder.uid() != user || folder.mode() & OTHERS_WRITE != 0 {
             return Ok(true);
         }
-        for above in into.ancestors().skip(1) {
-            let above = fs::symlink_metadata(above)?;
-            let open = above.mode() & OTHERS_WRITE != 0 && above.mode() & STICKY == 0;
-            if open || ![0, user].contains(&above.uid()) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        open_above(into, user)
     };
     look().context("cannot look at the folder of the backups")
 }

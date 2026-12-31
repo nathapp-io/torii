@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Alerts: `command` under `[alerts]` in the config names a program that torii runs when
+  something needs you, such as a provider without a working account, an ended sign-in, a
+  limit that is nearly full or a key that expires. It gets the alert as JSON on its
+  stdin. `torii alerts test` tries it, and `deploy/alerts/` has examples for macOS and
+  Telegram. An older version does not start with `[alerts]` in the config.
 - `torii requests` lists single requests, the newest first, with their status, tokens,
   cost and time taken: of one key, project or account, and with `--failed` only those
   that failed or were cut off. The web UI has a page for them.

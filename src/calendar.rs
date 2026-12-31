@@ -19,6 +19,18 @@ pub(crate) fn rfc3339(time: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
+/// `at` in UTC to the minute, with its date only when that is not today's.
+/// Both are RFC 3339.
+pub(crate) fn brief(at: &str, now: &str) -> String {
+    let (Some(date), Some(clock)) = (at.get(..10), at.get(11..16)) else {
+        return at.to_string();
+    };
+    match now.get(..10) == Some(date) {
+        true => format!("{clock} UTC"),
+        false => format!("{date} {clock} UTC"),
+    }
+}
+
 /// Gregorian year, month and day for whole days since 1970-01-01.
 pub(crate) fn date_from_days(days: u64) -> (u64, u64, u64) {
     // Howard Hinnant's civil_from_days, with years counted from 1 March.
