@@ -15,3 +15,5 @@ mod common;
 mod lists;
 #[path = "ui_pages/project.rs"]
 mod project;
+#[path = "ui_pages/stopped.rs"]
+mod stopped;

@@ -67,6 +67,8 @@ pub struct RequestMeta {
     pub provider: String,
     /// The account whose reply the caller received, if any was.
     pub account_id: Option<i64>,
+    /// Whether the request's method and path allow a provider to bill for it.
+    pub may_bill: bool,
 }
 
 /// Why the gateway answers a request itself. The message goes to the caller.
@@ -116,6 +118,7 @@ pub async fn handle(
     request: Request,
 ) -> Response {
     let received = Instant::now();
+    let at = state.clock.now();
     // Apart, because a borrow of the whole request cannot be held over a wait.
     let (head, body) = request.into_parts();
     // Taken from the raw URI: an extractor would percent-decode it.
@@ -131,7 +134,7 @@ pub async fn handle(
         Err(_) => detect(&setting, ""),
     };
     // Only a configured id is logged: the caller chose the text in the path.
-    let mut log = RequestLog::new(received, found.map(|found| found.id.clone()), wire);
+    let mut log = RequestLog::new(received, at, found.map(|found| found.id.clone()), wire);
     let admitted = async {
         let (found, header) = match authenticate(&state, &head.headers).await {
             Ok(authenticated) => authenticated,
@@ -148,6 +151,7 @@ pub async fn handle(
         let FoundKey {
             key,
             limits,
+            uncounted_since,
             project,
         } = found;
         log.key_id = Some(key.id);
@@ -167,7 +171,9 @@ pub async fn handle(
         }
         // Before the body is read or an account is touched.
         let project_id = project.id;
-        if let Some(refused) = over_limit(&state, key.id, limits, project, wire).await? {
+        if let Some(refused) =
+            over_limit(&state, key.id, limits, uncounted_since, project, wire).await?
+        {
             return Err(Answer::Ready(refused));
         }
         Ok(Admitted {
@@ -313,6 +319,7 @@ async fn relay(
             return response;
         }
     };
+    let may_bill = record::may_bill(&head.method, &rest);
     let outbound = Outbound {
         provider,
         used: caller.header,
@@ -328,6 +335,7 @@ async fn relay(
         tag,
         provider: provider.id.clone(),
         account_id: None,
+        may_bill,
     };
     let mut recorder = Recorder::new(state.clone(), log, meta, wire);
     match attempt::run(state, &outbound, body, recorder.attempts()).await {

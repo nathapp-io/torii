@@ -3,9 +3,11 @@
 use clap::{ArgGroup, Subcommand};
 use hyper::Method;
 
-use super::{CliError, limits_cell, providers_cell, table, warn};
+use super::{
+    CliError, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
+};
 use crate::admin::client::Client;
-use crate::admin::{CreatedKey, Done, KeyEdit, KeyInfo, NewKey, NewLimits, Warnings};
+use crate::admin::{CreatedKey, Done, KeyEdit, KeyInfo, NewKey, NewLimits, NewUncounted, Warnings};
 
 #[derive(Subcommand)]
 pub enum KeyCommand {
@@ -57,6 +59,12 @@ pub enum KeyCommand {
         id: i64,
         #[arg(value_name = "RULE")]
         rules: Vec<String>,
+    },
+    /// Stop the key when a request cannot be counted, or let it go on
+    Uncounted {
+        id: i64,
+        #[arg(value_parser = ["allow", "refuse"])]
+        setting: String,
     },
 }
 
@@ -115,6 +123,14 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
             let set: Warnings = client.send(Method::PUT, &target, &new).await?;
             warn(&set.warnings);
         }
+        KeyCommand::Uncounted { id, setting } => {
+            let target = format!("/keys/{id}/uncounted");
+            let new = NewUncounted {
+                uncounted: uncounted_setting(&setting),
+            };
+            let set: Warnings = client.send(Method::PUT, &target, &new).await?;
+            warn(&set.warnings);
+        }
     }
     Ok(())
 }
@@ -131,6 +147,7 @@ async fn list(client: &Client) -> Result<(), CliError> {
         .into_iter()
         .map(|key| {
             let enabled = if key.enabled { "yes" } else { "no" };
+            let uncounted = uncounted_cell(key.uncounted, key.stopped_until.as_deref());
             [
                 key.id.to_string(),
                 key.label,
@@ -138,10 +155,19 @@ async fn list(client: &Client) -> Result<(), CliError> {
                 providers_cell(key.providers),
                 limits_cell(key.limits),
                 key.project,
+                uncounted,
             ]
         })
         .collect();
-    let header = ["ID", "LABEL", "ENABLED", "PROVIDERS", "LIMITS", "PROJECT"];
+    let header = [
+        "ID",
+        "LABEL",
+        "ENABLED",
+        "PROVIDERS",
+        "LIMITS",
+        "PROJECT",
+        "UNCOUNTED",
+    ];
     print!("{}", table(header, &rows, "there are no keys"));
     Ok(())
 }

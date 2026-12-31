@@ -115,7 +115,8 @@ impl Postgres {
             Box::pin(async move {
                 let found = sqlx::query(
                     "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits,
-                         p.id, p.providers, p.enabled, p.limits
+                         k.uncounted_since, p.id, p.providers, p.enabled, p.limits,
+                         p.uncounted_since
                      FROM gateway_keys k JOIN projects p ON p.id = k.project_id
                      WHERE k.hash = $1 AND NOT k.deleted AND NOT p.deleted",
                 )
@@ -132,11 +133,33 @@ impl Postgres {
     pub(in crate::store) async fn keys(&self) -> Result<Vec<KeyRow>, StoreError> {
         self.run(move |conn| {
             Box::pin(async move {
-                let sql = "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits
+                let sql = "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits,
+                         k.uncounted_since
                      FROM gateway_keys k JOIN projects p ON p.id = k.project_id
                      WHERE NOT k.deleted ORDER BY k.id";
                 let rows = sqlx::query(sql).fetch_all(conn).await?;
                 rows.iter().map(key_row).collect()
+            })
+        })
+        .await
+    }
+
+    /// The project of each of these keys, as it is now; a key that is not
+    /// there is left out.
+    pub(in crate::store) async fn key_projects(
+        &self,
+        ids: Vec<i64>,
+    ) -> Result<Vec<(i64, i64)>, StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                let rows =
+                    sqlx::query("SELECT id, project_id FROM gateway_keys WHERE id = ANY($1)")
+                        .bind(ids)
+                        .fetch_all(conn)
+                        .await?;
+                rows.iter()
+                    .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+                    .collect()
             })
         })
         .await
@@ -206,16 +229,18 @@ fn key_row(row: &PgRow) -> Result<KeyRow, StoreError> {
         providers: row.try_get(3).map_err(StoreError::from),
         enabled: row.try_get(4)?,
         limits: row.try_get(5).map_err(StoreError::from),
+        uncounted_since: row.try_get(6)?,
     })
 }
 
 fn found_row(row: &PgRow) -> Result<FoundRow, StoreError> {
     Ok(FoundRow {
         key: key_row(row)?,
-        project_id: row.try_get(6)?,
-        project_providers: row.try_get(7)?,
-        project_enabled: row.try_get(8)?,
-        project_limits: row.try_get(9).map_err(StoreError::from),
+        project_id: row.try_get(7)?,
+        project_providers: row.try_get(8)?,
+        project_enabled: row.try_get(9)?,
+        project_limits: row.try_get(10).map_err(StoreError::from),
+        project_uncounted_since: row.try_get(11)?,
     })
 }
 

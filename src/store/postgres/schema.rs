@@ -11,10 +11,12 @@ pub(super) const SCHEMA_LOCK: i64 = 0x74_6f72_6969;
 /// Schema changes in order; entry `n` brings the database to `schema_version`
 /// n+1. Append only: released entries never change. Steps only add, so that an
 /// older version can go on using the database; a step that adds a restriction
-/// an older version would ignore must also raise `oldest_compatible`. A later
-/// index on `ledger`, which can be large, must be built `CONCURRENTLY`,
-/// outside the transaction the steps run in, and the runner must be extended
-/// when the first one arrives.
+/// an older version would ignore must also raise `oldest_compatible`. A setting
+/// that an older version would ignore raises the mark when it is first used,
+/// not here, as step 6's does: a database that never had one stays usable for
+/// it. A later index on `ledger`, which can be large, must be built
+/// `CONCURRENTLY`, outside the transaction the steps run in, and the runner must
+/// be extended when the first one arrives.
 pub(in crate::store) const MIGRATIONS: &[&str] = &[
     // 1: what the SQLite schema holds after its step 4
     r#"CREATE TABLE gateway_keys (
@@ -108,6 +110,14 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
     // `torii account order` there must name it. This version goes on treating
     // it as deleted. So the mark is not raised.
     r#"ALTER TABLE accounts ADD COLUMN deleted BOOLEAN NOT NULL DEFAULT FALSE;"#,
+    // 6: the time from which a request that is not counted stops a key or a
+    // project (ms since 1970), and the mark of a ledger row that may be
+    // billed. Only adds, so `oldest_compatible` stays 2 here: a version from
+    // before the setting would let a stopped key go on, so setting it raises
+    // the mark then.
+    r#"ALTER TABLE gateway_keys ADD COLUMN uncounted_since BIGINT;
+    ALTER TABLE projects ADD COLUMN uncounted_since BIGINT;
+    ALTER TABLE ledger ADD COLUMN billable BOOLEAN;"#,
 ];
 
 /// Applies the pending steps, all in one transaction that one process at a

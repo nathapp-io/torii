@@ -30,15 +30,24 @@ async fn existing_commands_print_what_they_did() {
 
     let list = ok(&gateway, &["key", "list"]).await.stdout;
     let header: Vec<_> = list.lines().next().unwrap().split_whitespace().collect();
-    let expected = ["ID", "LABEL", "ENABLED", "PROVIDERS", "LIMITS", "PROJECT"];
+    let expected = [
+        "ID",
+        "LABEL",
+        "ENABLED",
+        "PROVIDERS",
+        "LIMITS",
+        "PROJECT",
+        "UNCOUNTED",
+    ];
     assert_eq!(header, expected);
-    let a = ["1", "a", "yes", "all", "day:requests=9", "default"];
+    let a = ["1", "a", "yes", "all", "day:requests=9", "default", "allow"];
     assert_eq!(row(&list, "a"), a);
     let (_, listed) = admin(&gateway, "GET", "/keys", "").await;
     let listed: Value = serde_json::from_str(&listed).unwrap();
     let expected = json!([{
         "id": 1, "label": "a", "providers": null, "enabled": true,
         "limits": ["day:requests=9"], "project": "default",
+        "uncounted": "allow", "stopped_until": null,
     }]);
     assert_eq!(listed, expected);
 }
@@ -95,6 +104,8 @@ async fn a_key_pasted_into_a_key_command_is_not_repeated() {
         &["key", "replace", pasted],
         &["key", "edit", pasted, "--label", "a"],
         &["key", "limit", pasted],
+        &["key", "uncounted", pasted, "refuse"],
+        &["key", "uncounted", "1", pasted],
         &["key", "enable", pasted],
         &["key", "disable", pasted],
         &["key", "delete", "1", pasted],

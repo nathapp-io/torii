@@ -38,7 +38,8 @@ impl Postgres {
                 let rows = sqlx::query(
                     "SELECT id, name, providers, enabled, limits,
                          (SELECT COUNT(*) FROM gateway_keys k
-                          WHERE k.project_id = projects.id AND NOT k.deleted)
+                          WHERE k.project_id = projects.id AND NOT k.deleted),
+                         uncounted_since
                      FROM projects WHERE NOT deleted ORDER BY name",
                 )
                 .fetch_all(conn)
@@ -52,6 +53,7 @@ impl Postgres {
                             enabled: row.try_get(3)?,
                             limits: row.try_get(4).map_err(StoreError::from),
                             keys: row.try_get(5)?,
+                            uncounted_since: row.try_get(6)?,
                         })
                     })
                     .collect()

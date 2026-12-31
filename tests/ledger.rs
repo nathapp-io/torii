@@ -1,5 +1,7 @@
 //! What the ledger records about each request.
 
+#[path = "ledger/billable.rs"]
+mod billable;
 mod common;
 #[path = "ledger/outcomes.rs"]
 mod outcomes;

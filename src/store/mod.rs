@@ -15,6 +15,7 @@ mod reports;
 mod reset;
 mod sessions;
 mod sqlite;
+mod uncounted;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -31,6 +32,7 @@ pub use postgres::{PgTarget, TargetError};
 pub use projects::{DEFAULT_PROJECT, Project, Providers};
 pub use reset::{Cleared, Reset};
 pub(crate) use sessions::{LIFETIME, REFRESH, SharedSessions};
+pub use uncounted::Uncounted;
 #[cfg(test)]
 pub(crate) use {
     postgres::{CALL_TIME, REPORT_TIME},

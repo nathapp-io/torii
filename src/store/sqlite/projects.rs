@@ -30,7 +30,8 @@ impl Sqlite {
             let mut statement = conn.prepare(
                 "SELECT id, name, providers, enabled, limits,
                      (SELECT COUNT(*) FROM gateway_keys k
-                      WHERE k.project_id = projects.id AND k.deleted = 0)
+                      WHERE k.project_id = projects.id AND k.deleted = 0),
+                     uncounted_since
                  FROM projects WHERE deleted = 0 ORDER BY name",
             )?;
             let rows = statement.query_map([], |row| {
@@ -41,6 +42,7 @@ impl Sqlite {
                     enabled: row.get(3)?,
                     limits: row.get(4).map_err(StoreError::from),
                     keys: row.get(5)?,
+                    uncounted_since: row.get(6)?,
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)

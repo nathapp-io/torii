@@ -15,6 +15,7 @@ mod sessions;
 mod target;
 #[cfg(test)]
 mod tests;
+mod uncounted;
 mod why;
 
 pub(super) use errors::{is_about_the_row, shown, trouble};

@@ -4,7 +4,7 @@
 
 use std::time::SystemTime;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use tokio::time::Instant;
 
 use super::RequestMeta;
@@ -24,6 +24,8 @@ const MODEL_MAX_CHARS: usize = 128;
 /// body.
 pub(super) struct RequestLog {
     received: Instant,
+    /// Arrival by the gateway clock, before admission or a buffered upload.
+    at: SystemTime,
     pub(super) key_id: Option<i64>,
     /// A configured provider id.
     provider: Option<String>,
@@ -35,9 +37,15 @@ pub(super) struct RequestLog {
 }
 
 impl RequestLog {
-    pub(super) fn new(received: Instant, provider: Option<String>, wire: Wire) -> RequestLog {
+    pub(super) fn new(
+        received: Instant,
+        at: SystemTime,
+        provider: Option<String>,
+        wire: Wire,
+    ) -> RequestLog {
         RequestLog {
             received,
+            at,
             key_id: None,
             provider,
             account_id: None,
@@ -84,7 +92,7 @@ pub(super) struct Recorder {
 impl Recorder {
     pub(super) fn new(state: AppState, log: RequestLog, meta: RequestMeta, wire: Wire) -> Recorder {
         Recorder {
-            at: state.clock.now(),
+            at: log.at,
             state,
             log,
             meta,
@@ -119,6 +127,9 @@ impl Recorder {
             completed: self.completed,
             cost_usd: cost(&self.usage, price),
             usage: self.usage.clone(),
+            billable: self.meta.may_bill
+                && self.log.attempts > 0
+                && billable_status(self.log.status),
             // The provider chose this text, so its length is bounded here, and
             // NUL, which PostgreSQL text cannot hold, is taken out. The price
             // above was looked up by the name as it came.
@@ -159,6 +170,29 @@ impl Drop for Recorder {
     }
 }
 
+/// Whether a status is one a provider may bill for: a reply that says it did
+/// the work, or a caller that left before there was a reply, which the provider
+/// may still bill.
+fn billable_status(status: u16) -> bool {
+    (200..=299).contains(&status) || status == CALLER_GONE
+}
+
+/// Whether the method and path allow a provider to bill for a request. Only a
+/// `POST` asks for work that is charged for, and the paths that count tokens
+/// cost nothing.
+pub(super) fn may_bill(method: &Method, rest: &str) -> bool {
+    if method != Method::POST {
+        return false;
+    }
+    let last = rest
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    // Gemini names the call it counts with after a colon.
+    last != "count_tokens" && last != "input_tokens" && !last.ends_with(":countTokens")
+}
+
 /// The first characters of the caller's tag. A tag with control characters, not
 /// in UTF-8, or holding what looks like a gateway key is not kept.
 pub(super) fn tag(value: &[u8], key_marker: &str) -> Option<String> {
@@ -167,3 +201,6 @@ pub(super) fn tag(value: &[u8], key_marker: &str) -> Option<String> {
         text.is_empty() || text.contains(key_marker) || text.chars().any(char::is_control);
     (!refused).then(|| text.chars().take(TAG_MAX_CHARS).collect())
 }
+
+#[cfg(test)]
+mod tests;

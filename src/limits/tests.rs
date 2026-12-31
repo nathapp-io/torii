@@ -6,6 +6,8 @@ use crate::testdb::TestDb;
 use crate::usage::Usage;
 use crate::wire::Wire;
 
+mod stopped;
+
 fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
 }
@@ -159,6 +161,7 @@ fn ledger_row() -> LedgerRow {
             ..Usage::default()
         },
         cost_usd: Some(1.0),
+        billable: false,
     }
 }
 

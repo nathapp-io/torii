@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Keys and projects have an `uncounted` setting, `allow` by default. With
+  `torii key uncounted <id> refuse` or `torii project uncounted <name> refuse`,
+  a request that cannot count toward a token or cost limit stops further
+  requests until the window ends or the operator resets the setting. Listings
+  and the web UI show stops and recovery commands. Replace every older instance
+  before enabling `refuse`; after its first use an older version cannot start
+  on the database, even if the setting is later changed to `allow`.
+
 - An account can be deleted, with `torii account delete <id>` on the command
   line and on the Accounts page of the web UI. Its name can be used again, and its usage
   stays in the reports as `prov/one#1 (deleted)`. The key or sign-in stays valid

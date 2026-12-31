@@ -9,6 +9,7 @@ mod projects;
 mod refreshes;
 mod reset;
 mod schema;
+mod uncounted;
 
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
@@ -26,6 +27,8 @@ use super::outage::Trouble;
 pub(super) use ledger::TOTALS;
 #[cfg(test)]
 pub(super) use schema::MIGRATIONS;
+#[cfg(test)]
+pub(super) use uncounted::UNCOUNTED;
 
 const DB_FILE_MODE: u32 = 0o600;
 /// How long a statement waits for another's lock.

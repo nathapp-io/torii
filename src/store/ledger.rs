@@ -3,6 +3,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::uncounted::Uncounted;
 use super::{Backend, Store, StoreError};
 use crate::config::Price;
 use crate::usage::Usage;
@@ -28,6 +29,11 @@ pub struct LedgerRow {
     pub completed: bool,
     pub usage: Usage,
     pub cost_usd: Option<f64>,
+    /// Whether the provider may bill for this request: a `POST` that costs
+    /// something, sent to an account, answered with success or left by the
+    /// caller before a reply. A billable row that reports no use is a request
+    /// whose use is unknown, not one that cost nothing.
+    pub billable: bool,
 }
 
 #[derive(Default, PartialEq, Debug)]
@@ -74,13 +80,22 @@ impl Scope {
 /// totals it adds to.
 #[derive(Clone, Copy)]
 pub(super) struct Counted {
-    key_id: i64,
+    /// Read by `uncounted` too, which counts a row that waits for the project
+    /// its key is in now, not the one the row names.
+    pub(super) key_id: i64,
     project_id: i64,
-    /// Milliseconds since 1970.
-    at: i64,
+    /// Milliseconds since 1970. Read by `uncounted` too, which counts a row
+    /// that waits only from the time it asks for.
+    pub(super) at: i64,
     tokens: u64,
     cost_usd: f64,
     unknown_usage: bool,
+    /// Whether the provider may bill for the row, and whether it reported any
+    /// token count and any cost: a billable row that reports none of them is
+    /// uncounted toward it.
+    billable: bool,
+    reports_tokens: bool,
+    reports_cost: bool,
 }
 
 impl LedgerRow {
@@ -104,6 +119,9 @@ impl LedgerRow {
                 .fold(0, u64::saturating_add),
             cost_usd: self.cost_usd.unwrap_or(0.0),
             unknown_usage: answered && counts.iter().all(Option::is_none),
+            billable: self.billable,
+            reports_tokens: counts.iter().any(Option::is_some),
+            reports_cost: self.cost_usd.is_some(),
         }
     }
 }
@@ -111,6 +129,15 @@ impl LedgerRow {
 impl Counted {
     pub(super) fn is_in(&self, scope: Scope) -> bool {
         scope.holds(self.key_id, self.project_id)
+    }
+
+    /// What the row adds to the numbers of uncounted requests, by the rules of
+    /// the SQL `UNCOUNTED`.
+    pub(super) fn uncounted(&self) -> Uncounted {
+        Uncounted {
+            tokens: u64::from(self.billable && !self.reports_tokens),
+            cost: u64::from(self.billable && !self.reports_cost),
+        }
     }
 }
 

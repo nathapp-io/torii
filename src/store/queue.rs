@@ -163,6 +163,14 @@ impl Queue {
         self.shared.added.notify_one();
     }
 
+    /// The uid and the counts of each row that is not confirmed as stored, all
+    /// copied under one lock.
+    pub(super) fn waiting_rows(&self) -> Vec<(String, Counted)> {
+        let waiting = self.shared.waiting();
+        let rows = waiting.rows.iter();
+        rows.map(|q| (q.uid.clone(), q.row.counted())).collect()
+    }
+
     /// The uid and the counts of each row in any of these scopes that is not
     /// confirmed as stored, all copied under one lock.
     pub(super) fn waiting_for(&self, scopes: &[Scope]) -> Vec<(String, Counted)> {

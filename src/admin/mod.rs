@@ -11,6 +11,9 @@ mod report;
 mod rules;
 pub mod socket;
 mod ui;
+mod uncounted;
+
+use std::time::SystemTime;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -38,6 +41,8 @@ pub(crate) use projects::{
 };
 pub(crate) use report::{GroupHistory, History, usage_history, used_today};
 pub use ui::UiCode;
+pub(crate) use uncounted::stopped;
+pub use uncounted::{NewUncounted, Uncounted};
 
 const NAME_MAX_CHARS: usize = 64;
 /// Who asks for the changes made through this API, for the log.
@@ -84,6 +89,14 @@ pub struct KeyInfo {
     pub enabled: bool,
     pub limits: Vec<String>,
     pub project: String,
+    /// `allow` or `refuse`; `allow` when an older gateway sends none.
+    #[serde(default)]
+    pub uncounted: Uncounted,
+    /// The end of the window that stops the key now, in RFC 3339.
+    pub stopped_until: Option<String>,
+    /// As stored, for the gateway's own use; not sent.
+    #[serde(skip)]
+    pub uncounted_since: Option<SystemTime>,
 }
 
 /// The only kind of reply that carries a key. Deliberately not `Debug`.
@@ -327,12 +340,14 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/keys/{id}/enable", post(keys::enable))
         .route("/keys/{id}/disable", post(keys::disable))
         .route("/keys/{id}/limits", put(keys::set_limits))
+        .route("/keys/{id}/uncounted", put(uncounted::set_key))
         .route("/projects", get(projects::list).post(projects::create))
         .route(
             "/projects/{name}",
             patch(projects::edit).delete(projects::delete),
         )
         .route("/projects/{name}/limits", put(projects::set_limits))
+        .route("/projects/{name}/uncounted", put(uncounted::set_project))
         .route("/projects/{name}/enable", post(projects::enable))
         .route("/projects/{name}/disable", post(projects::disable))
         .route("/accounts", get(accounts::list).post(accounts::add))

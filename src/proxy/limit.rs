@@ -1,5 +1,6 @@
 //! Holding a request to the limits of its key and of its key's project.
 
+use std::cmp::Reverse;
 use std::time::SystemTime;
 
 use axum::http::header::{self, HeaderValue};
@@ -7,47 +8,96 @@ use axum::response::Response;
 
 use super::Refusal;
 use crate::AppState;
-use crate::limits::{self, LimitRule, Reached, Rules};
+use crate::limits::{self, LimitRule, Reached, Rules, Watched, Window};
 use crate::store::{FoundProject, Scope, StoreError};
 use crate::wire::{GatewayErrorKind, Wire, gateway_error};
 
-/// The refusal of a key that has reached one of its limits, or one of those
-/// its project's keys share. Nothing is recorded for it, so it does not count
-/// against them.
+/// The refusal of a key that has reached one of its limits, or of one that
+/// made a request that could not be counted, and of a project's keys that
+/// share either. Nothing is recorded for it, so it does not count against
+/// them. A reached limit is answered before a stop.
 pub(super) async fn over_limit(
     state: &AppState,
     key_id: i64,
     limits: Result<Vec<LimitRule>, StoreError>,
+    key_uncounted: Option<SystemTime>,
     project: FoundProject,
     wire: Wire,
 ) -> Result<Option<Response>, Refusal> {
     let (limits, shared) = (limits?, project.limits?);
+    let of_key = Scope::Key(key_id);
+    let of_project = Scope::Project(project.id);
     let key = Rules {
-        scope: Scope::Key(key_id),
+        scope: of_key,
         rules: &limits,
     };
-    let project = Rules {
-        scope: Scope::Project(project.id),
+    let project_rules = Rules {
+        scope: of_project,
         rules: &shared,
     };
     let now = state.clock.now();
-    let reached = limits::check(&state.store, key, project, now).await?;
-    Ok(reached.map(|reached| limit_reached(wire, &reached, now)))
+    if let Some(reached) = limits::check(&state.store, key, project_rules, now).await? {
+        return Ok(Some(limit_reached(wire, &reached, now)));
+    }
+    // Each only with its own setting and its own rules: the key's stop is not
+    // the project's, nor the other way round.
+    let watched: Vec<Watched> = [
+        key_uncounted.map(|since| Watched {
+            scope: of_key,
+            rules: &limits,
+            since,
+        }),
+        project.uncounted_since.map(|since| Watched {
+            scope: of_project,
+            rules: &shared,
+            since,
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let stopped_rules = limits::stops(&state.store, &watched, now).await?;
+    let chosen = watched
+        .into_iter()
+        .zip(stopped_rules)
+        .filter_map(|(watch, rule)| Some((watch.scope, rule?)))
+        .min_by_key(|(scope, rule)| {
+            let shared = matches!(scope, Scope::Project(_));
+            (Reverse(limits::window_end(rule.window, now)), shared)
+        });
+    Ok(chosen.map(|(scope, rule)| stopped(wire, scope, &rule, now)))
 }
 
 /// `retry-after` is the whole seconds until the rule's window ends, rounded up.
 fn limit_reached(wire: Wire, reached: &Reached, now: SystemTime) -> Response {
     let Reached { scope, rule } = reached;
-    let left = limits::window_end(rule.window, now)
+    let message = format!("{} limit reached: {rule}", whose(*scope));
+    refuse(wire, message, rule.window, now)
+}
+
+/// The refusal of a key, or of a project's keys, because a request could not
+/// be counted toward one of its rules.
+fn stopped(wire: Wire, scope: Scope, rule: &LimitRule, now: SystemTime) -> Response {
+    let message = format!(
+        "{} stopped: a request could not be counted toward its limit {rule}",
+        whose(scope)
+    );
+    refuse(wire, message, rule.window, now)
+}
+
+/// The project is named as one, so the caller learns no name of it.
+fn whose(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Key(_) => "gateway key",
+        Scope::Project(_) => "project",
+    }
+}
+
+fn refuse(wire: Wire, message: String, window: Window, now: SystemTime) -> Response {
+    let left = limits::window_end(window, now)
         .duration_since(now)
         .unwrap_or_default();
     let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
-    // The caller is not told the project's name.
-    let whose = match scope {
-        Scope::Key(_) => "gateway key",
-        Scope::Project(_) => "project",
-    };
-    let message = format!("{whose} limit reached: {rule}");
     let mut response = gateway_error(wire, GatewayErrorKind::LimitExceeded, &message);
     let headers = response.headers_mut();
     headers.insert(header::RETRY_AFTER, HeaderValue::from(seconds.max(1)));

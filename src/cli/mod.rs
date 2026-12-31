@@ -17,6 +17,7 @@ use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 
 use crate::admin::PROJECT_NAME_RULE;
+use crate::admin::Uncounted;
 use crate::admin::client::{Client, ClientError};
 use crate::paths::{Home, HomeError};
 
@@ -34,6 +35,7 @@ torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--lim
               torii key edit <id> [--label NEW] [--project NAME] [--providers a,b | --all-providers]
               torii key replace|delete|enable|disable <id>
               torii key limit <id> [RULE]...
+              torii key uncounted <id> allow|refuse
 <id> is the number that `torii key list` shows, never a key; `edit` needs at least one option";
 
 #[derive(Debug, thiserror::Error)]
@@ -193,6 +195,23 @@ fn limits_cell(limits: Vec<String>) -> String {
         true => "-".to_string(),
         // Spaces, so the cell can be typed back into a `limit` command.
         false => limits.join(" "),
+    }
+}
+
+/// The setting as the command line writes it: `allow` or `refuse`.
+fn uncounted_setting(value: &str) -> Uncounted {
+    match value {
+        "refuse" => Uncounted::Refuse,
+        _ => Uncounted::Allow,
+    }
+}
+
+/// The last column of a listing: what the setting does now.
+fn uncounted_cell(uncounted: Uncounted, stopped_until: Option<&str>) -> String {
+    match (uncounted, stopped_until) {
+        (_, Some(until)) => format!("stopped until {until}"),
+        (Uncounted::Refuse, None) => "refuse".to_string(),
+        (Uncounted::Allow, None) => "allow".to_string(),
     }
 }
 

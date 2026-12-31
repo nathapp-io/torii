@@ -13,7 +13,9 @@ const _: () = assert!(OLDEST_COMPATIBLE as usize <= MIGRATIONS.len());
 /// Schema changes in order; entry `n` brings the database to `user_version` n+1.
 /// Append only: released entries never change. Steps only add, so that an older
 /// version can go on using the database; a step that adds a restriction an older
-/// version would ignore must also raise `oldest_compatible`.
+/// version would ignore must also raise `oldest_compatible`. A setting that an
+/// older version would ignore raises the mark when it is first used, not here,
+/// as step 8's does: a database that never had one stays usable for it.
 pub(in crate::store) const MIGRATIONS: &[&str] = &[
     // 1: gateway keys and provider accounts
     "CREATE TABLE gateway_keys (
@@ -96,6 +98,14 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
     // `torii account order` there must name it. This version goes on treating
     // it as deleted. So the mark is not raised.
     "ALTER TABLE accounts ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;",
+    // 8: the time from which a request that is not counted stops a key or a
+    // project (ms since 1970), and the mark of a ledger row that may be
+    // billed. Only adds, so `oldest_compatible` stays 5 here: a version from
+    // before the setting would let a stopped key go on, so setting it raises
+    // the mark then.
+    "ALTER TABLE gateway_keys ADD COLUMN uncounted_since INTEGER;
+    ALTER TABLE projects ADD COLUMN uncounted_since INTEGER;
+    ALTER TABLE ledger ADD COLUMN billable INTEGER;",
 ];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {

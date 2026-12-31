@@ -1,0 +1,134 @@
+//! Stopped states, their precedence and bounded, best-effort usage reads.
+use std::time::Duration;
+
+use torii::clock::Clock;
+
+use crate::browser::*;
+
+const STOP: &str = "Stopped, refused until 2027-01-16 00:00 UTC: a request could not be counted";
+const MISSING: &str = "Usage could not be read, so stopped keys are not shown.";
+
+async fn watched(browser: &Browser, project: &str, label: &str, rules: &[&str]) -> i64 {
+    let key = browser.key(project, label, rules).await;
+    browser
+        .ui
+        .gateway
+        .store
+        .set_key_uncounted(key, Some(browser.ui.gateway.clock.now()))
+        .await
+        .unwrap();
+    key
+}
+
+async fn stop(browser: &Browser, key: i64) {
+    let mut row = browser.row(key, Duration::ZERO);
+    row.billable = true;
+    browser.record(1, row).await;
+}
+
+#[tokio::test]
+async fn project_shows_stopped_keys_and_their_recovery_command() {
+    let browser = Browser::open().await;
+    let key = watched(&browser, "default", "dev", &["day:tokens=1000"]).await;
+    let before = browser.page("projects/default").await;
+    assert!(text(&before).contains("Uncounted requests stop it."));
+    stop(&browser, key).await;
+    let body = browser.page("projects/default").await;
+    assert!(row_of(&body, "dev").contains(STOP), "{body}");
+    assert!(text(&body).contains(&format!("torii key uncounted {key} refuse")));
+    assert!(!text(&body).contains("Uncounted requests stop it."));
+    browser
+        .ui
+        .gateway
+        .store
+        .set_project_enabled("default", false)
+        .await
+        .unwrap();
+    let body = browser.page("projects/default").await;
+    let row = row_of(&body, "dev");
+    assert!(
+        row.ends_with("Stopped: a request could not be counted"),
+        "{row}"
+    );
+    assert!(!body.contains(&format!("torii key uncounted {key} refuse")));
+}
+
+#[tokio::test]
+async fn stopped_project_shows_notice_and_recovery_and_key_uses_own_window() {
+    let browser = Browser::open().await;
+    browser.project("app", &["month:tokens=9000"]).await;
+    let store = &browser.ui.gateway.store;
+    store
+        .set_project_uncounted("app", Some(browser.ui.gateway.clock.now()))
+        .await
+        .unwrap();
+    let key = watched(&browser, "app", "dev", &["day:tokens=1000"]).await;
+    let before = browser.page("projects/app").await;
+    assert!(text(&before).contains("Uncounted requests stop it."));
+    stop(&browser, key).await;
+    let body = browser.page("projects/app").await;
+    let seen = text(&body);
+    assert!(seen.contains("Requests are stopped."), "{seen}");
+    assert!(
+        seen.contains("This project's keys are refused until 2027-02-01 00:00 UTC."),
+        "{seen}"
+    );
+    assert!(seen.contains("torii project uncounted app refuse"));
+    assert!(row_of(&body, "dev").contains(STOP));
+    let home = browser.page("").await;
+    let items = text(between(&home, "Needs attention", "</section>"));
+    assert!(
+        items.contains("Project app Stopped, refused until 2027-02-01 00:00 UTC"),
+        "{items}"
+    );
+    assert!(items.contains(&format!("Key dev in app {STOP}")), "{items}");
+    assert!(home.contains(&format!("href=\"{}projects/app\"", browser.session.path)));
+}
+
+#[tokio::test]
+async fn reached_and_unreadable_limits_take_precedence_and_disabled_keys_are_not_attention() {
+    let browser = Browser::open().await;
+    browser.project("off", &[]).await;
+    let reached = watched(
+        &browser,
+        "default",
+        "reached",
+        &["day:requests=1", "day:tokens=1000"],
+    )
+    .await;
+    let broken = watched(&browser, "default", "broken", &["day:tokens=1000"]).await;
+    let disabled = watched(&browser, "default", "disabled", &["day:tokens=1000"]).await;
+    let off = watched(&browser, "off", "off-dev", &["day:tokens=1000"]).await;
+    for key in [reached, broken, disabled, off] {
+        stop(&browser, key).await;
+    }
+    let store = &browser.ui.gateway.store;
+    store.set_key_enabled(disabled, false).await.unwrap();
+    store.set_project_enabled("off", false).await.unwrap();
+    let damage = format!("UPDATE gateway_keys SET limits = 'broken' WHERE id = {broken}");
+    browser.ui.gateway.db.execute(&damage, &damage).await;
+    let body = browser.page("projects/default").await;
+    assert!(row_of(&body, "reached").contains("Limit reached, refused until"));
+    assert!(row_of(&body, "broken").ends_with("Limits unreadable, requests fail"));
+    assert!(row_of(&body, "disabled").ends_with("Disabled"));
+    let home = browser.page("").await;
+    let items = text(between(&home, "Needs attention", "</section>"));
+    assert_eq!(items.matches("Key reached in default").count(), 1);
+    assert!(items.contains("Key broken in default Its limits cannot be read"));
+    assert!(!items.contains("Stopped"), "{items}");
+    assert!(!items.contains("Key disabled"));
+    assert!(!items.contains("Key off-dev"));
+}
+
+#[tokio::test]
+async fn unreadable_ledger_shows_notice_on_both_pages_but_not_accounts() {
+    let browser = Browser::open().await;
+    watched(&browser, "default", "dev", &["day:tokens=1000"]).await;
+    let drop = "DROP TABLE ledger";
+    browser.ui.gateway.db.execute(drop, drop).await;
+    for path in ["", "projects/default"] {
+        let body = browser.page(path).await;
+        assert!(text(&body).contains(MISSING), "{path}: {body}");
+    }
+    assert!(!browser.page("accounts").await.contains(MISSING));
+}

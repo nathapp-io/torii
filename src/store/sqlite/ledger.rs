@@ -180,8 +180,9 @@ fn insert(conn: &mut Connection, rows: &[Queued]) -> Result<(), StoreError> {
         let mut statement = tx.prepare(
             "INSERT INTO ledger (at, key_id, tag, provider, account_id, wire, model, status,
                  latency_ms, completed, input_tokens, output_tokens, cache_read_tokens,
-                 cache_write_tokens, cost_usd, uid)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                 cache_write_tokens, cost_usd, billable, uid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                 ?17)
              ON CONFLICT (uid) DO NOTHING",
         )?;
         for Queued { uid, row } in rows {
@@ -201,6 +202,7 @@ fn insert(conn: &mut Connection, rows: &[Queued]) -> Result<(), StoreError> {
                 row.usage.cache_read.map(integer),
                 row.usage.cache_write.map(integer),
                 row.cost_usd,
+                row.billable,
                 uid,
             ])?;
         }

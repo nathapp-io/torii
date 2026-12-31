@@ -4,6 +4,7 @@ use super::{ApiError, UsageRow};
 use crate::store::{AccountKind, StoreError};
 
 mod leaving;
+mod uncounted;
 
 #[test]
 fn a_report_that_ran_out_of_time_is_not_called_unreachable() {
