@@ -1858,11 +1858,14 @@ usage takes long: up to once an hour. It tells of:
 | `unknown_keys` | 20 or more requests came with a key that torii does not know, in this hour and the one before |
 | `held_back` | how many alerts were not told, as there were more than 20 in an hour |
 
-An account does not work while it rests or its secret cannot be opened, and when its last
-requests failed: 3 or more in that time without a good answer, with an error, no answer,
-or a refused key. So a revoked key is told of once it has been used a few times. What you
-disabled yourself is not told. An account that only stopped resting is not yet said to
-work again: it must have answered a request, or you must have enabled it.
+An account does not work while it rests or its secret cannot be opened, and when 3 or
+more of its requests failed since its last good answer: with 401, 402, 429 or a status
+from 500, or with no answer. So a revoked key is told of once it was used three times,
+unless the provider refuses it with another status, such as 403. torii may still show
+such an account as active, and goes on trying it. What you disabled yourself is not told.
+An account that only stopped resting is not yet said to work again: it must have
+answered a request. A new account, and one that you enabled or gave a new secret, counts
+as working until it fails.
 
 The program gets one JSON object on its stdin:
 

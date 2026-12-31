@@ -9,13 +9,14 @@ use crate::admin::{self, AccountInfo, ApiError};
 use crate::attention::{self, OfProvider};
 use crate::calendar::rfc3339;
 
-/// How long a provider has no ready account before that is told.
+/// How long a provider has no working account before that is told.
 const PROVIDER_AFTER: Duration = Duration::from_secs(2 * 60);
-/// The same for an account beside a ready one.
+/// The same for an account beside a working one.
 const ACCOUNT_AFTER: Duration = Duration::from_secs(10 * 60);
-/// How many requests in a row have to fail, as one or two may be at fault
-/// themselves.
+/// How many requests have to fail without a good answer between them, as one or
+/// two may be at fault themselves.
 const FAILURES: u64 = 3;
+
 pub(super) async fn look(state: &AppState) -> Result<Seen, ApiError> {
     let accounts = admin::accounts(state).await?;
     let now = rfc3339(state.clock.now());
@@ -49,10 +50,11 @@ struct Bad {
 
 const DISABLED: &str = "disabled";
 
-/// `after` is how long its requests have to fail.
+/// `after` is how long nothing has to have worked.
 fn health(state: &AppState, account: &AccountInfo, now: &str, after: Duration) -> Health {
     let failures = state.pool.failures(account.id);
-    let failures = failures.filter(|some| some.count >= FAILURES && some.span() >= after);
+    let clock = state.clock.now();
+    let failures = failures.filter(|some| some.count >= FAILURES && some.lasted(clock) >= after);
     if attention::stopped_by_itself(account) {
         let form = match account.state.as_str() {
             "disabled" => DISABLED,
@@ -69,7 +71,10 @@ fn health(state: &AppState, account: &AccountInfo, now: &str, after: Duration) -
         _ if account.state != "active" => Health::Off,
         Some(failures) => Health::Bad(Bad {
             form: "fails",
-            words: format!("Its last {} requests failed", failures.count),
+            words: format!(
+                "{} requests failed since its last good answer",
+                failures.count
+            ),
             lasts: true,
         }),
         None if state.pool.is_proven(account.id) => Health::Well,
@@ -109,7 +114,7 @@ fn provider(state: &AppState, of: &OfProvider, now: &str, seen: &mut Seen) -> bo
         .iter()
         .map(|(one, how)| format!(" Account {}: {}.", one.name, how.words));
     let text = format!(
-        "Provider {name} has no ready account, so its requests may fail.{}",
+        "Provider {name} has no working account, so its requests may fail.{}",
         each.collect::<String>()
     );
     // A single one that is disabled is told of at once, which says it all.
@@ -157,7 +162,7 @@ fn account(state: &AppState, one: &AccountInfo, now: &str, told_for_all: bool, s
             form,
             alert: alert(
                 "account_not_ready",
-                format!("{name} is out of use. {words}."),
+                format!("{name} is not working. {words}."),
             ),
         }),
     }

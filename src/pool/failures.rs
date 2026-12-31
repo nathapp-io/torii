@@ -4,39 +4,25 @@
 
 use std::time::{Duration, SystemTime};
 
-/// Failures further apart than this are not one trouble.
-const APART: Duration = Duration::from_secs(3600);
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Failures {
     pub count: u64,
     first: SystemTime,
-    last: SystemTime,
 }
 
 impl Failures {
-    /// Those of `before`, if it goes on, and one more.
+    /// Those of `before` and one more.
     pub(super) fn one_more(before: Option<Failures>, now: SystemTime) -> Failures {
-        match before.filter(|before| before.goes_on(now)) {
-            Some(before) => Failures {
-                count: before.count.saturating_add(1),
-                last: now,
-                ..before
-            },
-            None => Failures {
-                count: 1,
-                first: now,
-                last: now,
-            },
+        // A clock that was set back must not hide them.
+        let first = before.map_or(now, |before| before.first.min(now));
+        Failures {
+            count: before.map_or(0, |before| before.count).saturating_add(1),
+            first,
         }
     }
 
-    pub(super) fn goes_on(&self, now: SystemTime) -> bool {
-        now.duration_since(self.last).is_ok_and(|ago| ago <= APART)
-    }
-
-    /// From the first to the last.
-    pub fn span(&self) -> Duration {
-        self.last.duration_since(self.first).unwrap_or_default()
+    /// How long ago the first one was: nothing has worked since.
+    pub fn lasted(&self, now: SystemTime) -> Duration {
+        now.duration_since(self.first).unwrap_or_default()
     }
 }

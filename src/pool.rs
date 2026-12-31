@@ -345,12 +345,9 @@ impl Pool {
         state.reason.filter(|_| state.is_cooling(now))
     }
 
-    /// The failures since the account last answered, while they go on.
+    /// The failures since the account's last good answer.
     pub(crate) fn failures(&self, account_id: i64) -> Option<Failures> {
-        let now = self.clock.now();
-        let cooling = self.cooling();
-        let failures = cooling.get(&account_id)?.failures;
-        failures.filter(|failures| failures.goes_on(now))
+        self.cooling().get(&account_id)?.failures
     }
 
     /// Whether the account has answered since it last rested or failed, if it

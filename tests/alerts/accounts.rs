@@ -1,5 +1,7 @@
 //! Accounts and providers that do not work, and that work again.
 
+use std::time::Duration;
+
 use torii::pool::Outcome;
 
 use super::told::Told;
@@ -22,7 +24,7 @@ async fn a_provider_without_a_ready_account_is_told_after_two_minutes() {
     assert_eq!(alert["event"], "provider_not_ready");
     assert_eq!(alert["provider"], "prov");
     assert_eq!(alert["time"], "2027-01-15T08:02:00Z");
-    let text = "Provider prov has no ready account, so its requests may fail. Account main: \
+    let text = "Provider prov has no working account, so its requests may fail. Account main: \
                 Resting until 09:00 UTC, out of quota.";
     assert_eq!(alert["text"], text);
     assert!(!alert.to_string().contains("sk-marker"));
@@ -49,7 +51,7 @@ async fn an_account_beside_a_ready_one_is_told_when_it_rests_for_long() {
     told.rest(1, HOUR);
     let said = told.over(12).await;
 
-    let text = "Account one of prov is out of use. Resting until 09:09 UTC, out of quota.";
+    let text = "Account one of prov is not working. Resting until 09:09 UTC, out of quota.";
     assert_eq!(said, [text]);
     told.serve(1);
     assert_eq!(told.texts().await, ["Account one of prov works again."]);
@@ -77,7 +79,7 @@ async fn an_account_that_torii_disabled_is_told_at_once_and_one_of_the_operator_
     assert_eq!(first.len(), 1, "{first:?}");
     assert_eq!(first[0]["event"], "account_not_ready");
     assert_eq!(first[0]["account"], "ended");
-    let text = "Account ended of prov is out of use. Disabled: the sign-in has ended; run `torii \
+    let text = "Account ended of prov is not working. Disabled: the sign-in has ended; run `torii \
                 account login`.";
     assert_eq!(first[0]["text"], text);
     // Its provider has no other that is wanted, which this has said.
@@ -100,7 +102,7 @@ async fn an_account_that_rested_is_told_again_when_it_is_disabled() {
     let ended = store.set_account_enabled(1, false, Some("the sign-in has ended"));
     ended.await.unwrap();
 
-    let text = "Account one of prov is out of use. Disabled: the sign-in has ended.";
+    let text = "Account one of prov is not working. Disabled: the sign-in has ended.";
     assert_eq!(told.over(3).await, [text]);
 }
 
@@ -120,7 +122,7 @@ async fn a_provider_that_fails_every_request_is_told_however_few_there_are() {
         let said = told.over(5).await;
 
         assert_eq!(said.len(), 1, "{outcome:?}: {said:?}");
-        let text = "Provider prov has no ready account, so its requests may fail. Account main: ";
+        let text = "Provider prov has no working account, so its requests may fail. Account main: ";
         assert!(said[0].starts_with(text), "{said:?}");
         assert!(told.over(30).await.is_empty(), "{outcome:?}");
         told.serve(1);
@@ -128,8 +130,29 @@ async fn a_provider_that_fails_every_request_is_told_however_few_there_are() {
     }
 }
 
+/// A job that gives up after a burst, or that runs once a day.
 #[tokio::test]
-async fn failures_with_a_success_or_hours_between_are_not_told() {
+async fn it_does_not_matter_how_the_failures_are_spread() {
+    for apart in [Duration::ZERO, 24 * HOUR] {
+        let mut told = Told::new().await;
+        told.gateway.account("prov", "main", "secret").await;
+        let pool = told.gateway.pool.clone();
+        for _ in 0..3 {
+            assert!(told.texts().await.is_empty(), "{apart:?}");
+            told.gateway.clock.advance(apart);
+            pool.report(pool.taken(1), &Outcome::AuthRejected).unwrap();
+        }
+
+        let said = told.over(3).await;
+
+        let text = "Provider prov has no working account, so its requests may fail. Account \
+                    main: 3 requests failed since its last good answer.";
+        assert_eq!(said, [text], "{apart:?}");
+    }
+}
+
+#[tokio::test]
+async fn failures_with_a_good_answer_between_are_not_told() {
     let mut told = Told::new().await;
     told.gateway.account("prov", "main", "secret").await;
     let pool = told.gateway.pool.clone();
@@ -140,15 +163,6 @@ async fn failures_with_a_success_or_hours_between_are_not_told() {
         }
         told.serve(1);
     }
-    for _ in 0..4 {
-        pool.report(pool.taken(1), &Outcome::AuthRejected).unwrap();
-        assert!(told.over(61).await.is_empty());
-    }
-    // A burst of one moment says little.
-    for _ in 0..9 {
-        pool.report(pool.taken(1), &Outcome::AuthRejected).unwrap();
-    }
-    assert!(told.over(10).await.is_empty());
 }
 
 #[tokio::test]
@@ -164,7 +178,7 @@ async fn an_account_that_fails_beside_a_good_one_is_told() {
         said.extend(told.over(4).await);
     }
 
-    let text = "Account one of prov is out of use. Its last 4 requests failed.";
+    let text = "Account one of prov is not working. 3 requests failed since its last good answer.";
     assert_eq!(said, [text]);
 }
 
