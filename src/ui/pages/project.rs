@@ -217,7 +217,9 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
                         view.numbers, view.listed.state.clock.now()).is_none()))
             @match rules(&project.limits) {
                 None => p class="notice" { "Shared limits are unreadable." },
-                Some(limits) if limits.is_empty() => p class="muted" { "No shared limit" },
+                Some(limits) if limits.is_empty() => {
+                    @if project.parallel.is_none() { p class="muted" { "No shared limit" } }
+                }
                 Some(limits) => {
                     @for rule in &limits {
                         @let used = Use::read(rule, scope, view.numbers);
@@ -337,7 +339,9 @@ fn own(view: &View, key: &KeyInfo) -> Markup {
                 && view.key_refused_until(key).is_none()))
         @match rules(&key.limits) {
             None => "unreadable",
-            Some(limits) if limits.is_empty() => "none",
+            Some(limits) if limits.is_empty() => {
+                @if key.parallel.is_none() { "none" }
+            }
             Some(limits) => {
                 @for rule in &limits {
                     @let used = Use::read(rule, scope, view.numbers);

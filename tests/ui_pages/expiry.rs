@@ -136,3 +136,16 @@ async fn an_expired_key_is_listed_for_that_only() {
     assert_eq!(items.matches("Key dev").count(), 1, "{items}");
     assert!(items.contains("Expired"), "{items}");
 }
+
+#[tokio::test]
+async fn the_edit_page_says_when_the_key_was_made() {
+    let browser = Browser::open().await;
+    let dated = key(&browser, "dated", 3 * DAY, None).await;
+    let old = browser.key("default", "old", &[]).await;
+
+    let dated = text(&browser.page(&format!("keys/{dated}/edit")).await);
+    let old = text(&browser.page(&format!("keys/{old}/edit")).await);
+
+    assert!(dated.contains("Made: 2027-01-12 08:00 UTC"), "{dated}");
+    assert!(old.contains("Made: -"), "{old}");
+}

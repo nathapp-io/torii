@@ -118,7 +118,7 @@ legend {
   gap: 6px;
 }
 
-input[type="text"],
+input:is([type="text"], [type="date"]),
 select,
 textarea {
   width: 100%;
@@ -132,7 +132,7 @@ textarea {
   font: inherit;
 }
 
-input[type="text"][aria-invalid="true"] {
+input:is([type="text"], [type="date"])[aria-invalid="true"] {
   border: 2px solid var(--red);
 }
 
@@ -172,7 +172,7 @@ input[type="text"][aria-invalid="true"] {
   padding-right: 4px;
 }
 
-.grid input[type="text"] {
+.grid input:is([type="text"], [type="date"]) {
   padding-inline: 8px;
 }
 

@@ -11,6 +11,7 @@ use super::seen;
 use super::{Context, Named, Refusal, Sent, UNCHANGED, alert, is_gone, named};
 use crate::admin::{self, ApiError, BY_UI, KeyEdit, KeyInfo};
 use crate::ui::App;
+use crate::ui::pages::figures::{stamp, time};
 use crate::ui::pages::layout::{Current, View};
 use crate::ui::signed_in::{Form, SignedIn};
 
@@ -220,10 +221,15 @@ async fn edit_page(
     let stored = seen::key(config, key, project_of(ctx, key));
     ctx.show(Current::Project(&key.project), status, &title, |view| {
         let action = format!("{}/keys/{}/edit", view.base, key.id);
+        let now = stamp(view.listed.state.clock.now());
+        // Not known of a key from before torii kept it.
+        let made = key.created_at.as_deref();
+        let made = made.map_or("-".to_string(), |at| time(at, &now));
         let back = format!("projects/{}", key.project);
         html! {
             h1 { (title) }
             (alert(refusal.as_ref()))
+            p class="muted" data-utc=[&key.created_at] { "Made: " (made) }
             form class="stack" method="post" action=(action) {
                 input type="hidden" name="token" value=(view.token);
                 input type="hidden" name=(seen::FIELD) value=(stored);
