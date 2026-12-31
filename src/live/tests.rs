@@ -36,6 +36,7 @@ async fn changes_name_ids_and_settings_only() {
     let after = r#"
 [providers.b]
 base_url = "https://zz-new-host.test"
+allow_paths = ["v1/zz-path"]
 [providers.b.prices]
 zz-model = { input = 7.25, output = 1.0 }
 [providers.c]
@@ -51,15 +52,24 @@ base_url = "https://d.test"
         added: vec!["c".to_string()],
         changed: vec![ChangedProvider {
             id: "b".to_string(),
-            settings: vec!["base_url".to_string(), "prices".to_string()],
+            settings: ["base_url", "prices", "allow_paths"]
+                .map(String::from)
+                .to_vec(),
         }],
         removed: vec!["a".to_string()],
         settings: vec![],
         ui: None,
+        warnings: vec![],
     };
     assert_eq!(changes, expected);
     let sent = serde_json::to_string(&changes).unwrap();
-    for value in ["zz-new-host", "zz-third-host", "zz-model", "7.25"] {
+    for value in [
+        "zz-new-host",
+        "zz-third-host",
+        "zz-model",
+        "7.25",
+        "zz-path",
+    ] {
         assert!(!sent.contains(value), "{sent}");
     }
     let current = live.current();

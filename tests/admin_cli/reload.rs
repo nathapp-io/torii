@@ -42,14 +42,23 @@ async fn the_command_lists_what_changed() {
          removed: gone\n"
     );
     assert_eq!(second.stdout, "nothing changed\n");
-    assert_eq!((first.stderr.as_str(), second.stderr.as_str()), ("", ""));
+    let open = |ids: &str| {
+        format!(
+            "warning: gateway keys reach every path of {ids}, not only those that run a \
+             model; set `allow_paths` in the config\n"
+        )
+    };
+    let every = open("new-one, new-two, other, prov");
+    assert_eq!(first.stderr, every);
+    // Said again as long as it is so.
+    assert_eq!(second.stderr, every);
 }
 
 /// The settings that belong to no provider are listed by name.
 #[tokio::test]
 async fn the_command_lists_the_settings_that_changed() {
     let (upstream, gateway) = setup().await;
-    let before = provider("prov", &upstream, "");
+    let before = provider("prov", &upstream, "allow_paths = [\"inference\"]\n");
     rewrite(&gateway, &before);
     ok(&gateway, &["reload"]).await;
     let after = format!(

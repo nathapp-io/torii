@@ -202,6 +202,9 @@ pub async fn serve_with(
     // Also when this future is dropped.
     let closing = ui::Closing(ui.clone());
     ui.start(&config.ui, &gateway).await;
+    if let Some(warning) = config.open_paths_warning() {
+        tracing::warn!("{warning}");
+    }
     tracing::info!(%listen, database, version = VERSION, "listening");
     let data_app = build_app(gateway.clone());
     let data = server::run(

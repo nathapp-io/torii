@@ -53,6 +53,9 @@ pub struct Changes {
     pub settings: Vec<String>,
     #[serde(default)]
     pub ui: Option<UiChange>,
+    /// What to know about the config in use, whether or not it changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -217,6 +220,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         removed: missing_from(new, old),
         settings: listed(settings),
         ui: None,
+        warnings: Vec::new(),
     }
 }
 
@@ -300,7 +304,9 @@ impl Gateway {
             listen: wanted.listen,
             cause,
         })?;
+        let warning = pending.config().open_paths_warning();
         let mut changes = pending.commit();
+        changes.warnings.extend(warning);
         changes.ui = self.ui.apply(next, self).await;
         Ok(changes)
     }

@@ -9,8 +9,8 @@ use crate::proxy::forward::normalise_rest;
 /// The word for the calls in `INFERENCE`.
 const INFERENCE_WORD: &str = "inference";
 
-/// What a path ends in, whatever comes before: a base URL may leave a version
-/// or a route of the provider's own to the caller.
+/// What a path ends in. Before it may come what a base URL leaves to the
+/// caller, up to a version.
 const INFERENCE: [(Method, &str); 7] = [
     (Method::POST, "messages"),
     (Method::POST, "messages/count_tokens"),
@@ -60,12 +60,28 @@ impl AllowPaths {
     }
 }
 
-/// Both compare whole segments.
+/// Whether `path` is `end`, alone or right after a version. Below anything else
+/// the same word may name what is stored, as in `v1/threads/x/messages`.
 fn ends_in(path: &str, end: &str) -> bool {
-    path.strip_suffix(end)
-        .is_some_and(|before| before.is_empty() || before.ends_with('/'))
+    let Some(before) = path.strip_suffix(end) else {
+        return false;
+    };
+    let Some(before) = before.strip_suffix('/') else {
+        return before.is_empty();
+    };
+    let last = before.rsplit('/').next().unwrap_or_default();
+    // Some providers have OpenAI's API under this name.
+    last == "openai" || is_version(last)
 }
 
+/// `v1`, `v4` or `v1beta`.
+fn is_version(segment: &str) -> bool {
+    segment
+        .strip_prefix('v')
+        .is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Compares whole segments.
 fn is_under(path: &str, above: &str) -> bool {
     path.strip_prefix(above)
         .is_some_and(|below| below.is_empty() || below.starts_with('/'))

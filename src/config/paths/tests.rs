@@ -44,6 +44,14 @@ fn inference_is_the_calls_that_run_a_model_and_the_list_of_models() {
         (Method::POST, "v1/files", false),
         (Method::POST, "v1/fine_tuning/jobs", false),
         (Method::POST, "v1/audio/speech", false),
+        // The same words below something stored are not a model's call.
+        (Method::POST, "v1/threads/x/messages", false),
+        (Method::POST, "v1/conversations/x/responses", false),
+        (Method::GET, "v1/organization/models", false),
+        (Method::POST, "api/paas/v4/chat/completions", true),
+        (Method::POST, "openai/chat/completions", true),
+        (Method::POST, "video/chat/completions", false),
+        (Method::POST, "v/messages", false),
         // Whole segments, as they are written.
         (Method::POST, "v1/xmessages", false),
         (Method::POST, "v1/completions", false),

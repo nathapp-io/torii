@@ -182,6 +182,26 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Names the providers of which a gateway key reaches every path, unless
+    /// there is no credential that this would open. A ChatGPT provider is held
+    /// to the Codex paths without a setting.
+    pub(crate) fn open_paths_warning(&self) -> Option<String> {
+        let open = self.providers.values().filter(|provider| {
+            let closed = matches!(provider.auth, AuthStyle::ChatGpt | AuthStyle::None);
+            provider.allow_paths.is_every() && !closed
+        });
+        let ids: Vec<&str> = open.map(|provider| provider.id.as_str()).collect();
+        (!ids.is_empty()).then(|| {
+            format!(
+                "gateway keys reach every path of {}, not only those that run a model; \
+                 set `allow_paths` in the config",
+                ids.join(", ")
+            )
+        })
+    }
+}
+
 /// The text of a regular file, or of a link to one, of at most the size a
 /// config may have.
 fn read_file(path: &Path) -> Result<String, ConfigError> {
