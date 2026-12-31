@@ -1,0 +1,10 @@
+[Unit]
+Description=torii backup, daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+# After a time when the machine was off, too.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
