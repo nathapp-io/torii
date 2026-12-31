@@ -7,6 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 
+use super::ledger::millis;
 use super::uncounted::time;
 use super::{Backend, DEFAULT_PROJECT, Providers, Store, StoreError};
 use crate::limits::{self, LimitRule};
@@ -31,6 +32,16 @@ pub struct KeyChange {
     pub label: Option<String>,
     pub project: Option<String>,
     pub providers: Option<Providers>,
+    /// Until when the key works; the inner `None` is for ever.
+    pub expires: Option<Option<SystemTime>>,
+}
+
+/// When a new key was made, and until when it works: for ever when that is
+/// `None`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeyTimes {
+    pub created: Option<SystemTime>,
+    pub expires: Option<SystemTime>,
 }
 
 /// The project of a found key.
@@ -43,6 +54,8 @@ pub struct FoundProject {
     pub limits: Result<Vec<LimitRule>, StoreError>,
     /// As `FoundKey::uncounted_since`.
     pub uncounted_since: Option<SystemTime>,
+    /// As `FoundKey::parallel`.
+    pub parallel: Option<u32>,
 }
 
 pub struct FoundKey {
@@ -52,6 +65,10 @@ pub struct FoundKey {
     /// The time from which a request of the key that is not counted stops it;
     /// `None` allows them all.
     pub uncounted_since: Option<SystemTime>,
+    /// From this time on the key does not work.
+    pub expires_at: Option<SystemTime>,
+    /// A cap of its own on requests under way, in place of the config's.
+    pub parallel: Option<u32>,
     pub project: FoundProject,
 }
 
@@ -65,6 +82,25 @@ pub(super) struct KeyRow {
     pub limits: Result<Option<String>, StoreError>,
     /// Milliseconds since 1970, as the store keeps them.
     pub uncounted_since: Option<i64>,
+    pub created_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub parallel: Option<i64>,
+}
+
+/// A key to store.
+pub(super) struct NewRow {
+    pub project: String,
+    pub label: String,
+    pub hash: [u8; 32],
+    pub providers: Option<Vec<String>>,
+    pub limits: Option<String>,
+    pub created_at: Option<i64>,
+    pub expires_at: Option<i64>,
+}
+
+/// A stored cap. One that is no such number lets nothing through.
+pub(super) fn cap(stored: i64) -> u32 {
+    u32::try_from(stored).unwrap_or(0)
 }
 
 /// A key and its project as a backend found them. Each stored list of a key,
@@ -76,6 +112,7 @@ pub(super) struct FoundRow {
     pub project_enabled: bool,
     pub project_limits: Result<Option<String>, StoreError>,
     pub project_uncounted_since: Option<i64>,
+    pub project_parallel: Option<i64>,
 }
 
 impl Store {
@@ -110,14 +147,33 @@ impl Store {
         providers: Option<&[String]>,
         rules: &[LimitRule],
     ) -> Result<(GatewayKey, String), StoreError> {
+        self.create_key_at(project, label, providers, rules, KeyTimes::default())
+            .await
+    }
+
+    /// `create_key_in` for a key whose times are known.
+    pub async fn create_key_at(
+        &self,
+        project: &str,
+        label: &str,
+        providers: Option<&[String]>,
+        rules: &[LimitRule],
+        times: KeyTimes,
+    ) -> Result<(GatewayKey, String), StoreError> {
         let limits = stored_limits(rules)?;
         let plain = new_plaintext();
-        let hashed = hash(&plain);
-        let list = providers.map(<[String]>::to_vec);
-
+        let row = NewRow {
+            project: project.to_string(),
+            label: label.to_string(),
+            hash: hash(&plain),
+            providers: providers.map(<[String]>::to_vec),
+            limits,
+            created_at: times.created.map(millis),
+            expires_at: times.expires.map(millis),
+        };
         let id = match &*self.backend {
-            Backend::Sqlite(db) => db.insert_key(project, label, hashed, list, limits).await?,
-            Backend::Postgres(db) => db.insert_key(project, label, hashed, list, limits).await?,
+            Backend::Sqlite(db) => db.insert_key(row).await?,
+            Backend::Postgres(db) => db.insert_key(row).await?,
         };
         let key = GatewayKey {
             id,
@@ -318,16 +374,20 @@ fn gateway_key(row: KeyRow) -> Result<GatewayKey, StoreError> {
 fn found_key(mut row: FoundRow) -> Result<FoundKey, StoreError> {
     let limits = std::mem::replace(&mut row.key.limits, Ok(None));
     let uncounted = row.key.uncounted_since;
+    let (expires_at, parallel) = (row.key.expires_at, row.key.parallel);
     Ok(FoundKey {
         key: gateway_key(row.key)?,
         limits: limits.and_then(read_limits),
         uncounted_since: uncounted.map(time),
+        expires_at: expires_at.map(time),
+        parallel: parallel.map(cap),
         project: FoundProject {
             id: row.project_id,
             providers: read_providers(row.project_providers)?,
             enabled: row.project_enabled,
             limits: row.project_limits.and_then(read_limits),
             uncounted_since: row.project_uncounted_since.map(time),
+            parallel: row.project_parallel.map(cap),
         },
     })
 }

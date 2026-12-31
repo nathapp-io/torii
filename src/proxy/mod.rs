@@ -155,6 +155,7 @@ pub async fn handle(
             limits,
             uncounted_since,
             project,
+            ..
         } = found;
         log.key_id = Some(key.id);
         let provider = permitted(&state, &key, &project, &provider)?;
@@ -231,8 +232,8 @@ async fn slow_down(state: &AppState, address: std::net::IpAddr, refusal: &Refusa
     }
 }
 
-/// An unknown key, a disabled one, one of a disabled project and a missing one
-/// get the same answer.
+/// An unknown key, a disabled or expired one, one of a disabled project and a
+/// missing one get the same answer.
 async fn authenticate(
     state: &AppState,
     headers: &HeaderMap,
@@ -247,6 +248,7 @@ async fn authenticate(
         .find_key(&presented.secret)
         .await?
         .filter(|found| found.key.enabled && found.project.enabled)
+        .filter(|found| found.expires_at.is_none_or(|at| state.clock.now() < at))
         .ok_or_else(refused)?;
     Ok((found, presented.header))
 }

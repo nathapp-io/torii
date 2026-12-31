@@ -115,6 +115,7 @@ pub(crate) async fn edit_key(
         label: edit.label,
         project: edit.project,
         providers: providers_change(&state.config, edit.providers, edit.all_providers)?,
+        expires: None,
     };
     if change.label.is_none() && change.project.is_none() && change.providers.is_none() {
         return Err(ApiError::invalid(NOTHING_TO_CHANGE));

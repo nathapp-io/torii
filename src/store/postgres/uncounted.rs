@@ -3,6 +3,7 @@
 
 use sqlx::{AssertSqlSafe, Row};
 
+use super::schema::raise_mark;
 use super::{Postgres, begin};
 use crate::store::{Scope, StoreError, Uncounted};
 
@@ -85,7 +86,7 @@ impl Postgres {
                 .await?;
                 let changed = done.rows_affected() > 0;
                 if changed && since.is_some() {
-                    raise_mark(&mut tx).await?;
+                    raise_mark(&mut tx, STEP).await?;
                 }
                 tx.commit().await?;
                 Ok(changed)
@@ -113,7 +114,7 @@ impl Postgres {
                 .fetch_optional(&mut *tx)
                 .await?;
                 if id.is_some() && since.is_some() {
-                    raise_mark(&mut tx).await?;
+                    raise_mark(&mut tx, STEP).await?;
                 }
                 tx.commit().await?;
                 Ok(id)
@@ -121,23 +122,4 @@ impl Postgres {
         })
         .await
     }
-}
-
-/// Raises the mark to the number of the step that added the setting, when it
-/// is lower: nothing is lowered, and a mark that cannot be read is left as it
-/// is, as no build uses a database whose mark it cannot read.
-async fn raise_mark(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), StoreError> {
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE name = 'oldest_compatible' FOR UPDATE")
-            .fetch_optional(&mut **tx)
-            .await?;
-    let value = stored.as_deref().and_then(|text| text.parse::<i64>().ok());
-    if !value.is_some_and(|value| value < STEP) {
-        return Ok(());
-    }
-    sqlx::query("UPDATE meta SET value = $1 WHERE name = 'oldest_compatible'")
-        .bind(STEP.to_string())
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
 }

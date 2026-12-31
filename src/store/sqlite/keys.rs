@@ -2,33 +2,39 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
+use super::schema::{TIMES_STEP, raise_mark};
 use super::{Sqlite, duplicate_or};
-use crate::store::keys::{FoundRow, KeyRow, check_within, checked_list, stored_providers};
+use crate::store::keys::{FoundRow, KeyRow, NewRow, check_within, checked_list, stored_providers};
+use crate::store::ledger::millis;
 use crate::store::{KeyChange, StoreError};
 
 impl Sqlite {
-    pub(in crate::store) async fn insert_key(
-        &self,
-        project: &str,
-        label: &str,
-        hash: [u8; 32],
-        providers: Option<Vec<String>>,
-        limits: Option<String>,
-    ) -> Result<i64, StoreError> {
-        let (project, label) = (project.to_string(), label.to_string());
+    pub(in crate::store) async fn insert_key(&self, new: NewRow) -> Result<i64, StoreError> {
         self.run(move |conn| {
             // Immediate, so the project stays as it was looked at.
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (project_id, allowed) = project_named(&tx, &project)?;
-            check_within(providers.as_deref(), allowed)?;
-            let list = stored_providers(providers.as_deref())?;
+            let (project_id, allowed) = project_named(&tx, &new.project)?;
+            check_within(new.providers.as_deref(), allowed)?;
+            let list = stored_providers(new.providers.as_deref())?;
             tx.execute(
-                "INSERT INTO gateway_keys (label, hash, providers, limits, project_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![label, hash, list, limits, project_id],
+                "INSERT INTO gateway_keys (label, hash, providers, limits, project_id,
+                     created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    new.label,
+                    new.hash,
+                    list,
+                    new.limits,
+                    project_id,
+                    new.created_at,
+                    new.expires_at
+                ],
             )
             .map_err(|error| duplicate_or(error, StoreError::DuplicateLabel))?;
             let id = tx.last_insert_rowid();
+            if new.expires_at.is_some() {
+                raise_mark(&tx, TIMES_STEP)?;
+            }
             tx.commit()?;
             Ok(id)
         })
@@ -65,13 +71,26 @@ impl Sqlite {
             };
             let list = checked_list(&change, stored, allowed)?;
             let replace = list.is_some();
+            let expires = change.expires.flatten().map(millis);
             tx.execute(
                 "UPDATE gateway_keys SET label = COALESCE(?2, label), project_id = ?3,
-                     providers = CASE WHEN ?4 THEN ?5 ELSE providers END
+                     providers = CASE WHEN ?4 THEN ?5 ELSE providers END,
+                     expires_at = CASE WHEN ?6 THEN ?7 ELSE expires_at END
                  WHERE id = ?1",
-                params![id, change.label, project_id, replace, list.flatten()],
+                params![
+                    id,
+                    change.label,
+                    project_id,
+                    replace,
+                    list.flatten(),
+                    change.expires.is_some(),
+                    expires
+                ],
             )
             .map_err(|error| duplicate_or(error, StoreError::DuplicateLabel))?;
+            if expires.is_some() {
+                raise_mark(&tx, TIMES_STEP)?;
+            }
             tx.commit()?;
             Ok(())
         })
@@ -123,19 +142,21 @@ impl Sqlite {
             let found = conn
                 .query_row(
                     "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits,
-                         k.uncounted_since, p.id, p.providers, p.enabled, p.limits,
-                         p.uncounted_since
+                         k.uncounted_since, k.created_at, k.expires_at, k.parallel,
+                         p.id, p.providers, p.enabled, p.limits, p.uncounted_since,
+                         p.parallel
                      FROM gateway_keys k JOIN projects p ON p.id = k.project_id
                      WHERE k.hash = ?1 AND k.deleted = 0 AND p.deleted = 0",
                     params![hash],
                     |row| {
                         Ok(FoundRow {
                             key: key_row(row)?,
-                            project_id: row.get(7)?,
-                            project_providers: row.get(8)?,
-                            project_enabled: row.get(9)?,
-                            project_limits: row.get(10).map_err(StoreError::from),
-                            project_uncounted_since: row.get(11)?,
+                            project_id: row.get(10)?,
+                            project_providers: row.get(11)?,
+                            project_enabled: row.get(12)?,
+                            project_limits: row.get(13).map_err(StoreError::from),
+                            project_uncounted_since: row.get(14)?,
+                            project_parallel: row.get(15)?,
                         })
                     },
                 )
@@ -150,7 +171,7 @@ impl Sqlite {
         self.run(|conn| {
             let mut statement = conn.prepare(
                 "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits,
-                     k.uncounted_since
+                     k.uncounted_since, k.created_at, k.expires_at, k.parallel
                  FROM gateway_keys k JOIN projects p ON p.id = k.project_id
                  WHERE k.deleted = 0 ORDER BY k.id",
             )?;
@@ -232,6 +253,9 @@ fn key_row(row: &Row<'_>) -> rusqlite::Result<KeyRow> {
         enabled: row.get(4)?,
         limits: row.get(5).map_err(StoreError::from),
         uncounted_since: row.get(6)?,
+        created_at: row.get(7)?,
+        expires_at: row.get(8)?,
+        parallel: row.get(9)?,
     })
 }
 

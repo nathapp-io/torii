@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use super::keys::{read_limits, read_providers};
+use super::keys::{cap, read_limits, read_providers};
 use super::uncounted::time;
 use super::{Backend, Store, StoreError};
 use crate::limits::LimitRule;
@@ -19,6 +19,12 @@ pub struct ListedKey {
     pub enabled: bool,
     /// As `FoundKey::uncounted_since`.
     pub uncounted_since: Option<SystemTime>,
+    /// `None` for a key from before this was kept.
+    pub created_at: Option<SystemTime>,
+    /// As `FoundKey::expires_at`.
+    pub expires_at: Option<SystemTime>,
+    /// As `FoundKey::parallel`.
+    pub parallel: Option<u32>,
 }
 
 /// A project that is not deleted.
@@ -33,6 +39,8 @@ pub struct ListedProject {
     pub keys: u64,
     /// As `FoundKey::uncounted_since`.
     pub uncounted_since: Option<SystemTime>,
+    /// As `FoundKey::parallel`.
+    pub parallel: Option<u32>,
 }
 
 impl Store {
@@ -50,6 +58,9 @@ impl Store {
             limits: row.limits.and_then(read_limits),
             enabled: row.enabled,
             uncounted_since: row.uncounted_since.map(time),
+            created_at: row.created_at.map(time),
+            expires_at: row.expires_at.map(time),
+            parallel: row.parallel.map(cap),
         });
         Ok(listed.collect())
     }
@@ -68,6 +79,7 @@ impl Store {
             enabled: row.enabled,
             keys: row.keys.unsigned_abs(),
             uncounted_since: row.uncounted_since.map(time),
+            parallel: row.parallel.map(cap),
         });
         Ok(listed.collect())
     }

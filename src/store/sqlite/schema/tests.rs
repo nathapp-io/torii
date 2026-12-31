@@ -129,7 +129,7 @@ async fn a_version_3_database_keeps_its_data_and_gains_the_later_steps() {
     assert_eq!(store.list_accounts(None).await.unwrap().len(), 1);
     let totals = store.totals(&[(Scope::Key(1), UNIX_EPOCH)]).await.unwrap();
     assert_eq!(totals[0].requests, 1);
-    assert_eq!(pragma::<i64>(&store, "user_version"), 8);
+    assert_eq!(pragma::<i64>(&store, "user_version"), 9);
 }
 
 #[tokio::test]
@@ -169,7 +169,7 @@ async fn a_version_5_database_keeps_its_accounts_and_takes_claims() {
     let store = Store::open(&path).await.unwrap();
 
     assert_eq!(store.list_accounts(None).await.unwrap().len(), 1);
-    assert_eq!(pragma::<i64>(&store, "user_version"), 8);
+    assert_eq!(pragma::<i64>(&store, "user_version"), 9);
     assert!(store.claim_refresh(1, "a", 10, 20).await.unwrap());
     assert!(!store.claim_refresh(1, "b", 11, 21).await.unwrap());
 }
@@ -198,21 +198,21 @@ async fn a_ledger_uid_names_one_row_and_may_be_absent() {
 async fn a_newer_database_opens_while_it_is_marked_compatible() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("gateway.db");
-    newer_database(&path, 9, Some("5")).await;
+    newer_database(&path, 10, Some("5")).await;
 
     assert!(Store::open(&path).await.is_ok());
-    assert_eq!(user_version(&path), 9);
+    assert_eq!(user_version(&path), 10);
 }
 
 #[tokio::test]
 async fn a_newer_database_marked_incompatible_is_refused() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("gateway.db");
-    newer_database(&path, 9, Some("9")).await;
+    newer_database(&path, 10, Some("10")).await;
 
     assert!(matches!(
         Store::open(&path).await,
-        Err(StoreError::NewerSchema(9))
+        Err(StoreError::NewerSchema(10))
     ));
 }
 
@@ -221,10 +221,10 @@ async fn a_newer_database_without_a_readable_mark_is_refused() {
     for oldest in [None, Some("soon")] {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("gateway.db");
-        newer_database(&path, 9, oldest).await;
+        newer_database(&path, 10, oldest).await;
 
         assert!(
-            matches!(Store::open(&path).await, Err(StoreError::NewerSchema(9))),
+            matches!(Store::open(&path).await, Err(StoreError::NewerSchema(10))),
             "{oldest:?}"
         );
     }
@@ -234,14 +234,14 @@ async fn a_newer_database_without_a_readable_mark_is_refused() {
 async fn a_newer_database_without_the_table_of_the_mark_is_refused() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("gateway.db");
-    newer_database(&path, 9, Some("5")).await;
+    newer_database(&path, 10, Some("5")).await;
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch("DROP TABLE meta").unwrap();
     drop(conn);
 
     let result = Store::open(&path).await;
 
-    assert!(matches!(result, Err(StoreError::NewerSchema(9))));
+    assert!(matches!(result, Err(StoreError::NewerSchema(10))));
 }
 
 /// Overwrites the page that holds the rows of `meta`.
@@ -264,7 +264,7 @@ fn damage_the_mark(path: &Path) {
 async fn a_damaged_mark_is_a_database_error_not_a_newer_schema() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("gateway.db");
-    newer_database(&path, 9, Some("5")).await;
+    newer_database(&path, 10, Some("5")).await;
     damage_the_mark(&path);
 
     let result = Store::open(&path).await;
@@ -301,4 +301,38 @@ async fn poisoned_lock_is_an_error_not_a_panic() {
 
     assert!(panicked.is_err());
     assert!(matches!(store.list_keys().await, Err(StoreError::Poisoned)));
+}
+
+/// The step before the times of keys: what was stored stays, without any.
+#[tokio::test]
+async fn a_version_8_database_keeps_its_keys_without_times_or_caps() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("gateway.db");
+    let conn = Connection::open(&path).unwrap();
+    for sql in &MIGRATIONS[..8] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO gateway_keys (label, hash) VALUES ('app', x'00');
+         PRAGMA user_version = 8;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&path).await.unwrap();
+
+    let key = store.key_listing().await.unwrap().remove(0);
+    assert_eq!((key.label.as_str(), key.enabled), ("app", true));
+    assert_eq!((key.created_at, key.expires_at), (None, None));
+    assert_eq!(key.parallel, None);
+    let mark: String = store
+        .conn()
+        .unwrap()
+        .query_row(
+            "SELECT value FROM meta WHERE name = 'oldest_compatible'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(mark, "5", "the step alone keeps no version out");
 }

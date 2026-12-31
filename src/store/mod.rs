@@ -24,7 +24,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 
 pub use accounts::{Account, AccountKind};
-pub use keys::{FoundKey, FoundProject, GatewayKey, KeyChange};
+pub use keys::{FoundKey, FoundProject, GatewayKey, KeyChange, KeyTimes};
 pub use ledger::{GroupBy, KeyUse, LedgerRow, ReportRow, Scope, Step, StepRow, Totals, cost};
 pub use listing::{ListedKey, ListedProject};
 pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unbound, log_unrecorded};
