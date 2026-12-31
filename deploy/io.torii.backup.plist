@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- A template: install-service.sh replaces __TORII_BIN__, __HOME__ (the
+     torii home directory) and __BACKUPS__ for `backup-daily`. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.torii.backup</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__TORII_BIN__</string>
+        <string>backup</string>
+        <string>__BACKUPS__</string>
+        <string>--keep</string>
+        <string>14</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>TORII_HOME</key>
+        <string>__HOME__</string>
+    </dict>
+    <!-- When the Mac sleeps at that time, launchd runs it on waking up. -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>3</integer>
+        <key>Minute</key>
+        <integer>30</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__HOME__/logs/backup.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/logs/backup.log</string>
+</dict>
+</plist>

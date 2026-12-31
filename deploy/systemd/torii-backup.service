@@ -1,0 +1,21 @@
+# A backup of one torii on SQLite with its home in /var/lib/torii. Not for the
+# instances of torii@.service: they use PostgreSQL, which `torii backup` refuses.
+[Unit]
+Description=torii backup
+
+[Service]
+Type=oneshot
+# The user that torii runs as.
+User=torii
+Group=torii
+UMask=0077
+# systemd makes both directories and hands them to `torii`. The home must be
+# writable: SQLite keeps its locks next to the database.
+StateDirectory=torii torii-backups
+StateDirectoryMode=0700
+Environment=TORII_HOME=/var/lib/torii
+ExecStart=/opt/torii/torii backup /var/lib/torii-backups --keep 14
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

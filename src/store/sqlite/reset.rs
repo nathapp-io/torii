@@ -70,7 +70,7 @@ impl Sqlite {
     }
 }
 
-fn vacuum_into(conn: &Connection, path: &Path) -> Result<(), StoreError> {
+pub(super) fn vacuum_into(conn: &Connection, path: &Path) -> Result<(), StoreError> {
     let text = path.to_str().ok_or_else(|| {
         let message = "the path of the copy is not valid UTF-8";
         std::io::Error::new(std::io::ErrorKind::InvalidInput, message)

@@ -15,6 +15,10 @@
     <dict>
         <key>TORII_HOME</key>
         <string>__HOME__</string>
+        <!-- torii puts this file aside when it is full. launchd does not do so
+             for the two below, which get only what is said without a log. -->
+        <key>TORII_LOG_FILE</key>
+        <string>__HOME__/logs/torii.log</string>
     </dict>
     <!-- Longer than the default stop of 0 + 3 seconds, so that the ledger rows
          of replies cut short are written before launchd kills the process.

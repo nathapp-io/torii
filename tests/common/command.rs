@@ -11,12 +11,13 @@ use super::TestDb;
 
 /// The variables `torii serve` takes its database, master key and config file
 /// from.
-const VARIABLES: [&str; 5] = [
+const VARIABLES: [&str; 6] = [
     "TORII_DATABASE_URL",
     "TORII_DATABASE_URL_FILE",
     "TORII_DATABASE_ALLOW_PLAINTEXT",
     "TORII_MASTER_KEY_FILE",
     "TORII_CONFIG_FILE",
+    "TORII_LOG_FILE",
 ];
 
 /// Puts a master key in `home`, as an operator must for PostgreSQL.

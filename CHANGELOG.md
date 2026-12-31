@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `torii backup <dir>` copies the SQLite database and the config into a new folder,
+  torii running or not. `--keep N` deletes older backups, and `--with-master-key`
+  adds the key that opens the accounts. `deploy/install-service.sh backup-daily
+  <dir>` makes one every day, and `deploy/systemd/` has a timer for it.
+- `TORII_LOG_FILE` names a file for the log of `serve`, which is put aside at 10 MB;
+  five old ones are kept. The launchd service uses it once
+  `deploy/install-service.sh` is run again: its log is then in `logs/torii.log`, no
+  longer in `logs/torii.err.log`.
 - A key can expire: `--expires 30d` or `--expires 2027-03-01` on `torii key create`
   and `torii key edit`, `--no-expiry` to take it away, and a date in the web UI's
   forms. `torii key list` and the web UI show it, and when a key was last used.

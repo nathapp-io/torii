@@ -5,6 +5,8 @@
 mod compose;
 #[path = "examples/kubernetes.rs"]
 mod kubernetes;
+#[path = "examples/launchd.rs"]
+mod launchd;
 
 use std::fs;
 use std::io::Write;

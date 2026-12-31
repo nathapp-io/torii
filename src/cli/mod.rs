@@ -4,6 +4,7 @@
 
 mod account;
 mod ask;
+mod backup;
 mod key;
 mod login;
 mod master_key;
@@ -105,6 +106,8 @@ pub enum Command {
     /// Make a master key, or reset a lost one
     #[command(subcommand)]
     MasterKey(master_key::MasterKeyCommand),
+    /// Copy the database and the config into a new folder, torii running or not
+    Backup(backup::BackupArgs),
     /// Show each account and what it did today
     Status,
     /// Show usage totals
@@ -165,6 +168,9 @@ pub async fn run(command: Command, home: &Home) -> ExitCode {
     if let Command::MasterKey(command) = command {
         return master_key::run(command).await;
     }
+    if let Command::Backup(args) = command {
+        return backup::run(args);
+    }
     match dispatch(command, home).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -179,7 +185,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
     let client = Client::connect_to(&home.admin_sock())?;
     match command {
         // Handled by the caller and above.
-        Command::Serve | Command::MasterKey(_) => Ok(()),
+        Command::Serve | Command::MasterKey(_) | Command::Backup(_) => Ok(()),
         Command::Key(command) => key::run(command, &client).await,
         Command::Project(command) => project::run(command, &client).await,
         Command::Account(command) => account::run(command, &client).await,

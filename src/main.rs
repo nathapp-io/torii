@@ -6,7 +6,9 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::oneshot;
 use torii::Setup;
 use torii::cli::{self, Command};
+use torii::log_file::{KEPT, LogFile, MAX_BYTES};
 use torii::paths::Home;
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -38,10 +40,22 @@ async fn command_line() -> ExitCode {
     if !matches!(command, Command::Serve) {
         return cli::run(command, &Home::resolve()).await;
     }
-    // Colour codes would be noise in the service's log file.
+    let file = match torii::log_file_named() {
+        Ok(file) => file.map(|path| LogFile::new(path, MAX_BYTES, KEPT)),
+        Err(error) => {
+            eprintln!("torii: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Colour codes would be noise in a file, the service's own among them.
+    let colours = file.is_none() && std::io::stderr().is_terminal();
+    let writer = match file {
+        Some(file) => BoxMakeWriter::new(file),
+        None => BoxMakeWriter::new(std::io::stderr),
+    };
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
+        .with_writer(writer)
+        .with_ansi(colours)
         .finish()
         .with(torii::log_filter())
         .init();

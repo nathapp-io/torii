@@ -35,6 +35,7 @@ pub use projects::{DEFAULT_PROJECT, Project, Providers};
 pub(crate) use refusals::RefusalRow;
 pub use reset::{Cleared, Reset};
 pub(crate) use sessions::{LIFETIME, REFRESH, SharedSessions};
+pub(crate) use sqlite::{copy_database, is_sound};
 pub use uncounted::Uncounted;
 #[cfg(test)]
 pub(crate) use {
