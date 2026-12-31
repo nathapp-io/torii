@@ -278,6 +278,63 @@ async fn the_route_refuses_another_value_and_unknown_scopes() {
     }
 }
 
+/// Listings have no cap on the number of scopes watched for uncounted use.
+#[tokio::test]
+async fn listings_support_more_than_500_refuse_scopes() {
+    use torii::clock::Clock;
+    use torii::limits::parse_rule;
+    let gateway = TestGateway::start_on_sqlite("").await;
+    let rules = [parse_rule("day:tokens=1000").unwrap()];
+    for n in 0..501 {
+        let name = format!("app-{n}");
+        gateway
+            .store
+            .create_project(&name, None, &rules)
+            .await
+            .unwrap();
+        gateway
+            .store
+            .set_project_uncounted(&name, Some(gateway.clock.now()))
+            .await
+            .unwrap();
+        let (key, _) = gateway
+            .store
+            .create_key_in(&name, &name, None, &rules)
+            .await
+            .unwrap();
+        gateway
+            .store
+            .set_key_uncounted(key.id, Some(gateway.clock.now()))
+            .await
+            .unwrap();
+    }
+    for target in ["/keys", "/projects"] {
+        let (status, body) = admin(&gateway, "GET", target, "").await;
+        assert_eq!(status, 200, "{target}: {body}");
+        let rows: Value = serde_json::from_str(&body).unwrap();
+        assert!(rows.as_array().unwrap().len() >= 501);
+    }
+}
+
+/// A warning-only lookup must not fail after a change was already committed.
+#[tokio::test]
+async fn warning_lookup_failure_leaves_refuse_unchanged_and_allow_skips_it() {
+    let (_upstream, gateway) = setup().await;
+    let (key, _) = gateway.store.create_key("a", None).await.unwrap();
+    let damage = "ALTER TABLE projects DROP COLUMN uncounted_since";
+    gateway.db.execute(damage, damage).await;
+    let target = format!("/keys/{}/uncounted", key.id);
+    let (status, _) = admin(&gateway, "PUT", &target, r#"{"uncounted":"refuse"}"#).await;
+    assert_eq!(status, 500);
+    assert!(
+        gateway.store.key_listing().await.unwrap()[0]
+            .uncounted_since
+            .is_none()
+    );
+    let (status, body) = admin(&gateway, "PUT", &target, r#"{"uncounted":"allow"}"#).await;
+    assert_eq!(status, 200, "{body}");
+}
+
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
 

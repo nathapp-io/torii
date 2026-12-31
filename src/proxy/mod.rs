@@ -118,6 +118,7 @@ pub async fn handle(
     request: Request,
 ) -> Response {
     let received = Instant::now();
+    let at = state.clock.now();
     // Apart, because a borrow of the whole request cannot be held over a wait.
     let (head, body) = request.into_parts();
     // Taken from the raw URI: an extractor would percent-decode it.
@@ -133,7 +134,7 @@ pub async fn handle(
         Err(_) => detect(&setting, ""),
     };
     // Only a configured id is logged: the caller chose the text in the path.
-    let mut log = RequestLog::new(received, found.map(|found| found.id.clone()), wire);
+    let mut log = RequestLog::new(received, at, found.map(|found| found.id.clone()), wire);
     let admitted = async {
         let (found, header) = match authenticate(&state, &head.headers).await {
             Ok(authenticated) => authenticated,

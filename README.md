@@ -257,9 +257,19 @@ account has been signed in, the way back is the copy made before the upgrade.
 Deleting the account does not make the database work for such a version again:
 its row stays, marked deleted, and the kind is still `chatgpt`.
 
-A version from before this one does not know that an account is deleted, and
-starts on the database all the same. It lists a deleted account as a disabled
-one without a secret, under its name followed by `#` and its id, such as
+A version from before this one does not start on a database in which
+`uncounted refuse` has ever been set on a key or project. Setting `allow` again
+does not remove this compatibility restriction. Before enabling `refuse`,
+replace **every older instance**, on every machine: an older instance already
+running does not recheck the database version and would let stopped keys go
+on. Keep a database copy from before enabling it if you need to roll back.
+Without ever setting `refuse`, this upgrade leaves the database compatible
+with the preceding version (subject to the other restrictions here).
+
+A version from before this one does not know that an account is deleted and,
+unless `refuse` has ever been set, starts on the database all the same. It lists
+a deleted account as a disabled one without a secret, under its name followed
+by `#` and its id, such as
 `one#1`: it sends no request to it and refuses to enable it. Such an account
 must not be given a secret there with `torii account replace <id>`, also when a
 reset of the master key lists it, as that version would use it again.
@@ -1006,6 +1016,8 @@ torii key list
 torii key edit 1 --label laptop    # also --project, --providers, --all-providers
 torii key limit 1 day:requests=500 month:cost=20
 torii key limit 1             # no rules: clears the limits
+torii key uncounted 1 refuse  # stop on use a token or cost limit cannot count
+torii key uncounted 1 allow   # the default; allow such use
 torii key disable 1
 torii key enable 1
 torii key replace 1           # a new secret, printed once; the old one stops
@@ -1351,6 +1363,54 @@ warnings when they apply:
 
 `torii usage` shows how many successful requests had unknown usage.
 
+### Stop on uncounted use
+
+By default, `uncounted` is `allow` on each key and project: missing usage or a
+missing price does not stop requests. To stop after use that a token or cost
+limit cannot count:
+
+```sh
+torii key uncounted 1 refuse
+torii project uncounted app refuse
+# Return to allowing uncounted use:
+torii key uncounted 1 allow
+torii project uncounted app allow
+```
+
+Each setting applies only to its own token and cost rules, not to those of the
+other scope. Without such a rule, `refuse` stops nothing and warns. A project's
+setting stops all the keys currently in it; a moved key takes its use along.
+
+A POST sent to at least one account may be billed when it gets a 2xx reply or
+when the caller leaves before a reply (recorded as 499). Such a
+request is uncounted toward tokens if it has none of the four token counts,
+and toward cost if it has no cost, whether because usage or a price is missing.
+Listing models and counting tokens (`count_tokens`, `input_tokens` and
+`:countTokens` endpoints) never stop a key this way. Other POSTs without usage,
+such as speech, images, moderation or file uploads, can.
+
+With `refuse`, a stream the caller cuts before its usage arrives stops the key,
+as does an OpenAI chat stream that was not asked for usage. The first uncounted
+request still goes through, as do requests already in flight. The next request
+gets 429 with `retry-after`. Requests belong to their arrival time, not when
+they finish. A stop holds across restarts; PostgreSQL instances see another
+instance's use once stored. This is not a hard spending cap.
+
+A stopped key goes on when the window of every stopping rule ends, or when the
+operator sets `refuse` again to acknowledge the use and start counting from now.
+Requests already in flight before that reset do not stop it when they finish.
+Setting `allow` also lets it go on. These changes do not clear reached limits.
+`torii key list` and `torii project list` show `allow`, `refuse`, or
+`stopped until <time>` in `UNCOUNTED`. The homepage and project page show stops
+and recovery commands; the setting is changed only by command, not in the UI.
+If stopped-state usage cannot be read in time, those pages say so rather than
+claiming nothing is stopped.
+
+For keys used for calls that never report usage, such as speech, use a requests
+limit instead of `refuse`. Before enabling `refuse`, replace every older instance
+and read [Going back to an older version](#going-back-to-an-older-version): its
+first use permanently raises the database's compatibility requirement.
+
 ## Web UI
 
 Pages for projects, keys, accounts and usage, on a port of their own. It is off
@@ -1420,8 +1480,8 @@ of `127.0.0.1` and sign in again.
 
 | Page | What it does |
 |---|---|
-| All projects | what needs attention, such as reached limits and accounts that cannot be used; each project with its keys, requests today and shared limits; makes a project |
-| A project | its shared limits, keys and usage by model; edits, disables, enables and deletes it; makes, edits, replaces, disables, enables and deletes keys |
+| All projects | what needs attention, such as reached limits, uncounted stops and accounts that cannot be used; each project with its keys, requests today and shared limits; makes a project |
+| A project | its shared limits, keys, uncounted setting and stops with recovery commands, and usage by model; edits, disables, enables and deletes it; makes, edits, replaces, disables, enables and deletes keys |
 | Accounts | each account's state and use today; orders, disables, enables and deletes them |
 | Usage | a chart of requests, tokens or cost, and totals, for 24 hours, 7 or 30 days, by project, key, provider, account, model or tag |
 
@@ -1450,7 +1510,8 @@ database, last):
   401;
 - a provider that the key or its project does not allow: 403; an unknown
   provider: 404;
-- a reached limit: 429;
+- a reached limit, or a key or project stopped by uncounted use with `refuse`:
+  429, with `retry-after` until its window ends;
 - a database that cannot be reached or used, so that a key, a limit or an
   account cannot be read: 503. This can also follow an account that gave no
   reply.

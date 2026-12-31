@@ -8,6 +8,7 @@ use maud::{Html as Markup, html};
 use super::accounts::words;
 use super::figures::{refused_until, rules, stamp, time};
 use super::layout::View;
+use super::stopped;
 use crate::admin::AccountInfo;
 use crate::store::Scope;
 
@@ -105,20 +106,26 @@ fn stopped_by_itself(account: &AccountInfo) -> bool {
 /// be read, which refuses them too.
 fn of_limits(view: &View) -> Vec<Item> {
     let clock = view.listed.state.clock.now();
-    let item = |name: String, project: &str, readable: bool, until: Option<String>| {
+    let item = |name: String, project: &str, readable: bool, until: Option<String>, scope| {
+        let stopped = view.stopped_until(scope);
         let says = match (readable, &until) {
             (false, _) => "Its limits cannot be read, so its requests fail.".to_string(),
             (true, Some(until)) => {
                 let ends = time(until, &stamp(clock));
                 format!("Limit reached, refused until {ends}")
             }
-            (true, None) => return None,
+            (true, None) => match stopped {
+                Some(until) => stopped::words(until, &stamp(clock)),
+                None => return None,
+            },
         };
         Some(Item {
             name,
             page: format!("projects/{project}"),
             says,
-            at: until.filter(|_| readable),
+            at: until
+                .or_else(|| stopped.map(str::to_string))
+                .filter(|_| readable),
         })
     };
     let projects = view
@@ -132,7 +139,7 @@ fn of_limits(view: &View) -> Vec<Item> {
         let read = limits.as_deref().unwrap_or_default();
         let until = refused_until(read, scope, view.numbers, clock);
         let name = format!("Project {}", project.name);
-        item(name, &project.name, limits.is_some(), until)
+        item(name, &project.name, limits.is_some(), until, scope)
     });
     // A key of a disabled project is as stopped as the operator wanted it.
     let keys = view.listed.keys.iter().filter(|key| {
@@ -142,7 +149,13 @@ fn of_limits(view: &View) -> Vec<Item> {
     let keys = keys.filter_map(|key| {
         let name = format!("Key {} in {}", key.label, key.project);
         let readable = rules(&key.limits).is_some();
-        item(name, &key.project, readable, view.key_refused_until(key))
+        item(
+            name,
+            &key.project,
+            readable,
+            view.key_refused_until(key),
+            Scope::Key(key.id),
+        )
     });
     projects.chain(keys).collect()
 }

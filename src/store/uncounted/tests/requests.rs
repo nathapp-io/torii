@@ -307,10 +307,27 @@ async fn a_row_stored_and_not_yet_confirmed_is_counted_once() {
     .unwrap();
     lock.commit().unwrap();
 
-    let once = Uncounted { tokens: 1, cost: 1 };
-    assert_eq!(uncounted(&store, Scope::Key(1), at(0)).await, once);
+    // Cross several SQL batches, with distinct answers on either side of
+    // each boundary. The uid is excluded in every batch while still queued.
+    let of: Vec<_> = (0..1001)
+        .map(|n| match n % 3 {
+            0 => (Scope::Key(1), at(0)),
+            1 => (Scope::Key(2), at(0)),
+            _ => (Scope::Key(1), at(2000)),
+        })
+        .collect();
+    let expected: Vec<_> = (0..1001)
+        .map(|n| {
+            if n % 3 == 0 {
+                Uncounted { tokens: 1, cost: 1 }
+            } else {
+                Uncounted { tokens: 0, cost: 0 }
+            }
+        })
+        .collect();
+    assert_eq!(store.uncounted(&of).await.unwrap(), expected);
     stored(&store).await;
-    assert_eq!(uncounted(&store, Scope::Key(1), at(0)).await, once);
+    assert_eq!(store.uncounted(&of).await.unwrap(), expected);
     let rows: i64 = other
         .query_row("SELECT COUNT(*) FROM ledger", [], |row| row.get(0))
         .unwrap();

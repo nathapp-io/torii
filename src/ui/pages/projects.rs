@@ -7,6 +7,7 @@ use maud::{Html as Markup, html};
 use super::attention::attention;
 use super::figures::{Use, partial_note, refused_until, rules};
 use super::layout::{Current, Listed, View, as_of, page};
+use super::stopped::{self, Stopped};
 use super::tables::{table, text};
 use crate::admin::{self, ProjectInfo};
 use crate::store::Scope;
@@ -20,16 +21,18 @@ pub(in crate::ui) async fn all(signed: SignedIn, State(app): State<App>) -> Resp
         Err(refused) => return refused,
     };
     // Side by side, so that a slow database is waited for once.
-    let (numbers, accounts) = tokio::join!(
+    let (numbers, accounts, stopped) = tokio::join!(
         listed.numbers(&app),
         tokio::time::timeout(WAIT, admin::accounts(&listed.state)),
+        Stopped::read(&listed),
     );
-    let view = View::new(&signed, &listed, &numbers, Current::AllProjects);
+    let view = View::new(&signed, &listed, &numbers, Current::AllProjects).with_stopped(&stopped);
     let body = html! {
         div class="heading" {
             h1 { "Projects" }
             a class="button" href={ (view.base) "/new-project" } { "New project" }
         }
+        (stopped.notice())
         @match &accounts {
             Ok(Ok(accounts)) => (attention(&view, accounts)),
             _ => p class="notice" { "The accounts could not be read." },
@@ -83,6 +86,10 @@ fn projects(view: &View) -> Markup {
 fn shared(view: &View, project: &ProjectInfo) -> Markup {
     let scope = Scope::Project(project.id);
     html! {
+        (stopped::setting(project.uncounted, &project.limits,
+            project.enabled && view.stopped_until(scope).is_some()
+                && refused_until(&rules(&project.limits).unwrap_or_default(), scope,
+                    view.numbers, view.listed.state.clock.now()).is_none()))
         @match rules(&project.limits) {
             None => "unreadable",
             Some(limits) if limits.is_empty() => "none",

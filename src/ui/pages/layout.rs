@@ -92,6 +92,7 @@ pub(super) struct View<'a> {
     notices: Vec<String>,
     pub listed: &'a Listed,
     pub numbers: &'a Numbers,
+    pub stopped: Option<&'a super::stopped::Stopped>,
     current: Current<'a>,
 }
 
@@ -108,8 +109,18 @@ impl<'a> View<'a> {
             notices: signed.sessions.take_notices(&signed.session),
             listed,
             numbers,
+            stopped: None,
             current,
         }
+    }
+
+    pub fn with_stopped(mut self, stopped: &'a super::stopped::Stopped) -> Self {
+        self.stopped = Some(stopped);
+        self
+    }
+
+    pub fn stopped_until(&self, scope: Scope) -> Option<&str> {
+        self.stopped?.until(scope)
     }
 
     pub fn today(&self, scope: Scope) -> String {

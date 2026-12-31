@@ -76,6 +76,12 @@ pub(crate) async fn set_key_uncounted(
         let keys = state.store.key_listing().await?;
         let found = keys.into_iter().find(|key| key.id == id);
         let key = found.ok_or(StoreError::NoSuchKey)?;
+        // Resolve warning-only reads before changing state. Allow needs none.
+        let allowed = if setting == Uncounted::Refuse {
+            project_providers(&state, &key.project).await?
+        } else {
+            None
+        };
         let since = setting.since(&state);
         if !state.store.set_key_uncounted(id, since).await? {
             return Err(StoreError::NoSuchKey.into());
@@ -87,7 +93,6 @@ pub(crate) async fn set_key_uncounted(
             "key uncounted set"
         );
         // With a list that cannot be read, any provider may be meant.
-        let allowed = project_providers(&state, &key.project).await?;
         let own = key.providers.ok().flatten();
         let allowed = reachable(own.as_deref(), allowed);
         Ok(warnings_for(&state, allowed.as_deref(), key.limits, setting).await)

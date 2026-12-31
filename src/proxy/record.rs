@@ -24,6 +24,8 @@ const MODEL_MAX_CHARS: usize = 128;
 /// body.
 pub(super) struct RequestLog {
     received: Instant,
+    /// Arrival by the gateway clock, before admission or a buffered upload.
+    at: SystemTime,
     pub(super) key_id: Option<i64>,
     /// A configured provider id.
     provider: Option<String>,
@@ -35,9 +37,15 @@ pub(super) struct RequestLog {
 }
 
 impl RequestLog {
-    pub(super) fn new(received: Instant, provider: Option<String>, wire: Wire) -> RequestLog {
+    pub(super) fn new(
+        received: Instant,
+        at: SystemTime,
+        provider: Option<String>,
+        wire: Wire,
+    ) -> RequestLog {
         RequestLog {
             received,
+            at,
             key_id: None,
             provider,
             account_id: None,
@@ -84,7 +92,7 @@ pub(super) struct Recorder {
 impl Recorder {
     pub(super) fn new(state: AppState, log: RequestLog, meta: RequestMeta, wire: Wire) -> Recorder {
         Recorder {
-            at: state.clock.now(),
+            at: log.at,
             state,
             log,
             meta,

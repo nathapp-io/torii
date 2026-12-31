@@ -128,6 +128,47 @@ async fn ledger_rows(gateway: &TestGateway) -> i64 {
     count[0][0].int().unwrap()
 }
 
+/// A reset ignores requests that arrived earlier, even if still uploading.
+#[tokio::test]
+async fn resetting_refuse_during_a_buffered_upload_does_not_restop_the_key() {
+    use axum::body::{Body, to_bytes};
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let (upstream, gateway) = setup().await;
+    let (id, key) = key_with(&gateway, "a", &["day:tokens=1000"]).await;
+    stop_key(&gateway, id).await;
+    answers(&upstream, "{}", 2);
+    let (reading, read) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = tokio::sync::oneshot::channel();
+    let body = Body::from_stream(futures_util::stream::once(async move {
+        reading.send(()).unwrap();
+        resumed.await.unwrap();
+        Ok::<_, std::io::Error>("{}")
+    }));
+    let request = Request::post(MESSAGES)
+        .header("x-api-key", &key)
+        .header("content-length", "2")
+        .extension(ConnectInfo(
+            "127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap(),
+        ))
+        .body(body)
+        .unwrap();
+    let app = gateway.app.clone();
+    let upload = tokio::spawn(async move {
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    });
+    read.await.unwrap(); // Admission finished and the buffered body is being read.
+    gateway.clock.advance(Duration::from_secs(1));
+    stop_key(&gateway, id).await;
+    resume.send(()).unwrap();
+    upload.await.unwrap();
+    assert_eq!(post(&gateway, &key, MESSAGES).await.status, 200);
+}
+
 /// AC-1: a speech request answered 200 is uncounted, so the next is refused.
 #[tokio::test]
 async fn a_key_with_a_token_rule_gets_429_after_an_uncounted_speech_request() {

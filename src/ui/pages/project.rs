@@ -11,6 +11,7 @@ use super::chart::Shown;
 use super::figures::{Use, bar, partial_note, refused_until, rules, stamp, time};
 use super::layout::{Current, Listed, View, as_of, page};
 use super::refused;
+use super::stopped::{self, Stopped};
 use super::tables::{
     ACTIONS, RANGES, Range, button, choice, link, range, styled_button, table, text, usage,
 };
@@ -48,7 +49,7 @@ pub(in crate::ui) async fn one(
     };
     let range = range(since.as_deref());
     // Side by side, so that a slow database is waited for once.
-    let (numbers, models) = tokio::join!(
+    let (numbers, models, stopped) = tokio::join!(
         listed.numbers(&app),
         tokio::time::timeout(
             WAIT,
@@ -60,9 +61,10 @@ pub(in crate::ui) async fn one(
                 range.steps
             )
         ),
+        Stopped::read(&listed),
     );
     let current = Current::Project(&project.name);
-    let view = View::new(&signed, &listed, &numbers, current);
+    let view = View::new(&signed, &listed, &numbers, current).with_stopped(&stopped);
     let models = match models {
         Ok(Ok(rows)) => Ok(rows),
         Ok(Err(error)) => Err(error.message().to_string()),
@@ -97,6 +99,7 @@ fn body(
         })
         .collect();
     html! {
+        @if let Some(stopped) = view.stopped { (stopped.notice()) }
         (intro(view, project))
         (shared(view, project))
         section {
@@ -167,6 +170,14 @@ fn intro(view: &View, project: &ProjectInfo) -> Markup {
                     (time(until, &stamp(now))) "."
                 }
             }
+            @else if let Some(until) = view.stopped_until(Scope::Project(project.id)) {
+                p class="notice stop" data-utc=(until) {
+                    strong { "Requests are stopped." }
+                    " A request could not be counted toward a shared limit. This project's keys are refused until "
+                    (time(until, &stamp(now))) "."
+                }
+                p { code { "torii project uncounted " (project.name) " refuse" } }
+            }
             p class="muted" { (state) "Providers: " (providers(&project.providers, "any")) }
             @if project.name != DEFAULT_PROJECT && project.keys > 0 {
                 p class="muted" {
@@ -193,6 +204,10 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
     html! {
         section class="shared" {
             h2 class="hidden" { "Shared limits" }
+            (stopped::setting(project.uncounted, &project.limits,
+                project.enabled && view.stopped_until(scope).is_some()
+                    && refused_until(&rules(&project.limits).unwrap_or_default(), scope,
+                        view.numbers, view.listed.state.clock.now()).is_none()))
             @match rules(&project.limits) {
                 None => p class="notice" { "Shared limits are unreadable." },
                 Some(limits) if limits.is_empty() => p class="muted" { "No shared limit" },
@@ -268,6 +283,13 @@ fn key_state(view: &View, project: &ProjectInfo, key: &KeyInfo) -> Markup {
             } @else {
                 span class="reached" { "Limit reached" }
             }
+        } @else if let Some(until) = view.stopped_until(Scope::Key(key.id)) {
+            @if project.enabled {
+                span class="reached" data-utc=(until) { (stopped::words(until, &now)) }
+                p { code { "torii key uncounted " (key.id) " refuse" } }
+            } @else {
+                span class="reached" { "Stopped: a request could not be counted" }
+            }
         } @else {
             "Enabled"
         }
@@ -293,6 +315,9 @@ fn key_actions(view: &View, key: &KeyInfo) -> Markup {
 fn own(view: &View, key: &KeyInfo) -> Markup {
     let scope = Scope::Key(key.id);
     html! {
+        (stopped::setting(key.uncounted, &key.limits,
+            key.enabled && view.stopped_until(scope).is_some()
+                && view.key_refused_until(key).is_none()))
         @match rules(&key.limits) {
             None => "unreadable",
             Some(limits) if limits.is_empty() => "none",

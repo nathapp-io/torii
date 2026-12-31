@@ -30,35 +30,45 @@ impl Sqlite {
     ) -> Result<Vec<Uncounted>, StoreError> {
         let except = serde_json::to_string(&except)?;
         self.run(move |conn| {
-            let mut values = vec![Value::from(except)];
-            // One select for each pair, numbered to keep their order.
-            let selects: Vec<String> = of
-                .into_iter()
-                .enumerate()
-                .map(|(n, (scope, since))| {
-                    let id_at = values.len() + 1;
-                    let (of_scope, id) = scope.condition(&format!("?{id_at}"));
-                    values.extend([Value::from(id), Value::from(since)]);
-                    let start = id_at + 1;
-                    // Rows from before there were uids have none.
-                    format!(
-                        "SELECT {n} AS n, {UNCOUNTED} FROM ledger l
+            // Stay below SQLite's 500 compound terms and 999 legacy bind
+            // parameters. Every batch shares a snapshot and the same excluded
+            // queue uids, so order and queue deduplication are unchanged.
+            let tx = conn.transaction()?;
+            let mut result = Vec::with_capacity(of.len());
+            for batch in of.chunks(400) {
+                let mut values = vec![Value::from(except.clone())];
+                // One select for each pair, numbered to keep their order.
+                let selects: Vec<String> = batch
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(n, (scope, since))| {
+                        let id_at = values.len() + 1;
+                        let (of_scope, id) = scope.condition(&format!("?{id_at}"));
+                        values.extend([Value::from(id), Value::from(since)]);
+                        let start = id_at + 1;
+                        // Rows from before there were uids have none.
+                        format!(
+                            "SELECT {n} AS n, {UNCOUNTED} FROM ledger l
                          WHERE {of_scope} AND l.at >= ?{start}
                              AND (l.uid IS NULL
                                  OR l.uid NOT IN (SELECT value FROM json_each(?1)))"
-                    )
-                })
-                .collect();
-            let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
-            let mut statement = conn.prepare(&sql)?;
-            let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
-                let count = |column| row.get::<_, i64>(column).map(i64::unsigned_abs);
-                Ok(Uncounted {
-                    tokens: count(1)?,
-                    cost: count(2)?,
-                })
-            })?;
-            Ok(rows.collect::<Result<_, _>>()?)
+                        )
+                    })
+                    .collect();
+                let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
+                let mut statement = tx.prepare(&sql)?;
+                let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
+                    let count = |column| row.get::<_, i64>(column).map(i64::unsigned_abs);
+                    Ok(Uncounted {
+                        tokens: count(1)?,
+                        cost: count(2)?,
+                    })
+                })?;
+                result.extend(rows.collect::<Result<Vec<_>, _>>()?);
+            }
+            tx.commit()?;
+            Ok(result)
         })
         .await
     }
