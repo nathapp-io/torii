@@ -30,7 +30,7 @@ pub(crate) use accounts::{
     NO_SECRET, accounts, delete_account, disable_account, enable_account, order_accounts,
 };
 pub(crate) use keys::{
-    create_key, delete_key, edit_key, keys, replace_key, set_key_enabled, set_key_limits,
+    create_key, delete_key, edit_key, keys, last_used, replace_key, set_key_enabled, set_key_limits,
 };
 pub use logins::{
     BrowserBack, NewBrowserLogin, NewLogin, PolledLogin, StartedBrowserLogin, StartedLogin,
@@ -64,6 +64,10 @@ pub struct NewKey {
     /// The `default` project when absent.
     #[serde(default)]
     pub project: Option<String>,
+    /// `30d` or `2027-03-01`; for ever when absent. Left out then, as a
+    /// gateway from before it refuses a field it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
 }
 
 /// What is absent stays.
@@ -79,6 +83,12 @@ pub struct KeyEdit {
     /// Lifts the restriction to `providers`.
     #[serde(default)]
     pub all_providers: bool,
+    /// As in `NewKey`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    /// Lets the key work for ever.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_expiry: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,9 +104,24 @@ pub struct KeyInfo {
     pub uncounted: Uncounted,
     /// The end of the window that stops the key now, in RFC 3339.
     pub stopped_until: Option<String>,
+    /// These in RFC 3339. `None` when not known, also from an older gateway.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// `None` too for a key that works for ever.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub expired: bool,
+    /// When its last forwarded request came; `None` too when there was none.
+    #[serde(default)]
+    pub last_used: Option<String>,
     /// As stored, for the gateway's own use; not sent.
     #[serde(skip)]
     pub uncounted_since: Option<SystemTime>,
+    #[serde(skip)]
+    pub created: Option<SystemTime>,
+    #[serde(skip)]
+    pub expires: Option<SystemTime>,
 }
 
 /// The only kind of reply that carries a key. Deliberately not `Debug`.

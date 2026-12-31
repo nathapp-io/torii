@@ -178,6 +178,7 @@ fn field_of(message: &str) -> Option<&'static str> {
         _ if starts("`label`") || starts("a key with that label") => Some("label"),
         _ if starts("`name`") || starts("a project with that name") => Some("name"),
         _ if starts("`providers`") || starts("provider `") => Some("providers"),
+        _ if starts("`expires`") => Some("expires"),
         "no such project" => Some("project"),
         _ => None,
     }

@@ -216,6 +216,6 @@ async fn a_key_without_a_list_in_a_limiting_project_reaches_what_the_project_doe
 
     assert_eq!(
         row_of(&body, "one-dev"),
-        format!("one-dev #{key} as the project 0 none Enabled")
+        format!("one-dev #{key} as the project 0 never used none Enabled")
     );
 }

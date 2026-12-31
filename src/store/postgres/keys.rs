@@ -145,6 +145,22 @@ impl Postgres {
         .await
     }
 
+    /// Each key that is not deleted with the time of its latest ledger row, if
+    /// it has any. One look into `ledger_by_key` for each.
+    pub(in crate::store) async fn last_used(&self) -> Result<Vec<(i64, Option<i64>)>, StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                let sql = "SELECT k.id, (SELECT MAX(l.at) FROM ledger l WHERE l.key_id = k.id)
+                     FROM gateway_keys k WHERE NOT k.deleted";
+                let rows = sqlx::query(sql).fetch_all(conn).await?;
+                rows.iter()
+                    .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+                    .collect()
+            })
+        })
+        .await
+    }
+
     /// The project of each of these keys, as it is now; a key that is not
     /// there is left out.
     pub(in crate::store) async fn key_projects(

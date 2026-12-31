@@ -16,6 +16,8 @@ use crate::ui::signed_in::{Form, SignedIn};
 /// What the form for a new key shows.
 struct NewDraft {
     label: String,
+    /// A date, or empty.
+    expires: String,
     choice: Choice,
     grid: Grid,
 }
@@ -30,6 +32,7 @@ pub(super) async fn new_form(signed: SignedIn, State(app): State<App>, path: Nam
     };
     let draft = NewDraft {
         label: String::new(),
+        expires: String::new(),
         choice: Choice::every(),
         grid: Grid::default(),
     };
@@ -52,6 +55,7 @@ pub(super) async fn create(
     };
     let draft = NewDraft {
         label: value(&sent, "label").trim().to_string(),
+        expires: value(&sent, "expires").trim().to_string(),
         choice: Choice::sent(&sent),
         grid: Grid::sent(&sent),
     };
@@ -66,6 +70,7 @@ pub(super) async fn create(
         providers,
         limits: draft.grid.texts(),
         project: Some(project.name.clone()),
+        expires: Some(draft.expires.clone()).filter(|date| !date.is_empty()),
     };
     match admin::create_key(&ctx.listed.state, new, BY_UI).await {
         Ok(made) => shown(&ctx, &draft.label, &project.name, made, false),
@@ -92,6 +97,7 @@ async fn new_page(
                 input type="hidden" name="token" value=(view.token);
                 input type="hidden" name=(PROJECT_ID) value=(project.id);
                 (fields::name_field("label", "Label", &draft.label, refusal.as_ref()))
+                (fields::expiry(&draft.expires, refusal.as_ref()))
                 (allowed(project))
                 (fields::providers(config, &draft.choice, &None))
                 (fields::limits(&draft.grid, false, refusal.as_ref()))

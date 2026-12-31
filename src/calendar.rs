@@ -39,5 +39,21 @@ pub(crate) fn date_from_days(days: u64) -> (u64, u64, u64) {
     (year, month, day)
 }
 
+/// Whole days from 1970-01-01 to a Gregorian date; `None` when there is no such
+/// date, or it is earlier.
+pub(crate) fn days_from_date(year: u64, month: u64, day: u64) -> Option<u64> {
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil, the inverse of the above.
+    let from_march = if month <= 2 { year - 1 } else { year };
+    let (era, year_of_era) = (from_march / 400, from_march % 400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    // Not so for the 30th of February, which is a day in March here.
+    (date_from_days(days) == (year, month, day)).then_some(days)
+}
+
 #[cfg(test)]
 mod tests;

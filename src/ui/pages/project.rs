@@ -15,6 +15,7 @@ use super::stopped::{self, Stopped};
 use super::tables::{
     ACTIONS, RANGES, Range, button, choice, link, named, range, styled_button, table, text, usage,
 };
+use super::times::{self, LastUse};
 use crate::admin::{self, History, KeyInfo, ProjectInfo};
 use crate::store::{DEFAULT_PROJECT, GroupBy, Scope};
 use crate::ui::App;
@@ -49,7 +50,7 @@ pub(in crate::ui) async fn one(
     };
     let range = range(since.as_deref());
     // Side by side, so that a slow database is waited for once.
-    let (numbers, models, stopped) = tokio::join!(
+    let (numbers, models, stopped, last) = tokio::join!(
         listed.numbers(&app),
         tokio::time::timeout(
             WAIT,
@@ -62,6 +63,7 @@ pub(in crate::ui) async fn one(
             )
         ),
         Stopped::read(&listed),
+        LastUse::read(&listed),
     );
     let current = Current::Project(&project.name);
     let view = View::new(&signed, &listed, &numbers, current).with_stopped(&stopped);
@@ -70,7 +72,7 @@ pub(in crate::ui) async fn one(
         Ok(Err(error)) => Err(error.message().to_string()),
         Err(_) => Err("Usage could not be read in time.".to_string()),
     };
-    let body = body(&view, project, range, models);
+    let body = body(&view, project, range, models, &last);
     page(&view, &project.name, body).into_response()
 }
 
@@ -89,6 +91,7 @@ fn body(
     project: &ProjectInfo,
     range: &Range,
     models: Result<History, String>,
+    last: &LastUse,
 ) -> Markup {
     let base = view.base;
     let ranges: Vec<_> = RANGES
@@ -109,7 +112,7 @@ fn body(
                     "New key"
                 }
             }
-            (keys(view, project))
+            (keys(view, project, last))
         }
         section {
             div class="heading" {
@@ -235,7 +238,7 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
     }
 }
 
-fn keys(view: &View, project: &ProjectInfo) -> Markup {
+fn keys(view: &View, project: &ProjectInfo, last: &LastUse) -> Markup {
     // A key with no list of its own goes where its project does.
     let all = match project.providers {
         Some(_) => "as the project",
@@ -248,7 +251,7 @@ fn keys(view: &View, project: &ProjectInfo) -> Markup {
             vec![
                 named(&key.label, key.id),
                 text(providers(&key.providers, all)),
-                text(view.today(Scope::Key(key.id))),
+                html! { (view.today(Scope::Key(key.id))) (times::last_use(view, last, key)) },
                 own(view, key),
                 key_state(view, project, key),
                 key_actions(view, key),
@@ -269,10 +272,13 @@ fn keys(view: &View, project: &ProjectInfo) -> Markup {
 
 /// Whether requests with the key go through, as far as it is up to the key.
 fn key_state(view: &View, project: &ProjectInfo, key: &KeyInfo) -> Markup {
-    let now = stamp(view.listed.state.clock.now());
+    let at = view.listed.state.clock.now();
+    let now = stamp(at);
     html! {
         @if !key.enabled {
             "Disabled"
+        } @else if times::expired(key, at) {
+            (times::ended(key, at))
         } @else if rules(&key.limits).is_none() {
             span class="reached" { "Limits unreadable, requests fail" }
         } @else if let Some(until) = view.key_refused_until(key) {
@@ -292,7 +298,7 @@ fn key_state(view: &View, project: &ProjectInfo, key: &KeyInfo) -> Markup {
                 span class="reached" { "Stopped: a request could not be counted" }
             }
         } @else {
-            "Enabled"
+            (times::enabled(key, at))
         }
     }
 }

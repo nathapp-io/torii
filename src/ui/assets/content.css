@@ -347,6 +347,12 @@ tbody th {
   overflow-wrap: anywhere;
 }
 
+/* Under a count of none. */
+.last-use {
+  display: block;
+  font-size: 14px;
+}
+
 /* What the command line calls it. */
 .id {
   color: var(--muted);

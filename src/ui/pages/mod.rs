@@ -12,6 +12,7 @@ pub(super) mod projects;
 mod sign_in;
 mod stopped;
 mod tables;
+mod times;
 pub(super) mod usage;
 
 use axum::http::StatusCode;

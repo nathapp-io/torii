@@ -19,6 +19,8 @@ struct Details {
     label: String,
     /// The id of the chosen project, as written: its name may go to another.
     project: String,
+    /// The date of the expiry, or empty.
+    expires: String,
     choice: Choice,
 }
 
@@ -27,6 +29,7 @@ impl Details {
         Details {
             label: key.label.clone(),
             project: project_of(ctx, key).map_or_else(String::new, |id| id.to_string()),
+            expires: date_of(key),
             choice: Choice::stored(&ctx.listed.state.config, &key.providers),
         }
     }
@@ -41,6 +44,11 @@ impl Details {
         Details {
             label: text("label", &stored.label),
             project: text("project", &stored.project),
+            // Empty is an answer here, unlike for the others.
+            expires: match sent.iter().any(|(found, _)| found == "expires") {
+                true => value(sent, "expires").trim().to_string(),
+                false => stored.expires,
+            },
             choice: Choice::sent(sent),
         }
     }
@@ -54,11 +62,15 @@ impl Details {
             Ok(project) => (project, Ok(())),
             Err(refusal) => (None, Err(refusal)),
         };
+        let redated = self.expires != stored.expires;
         let mut edit = KeyEdit {
             label: (self.label != key.label).then(|| self.label.clone()),
             project,
             providers: None,
             all_providers: false,
+            // A stored time of day is kept when the date stays.
+            expires: Some(self.expires.clone()).filter(|date| redated && !date.is_empty()),
+            no_expiry: redated && self.expires.is_empty(),
         };
         let lost = fields::unreadable(&ctx.listed.state.config, &key.providers);
         let mut chosen = Ok(());
@@ -70,7 +82,8 @@ impl Details {
         let same = edit.label.is_none()
             && edit.project.is_none()
             && edit.providers.is_none()
-            && !edit.all_providers;
+            && !edit.all_providers
+            && !redated;
         Ok((!same).then_some(edit))
     }
 
@@ -83,6 +96,12 @@ impl Details {
             Refusal::new(StatusCode::NOT_FOUND, message, Some("project"))
         })
     }
+}
+
+/// The day of its expiry in UTC, as a date field takes it.
+fn date_of(key: &KeyInfo) -> String {
+    let at = key.expires_at.as_deref().unwrap_or_default();
+    at.get(..10).unwrap_or_default().to_string()
 }
 
 fn project_of(ctx: &Context, key: &KeyInfo) -> Option<i64> {
@@ -210,6 +229,7 @@ async fn edit_page(
                 input type="hidden" name=(seen::FIELD) value=(stored);
                 (fields::name_field("label", "Label", &details.label, refusal.as_ref()))
                 (project_field(view, &details.project))
+                (fields::expiry(&details.expires, refusal.as_ref()))
                 (fields::providers(config, &details.choice, &key.providers))
                 (fields::limits(grid, lost, refusal.as_ref()))
                 (submit(view, "Save key", &back))

@@ -1,6 +1,7 @@
 //! What the operator lists. A stored list that cannot be read is an error of
 //! its own field and hides nothing else, so that it can be set anew.
 
+use std::collections::HashMap;
 use std::time::SystemTime;
 
 use super::keys::{cap, read_limits, read_providers};
@@ -63,6 +64,28 @@ impl Store {
             parallel: row.parallel.map(cap),
         });
         Ok(listed.collect())
+    }
+
+    /// When the last forwarded request of each key that is not deleted came,
+    /// also while its row waits to be stored.
+    pub async fn last_used(&self) -> Result<HashMap<i64, SystemTime>, StoreError> {
+        // Copied first: a row that is stored meanwhile is then seen twice, not
+        // missed.
+        let waiting = self.queue.waiting_rows();
+        let rows = match &*self.backend {
+            Backend::Sqlite(db) => db.last_used().await?,
+            Backend::Postgres(db) => db.last_used().await?,
+        };
+        let mut used: HashMap<i64, Option<i64>> = rows.into_iter().collect();
+        for (_, row) in waiting {
+            if let Some(last) = used.get_mut(&row.key_id) {
+                *last = (*last).max(Some(row.at));
+            }
+        }
+        let known = used
+            .into_iter()
+            .filter_map(|(id, at)| Some((id, time(at?))));
+        Ok(known.collect())
     }
 
     /// The projects, by name.

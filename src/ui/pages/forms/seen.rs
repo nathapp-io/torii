@@ -35,7 +35,8 @@ pub(super) fn key(config: &Config, key: &KeyInfo, project: Option<i64>) -> Strin
         key.label,
         providers,
         project,
-        limits(&key.limits)
+        limits(&key.limits),
+        key.expires_at
     ]))
 }
 

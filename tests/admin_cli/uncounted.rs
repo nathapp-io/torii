@@ -46,20 +46,23 @@ async fn stopped_key(upstream: &FakeUpstream, gateway: &TestGateway) -> String {
     key
 }
 
-/// AC-1: the listing shows the setting, in its own last column.
+/// AC-1: the listing shows the setting, in a column of its own.
 #[tokio::test]
 async fn key_list_shows_the_setting_in_the_uncounted_column() {
     let (_upstream, gateway) = setup().await;
     ok(&gateway, &["key", "create", "a"]).await;
     let before = ok(&gateway, &["key", "list"]).await;
 
-    assert_eq!(header_of(&before.stdout).last().unwrap(), "UNCOUNTED");
-    assert_eq!(last_cell(&before.stdout, "a"), "allow");
+    let at = header_of(&before.stdout)
+        .iter()
+        .position(|name| name == "UNCOUNTED")
+        .unwrap();
+    assert_eq!(row(&before.stdout, "a")[at], "allow");
 
     ok(&gateway, &["key", "uncounted", "1", "refuse"]).await;
     let after = ok(&gateway, &["key", "list"]).await;
 
-    assert_eq!(last_cell(&after.stdout, "a"), "refuse");
+    assert_eq!(row(&after.stdout, "a")[at], "refuse");
 }
 
 /// AC-2: a key stopped by a day rule shows the end of its window.

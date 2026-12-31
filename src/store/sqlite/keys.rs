@@ -181,6 +181,20 @@ impl Sqlite {
         .await
     }
 
+    /// Each key that is not deleted with the time of its latest ledger row, if
+    /// it has any. One look into `ledger_by_key` for each.
+    pub(in crate::store) async fn last_used(&self) -> Result<Vec<(i64, Option<i64>)>, StoreError> {
+        self.run(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT k.id, (SELECT MAX(l.at) FROM ledger l WHERE l.key_id = k.id)
+                 FROM gateway_keys k WHERE k.deleted = 0",
+            )?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
     /// The project of each of these keys, as it is now; a key that is not
     /// there is left out.
     pub(in crate::store) async fn key_projects(

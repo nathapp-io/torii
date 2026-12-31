@@ -32,8 +32,10 @@ const ACCOUNT_DELETE_USAGE: &str = "torii: usage: torii account delete <id> [--y
 
 const KEY_USAGE: &str = "\
 torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--limit RULE]...
+                               [--expires 30d|2027-03-01]
               torii key list
               torii key edit <id> [--label NEW] [--project NAME] [--providers a,b | --all-providers]
+                                  [--expires 30d|2027-03-01 | --no-expiry]
               torii key replace|delete <id> [--yes]
               torii key enable|disable <id>
               torii key limit <id> [RULE]...

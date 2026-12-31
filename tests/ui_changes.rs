@@ -5,6 +5,8 @@ mod accounts;
 #[path = "ui_changes/changes.rs"]
 mod changes;
 mod common;
+#[path = "ui_changes/expiry.rs"]
+mod expiry;
 #[path = "ui_changes/forms.rs"]
 mod forms;
 #[path = "ui_changes/held.rs"]

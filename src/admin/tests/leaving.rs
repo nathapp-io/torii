@@ -117,6 +117,7 @@ fn label(label: &str) -> NewKey {
         providers: None,
         limits: Vec::new(),
         project: None,
+        expires: None,
     }
 }
 
@@ -159,6 +160,8 @@ async fn every_change_is_finished_and_logged_for_a_caller_that_leaves() {
         project: None,
         providers: None,
         all_providers: false,
+        expires: None,
+        no_expiry: false,
     };
 
     let change = projects::create_project(state, project, "cli");

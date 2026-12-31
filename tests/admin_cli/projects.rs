@@ -72,7 +72,7 @@ async fn the_whole_life_of_a_project_and_its_keys() {
     let two = printed_key(&run(&gateway, "key create two --project app").await);
     let app = ["2", "app", "yes", "2", "prov", "day:requests=3", "allow"];
     assert_eq!(listed(&gateway, "project list", "app").await, app);
-    let first = ["1", "one", "yes", "all", "-", "app", "allow"];
+    let first = ["1", "one", "yes", "all", "-", "app", "allow", "-", "-"];
     assert_eq!(listed(&gateway, "key list", "one").await, first);
 
     // The two keys use up one limit, and may use the project's providers only.
@@ -91,8 +91,10 @@ async fn the_whole_life_of_a_project_and_its_keys() {
     run(&gateway, "project create b").await;
     let edit = "key edit 1 --label uno --project b --providers prov";
     quietly(&gateway, edit).await;
-    let moved = ["1", "uno", "yes", "prov", "-", "b", "allow"];
-    assert_eq!(listed(&gateway, "key list", "uno").await, moved);
+    let mut now = listed(&gateway, "key list", "uno").await;
+    // It was used above.
+    assert_eq!(now.pop().unwrap(), "2027-01-15T08:00:00Z");
+    assert_eq!(now, ["1", "uno", "yes", "prov", "-", "b", "allow", "-"]);
     assert_eq!(listed(&gateway, "project list", "web").await[3], "1");
     assert_eq!(listed(&gateway, "project list", "b").await[3], "1");
     assert_eq!(proxy(&gateway, &one, "other").await, 403);
@@ -272,7 +274,17 @@ async fn a_list_that_cannot_be_read_is_shown_and_can_be_set_anew() {
 
     let project = ["2", "p", "yes", "1", "unreadable", "unreadable", "allow"];
     assert_eq!(listed(&gateway, "project list", "p").await, project);
-    let key = ["1", "k", "yes", "unreadable", "unreadable", "p", "allow"];
+    let key = [
+        "1",
+        "k",
+        "yes",
+        "unreadable",
+        "unreadable",
+        "p",
+        "allow",
+        "-",
+        "-",
+    ];
     assert_eq!(listed(&gateway, "key list", "k").await, key);
 
     // One list at a time, while the others still cannot be read.
@@ -283,7 +295,17 @@ async fn a_list_that_cannot_be_read_is_shown_and_can_be_set_anew() {
 
     let project = ["2", "p", "yes", "1", "prov", "day:requests=6", "allow"];
     assert_eq!(listed(&gateway, "project list", "p").await, project);
-    let key = ["1", "k", "yes", "prov", "day:requests=5", "p", "allow"];
+    let key = [
+        "1",
+        "k",
+        "yes",
+        "prov",
+        "day:requests=5",
+        "p",
+        "allow",
+        "-",
+        "-",
+    ];
     assert_eq!(listed(&gateway, "key list", "k").await, key);
 }
 
@@ -353,7 +375,17 @@ async fn a_field_that_is_not_text_is_shown_and_can_be_set_anew() {
 
     let project = ["2", "p", "yes", "1", "unreadable", "unreadable", "allow"];
     assert_eq!(listed(&gateway, "project list", "p").await, project);
-    let key = ["1", "k", "yes", "unreadable", "unreadable", "p", "allow"];
+    let key = [
+        "1",
+        "k",
+        "yes",
+        "unreadable",
+        "unreadable",
+        "p",
+        "allow",
+        "-",
+        "-",
+    ];
     assert_eq!(listed(&gateway, "key list", "k").await, key);
 
     run(&gateway, "key limit 1 day:requests=5").await;
@@ -363,6 +395,16 @@ async fn a_field_that_is_not_text_is_shown_and_can_be_set_anew() {
 
     let project = ["2", "p", "yes", "1", "prov", "day:requests=6", "allow"];
     assert_eq!(listed(&gateway, "project list", "p").await, project);
-    let key = ["1", "k", "yes", "prov", "day:requests=5", "p", "allow"];
+    let key = [
+        "1",
+        "k",
+        "yes",
+        "prov",
+        "day:requests=5",
+        "p",
+        "allow",
+        "-",
+        "-",
+    ];
     assert_eq!(listed(&gateway, "key list", "k").await, key);
 }

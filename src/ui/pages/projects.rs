@@ -9,6 +9,7 @@ use super::figures::{Use, partial_note, refused_until, rules};
 use super::layout::{Current, Listed, View, as_of, page};
 use super::stopped::{self, Stopped};
 use super::tables::{table, text};
+use super::times::LastUse;
 use crate::admin::{self, ProjectInfo};
 use crate::store::Scope;
 use crate::ui::App;
@@ -21,10 +22,11 @@ pub(in crate::ui) async fn all(signed: SignedIn, State(app): State<App>) -> Resp
         Err(refused) => return refused,
     };
     // Side by side, so that a slow database is waited for once.
-    let (numbers, accounts, stopped) = tokio::join!(
+    let (numbers, accounts, stopped, last) = tokio::join!(
         listed.numbers(&app),
         tokio::time::timeout(WAIT, admin::accounts(&listed.state)),
         Stopped::read(&listed),
+        LastUse::read(&listed),
     );
     let view = View::new(&signed, &listed, &numbers, Current::AllProjects).with_stopped(&stopped);
     let body = html! {
@@ -34,7 +36,7 @@ pub(in crate::ui) async fn all(signed: SignedIn, State(app): State<App>) -> Resp
         }
         (stopped.notice())
         @match &accounts {
-            Ok(Ok(accounts)) => (attention(&view, accounts)),
+            Ok(Ok(accounts)) => (attention(&view, accounts, &last)),
             _ => p class="notice" { "The accounts could not be read." },
         }
         (projects(&view))
