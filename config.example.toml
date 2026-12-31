@@ -26,6 +26,10 @@ listen = "127.0.0.1:8060"
 # parallel_per_project = 128 # the same for all keys of a project together
 # body_memory_mb = 512       # for bodies kept for another attempt; 32 to 65536
 
+# How long usage is kept. Without it, for good. What is older is deleted:
+# [ledger]
+# keep_days = 400            # from 35, more than a month that a limit counts, to 3650
+
 # The web UI, on a port of its own. It is off unless enabled, takes a loopback
 # address by default, and `torii reload` opens, moves and closes it. These are
 # the defaults:

@@ -10,7 +10,7 @@ mod parallel;
 mod projects;
 mod refusals;
 mod reload;
-mod report;
+pub(crate) mod report;
 mod rules;
 pub mod socket;
 mod ui;
@@ -377,6 +377,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/providers/{id}/order", put(accounts::order))
         .route("/status", get(report::status))
         .route("/usage", get(report::usage))
+        .route("/usage/kept", get(report::kept))
         .route("/refusals", get(refusals::list))
         .route("/reload", post(reload::reload))
         .route("/ui/code", post(ui::code))

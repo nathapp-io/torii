@@ -19,6 +19,7 @@ pub mod proxy;
 mod publish;
 pub mod refusals;
 pub mod reset;
+pub mod retention;
 pub mod secret;
 mod server;
 mod setup;
@@ -207,6 +208,7 @@ pub async fn serve_with(
     // Ends with this future.
     let mut storing = tokio::task::JoinSet::new();
     storing.spawn(refusals::keep_storing(state.clone()));
+    storing.spawn(retention::keep_pruning(state.clone(), live.clone()));
     let gateway = Gateway::new(state, live.clone());
     let stopping = gateway.stopping().clone();
     let ui = gateway.ui().clone();

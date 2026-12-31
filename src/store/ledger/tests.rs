@@ -8,6 +8,7 @@ use crate::testdb::TestDb;
 use rusqlite::{Connection, TransactionBehavior};
 
 mod project;
+mod prune;
 
 /// Long enough for every row to be stored.
 const SOON: Duration = Duration::from_secs(10);

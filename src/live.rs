@@ -185,6 +185,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         ui: _,
         stop: old_stop,
         load: old_load,
+        ledger: old_ledger,
         trusted_proxies: old_proxies,
         chatgpt: old_chatgpt,
         providers: old,
@@ -194,6 +195,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         ui: _,
         stop: new_stop,
         load: new_load,
+        ledger: new_ledger,
         trusted_proxies: new_proxies,
         chatgpt: new_chatgpt,
         providers: new,
@@ -211,6 +213,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
     let settings = [
         ("stop", old_stop != new_stop),
         ("load", old_load != new_load),
+        ("ledger", old_ledger != new_ledger),
         ("trusted_proxies", old_proxies != new_proxies),
         ("chatgpt", old_chatgpt != new_chatgpt),
     ];
