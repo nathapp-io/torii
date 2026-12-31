@@ -4,6 +4,9 @@
 
 - What does not have the form of a gateway key is refused with 401 without a
   read of the database.
+- At a terminal, `torii key replace`, `torii key delete` and
+  `torii account delete` name the key or account and ask first. `--yes` skips
+  the question. Without a terminal they go on as before.
 
 - Keys and projects have an `uncounted` setting, `allow` by default. With
   `torii key uncounted <id> refuse` or `torii project uncounted <name> refuse`,

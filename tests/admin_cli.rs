@@ -2,6 +2,8 @@
 
 #[path = "admin_cli/api.rs"]
 mod api;
+#[path = "admin_cli/ask.rs"]
+mod ask;
 mod common;
 #[path = "admin_cli/delete.rs"]
 mod delete;

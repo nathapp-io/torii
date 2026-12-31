@@ -1043,6 +1043,11 @@ cost includes what that provider bills. It reads:
 On PostgreSQL the report behind `torii usage` and `torii status` may take 60 s,
 where other calls to the database get 5 s.
 
+At a terminal, `key replace`, `key delete` and `account delete` first name what
+they are about to change and ask. Anything but `y` or `yes` changes nothing and
+exits with 1. `--yes` skips the question; without a terminal, as in a script,
+nothing is asked.
+
 Account names, key labels and project names are 1 to 64 of `a-z 0-9 . _ -`; a
 project name starts with a letter or digit. Changes take effect at once. An
 account can be deleted for good, with `torii account delete <id>` or on the
