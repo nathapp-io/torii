@@ -2,6 +2,7 @@
 //! that was used.
 
 mod affinity;
+mod failures;
 mod shared;
 mod written;
 
@@ -16,6 +17,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::store::{Account, Store, StoreError, log_unbound};
 use affinity::{Affinity, MAX_ENTRIES};
 pub use affinity::{SessionKey, session_key};
+use failures::Failures;
 use shared::Shared;
 use written::Written;
 
@@ -97,6 +99,8 @@ struct Cooling {
     reason: Option<CoolingReason>,
     /// Quota outcomes and confirmed rejections since the last success.
     strikes: u32,
+    /// Since the last success; it rests nothing.
+    failures: Option<Failures>,
     /// How often the operator has had the account start over.
     clears: u64,
 }
@@ -293,6 +297,9 @@ impl Pool {
         if state.clears != taken.clears {
             return Ok(());
         }
+        if !matches!(outcome, Outcome::Ok | Outcome::Other) {
+            state.failures = Some(Failures::one_more(state.failures, now));
+        }
         match outcome {
             // An account that served a request is healthy, resting or not.
             Outcome::Ok => state.end(),
@@ -338,12 +345,21 @@ impl Pool {
         state.reason.filter(|_| state.is_cooling(now))
     }
 
-    /// Whether the account has answered since it last rested, if it ever did.
+    /// The failures since the account last answered, while they go on.
+    pub(crate) fn failures(&self, account_id: i64) -> Option<Failures> {
+        let now = self.clock.now();
+        let cooling = self.cooling();
+        let failures = cooling.get(&account_id)?.failures;
+        failures.filter(|failures| failures.goes_on(now))
+    }
+
+    /// Whether the account has answered since it last rested or failed, if it
+    /// ever did.
     pub(crate) fn is_proven(&self, account_id: i64) -> bool {
         let cooling = self.cooling();
         cooling
             .get(&account_id)
-            .is_none_or(|state| state.until.is_none())
+            .is_none_or(|state| state.until.is_none() && state.failures.is_none())
     }
 
     /// Forgets the account's cooldown and backoff, and what the requests under

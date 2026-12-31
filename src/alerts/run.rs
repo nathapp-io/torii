@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use crate::shared::{OTHERS_WRITE, open_above};
+use crate::shared::{OTHERS_WRITE, followed};
 
 /// Where programs are looked for when torii was not told.
 const DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -100,19 +100,14 @@ fn check(program: &Path) -> Result<(), Fault> {
     let missing = |error: std::io::Error| Fault::Missing(error.kind());
     // SAFETY: it takes nothing and cannot fail.
     let user = unsafe { libc::geteuid() };
-    let real = fs::canonicalize(program).map_err(missing)?;
+    let real = followed(program, user)
+        .map_err(missing)?
+        .ok_or(Fault::Open)?;
     let file = fs::metadata(&real).map_err(missing)?;
     if !file.is_file() || file.mode() & EXECUTE == 0 {
         return Err(Fault::NoProgram);
     }
-    let open = file.mode() & OTHERS_WRITE != 0 || ![0, user].contains(&file.uid());
-    // Also what holds the link, if it is one.
-    let above = |path: &Path| match path.parent().map(fs::canonicalize) {
-        Some(Ok(folder)) => open_above(&folder.join("x"), user),
-        Some(Err(error)) => Err(error),
-        None => Ok(true),
-    };
-    if open || above(&real).map_err(missing)? || above(program).map_err(missing)? {
+    if file.mode() & OTHERS_WRITE != 0 || ![0, user].contains(&file.uid()) {
         return Err(Fault::Open);
     }
     Ok(())

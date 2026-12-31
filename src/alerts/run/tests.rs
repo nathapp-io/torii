@@ -125,6 +125,35 @@ async fn one_that_others_may_change_is_not_run() {
     assert!(matches!(fault, Err(Fault::Open)), "{fault:?}");
 }
 
+/// Whoever may change the link in the middle decides what is run.
+#[tokio::test]
+async fn a_link_on_the_way_that_others_may_change_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new().unwrap();
+    let open = dir.path().join("open");
+    fs::create_dir(&open).unwrap();
+    let mode = |mode| fs::set_permissions(&open, Permissions::from_mode(mode)).unwrap();
+    symlink("/bin/sh", open.join("middle")).unwrap();
+    symlink("/bin", open.join("folder")).unwrap();
+    symlink("open/middle", dir.path().join("to-file")).unwrap();
+    symlink("open/folder", dir.path().join("to-folder")).unwrap();
+    symlink("loop", dir.path().join("loop")).unwrap();
+    let words = |name: &str| {
+        let program = dir.path().join(name).display().to_string();
+        [program, "-c".to_string(), "exit 0".to_string()]
+    };
+
+    for name in ["to-file", "to-folder/sh"] {
+        mode(0o700);
+        run(&words(name), b"", LONG).await.unwrap();
+        mode(0o777);
+        let fault = run(&words(name), b"", LONG).await;
+        assert!(matches!(fault, Err(Fault::Open)), "{name}: {fault:?}");
+    }
+    let fault = run(&words("loop"), b"", LONG).await;
+    assert!(matches!(fault, Err(Fault::Missing(_))), "{fault:?}");
+}
+
 #[tokio::test]
 async fn one_that_is_not_there_or_no_program_is_said_without_its_path() {
     let dir = TempDir::new().unwrap();

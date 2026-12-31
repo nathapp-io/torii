@@ -1848,17 +1848,21 @@ usage takes long: up to once an hour. It tells of:
 
 | `event` | When |
 |---|---|
-| `provider_not_ready` | a provider has had no ready account for 2 minutes |
-| `account_not_ready` | an account beside a ready one rests, or cannot be opened, for 10 minutes; or torii disabled it, as after a ChatGPT sign-in has ended |
+| `provider_not_ready` | a provider has had no working account for 2 minutes |
+| `account_not_ready` | an account beside a working one has not worked for 10 minutes, or torii disabled it, as after a ChatGPT sign-in has ended |
 | `provider_ready`, `account_ready` | one of those works again |
 | `limit_near`, `limit_reached` | a key or project has used `limit_percent` of a limit, or all of it; each once in the limit's day, week or month |
+| `limits_unreadable` | the limits of a key or project cannot be read, so its requests fail |
 | `stopped` | a key or project was stopped by uncounted use |
 | `key_expires`, `key_expired` | a key expires within 7 days, or has expired |
 | `unknown_keys` | 20 or more requests came with a key that torii does not know, in this hour and the one before |
 | `held_back` | how many alerts were not told, as there were more than 20 in an hour |
 
-What you disabled yourself is not told. An account that only stopped resting is not yet
-said to work again: it must have answered a request, or you must have enabled it.
+An account does not work while it rests or its secret cannot be opened, and when its last
+requests failed: 3 or more in that time without a good answer, with an error, no answer,
+or a refused key. So a revoked key is told of once it has been used a few times. What you
+disabled yourself is not told. An account that only stopped resting is not yet said to
+work again: it must have answered a request, or you must have enabled it.
 
 The program gets one JSON object on its stdin:
 
@@ -1870,8 +1874,8 @@ The program gets one JSON object on its stdin:
 are there when the alert is about one. No secret is in it, and nothing from a request.
 There may be more events and fields later.
 
-It is run without a shell, one alert at a time, for at most 10 seconds, and then ended
-with all that it started. Of torii's environment it gets `PATH` and `HOME` only. What it
+It is run without a shell, one alert at a time. If it takes longer than 10 seconds, it is
+ended with all that it started. Of torii's environment it gets `PATH` and `HOME` only. What it
 prints is not kept. When it cannot be run or ends with another code than 0, the log says
 so, and it is run once more a minute later. torii refuses to run a program that other
 users of the machine may change, or whose folder, or one above it, they may; this is not

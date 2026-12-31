@@ -21,6 +21,7 @@ fn problem(id: &str) -> Problem {
         after: 10 * MINUTE,
         quiet: false,
         until: None,
+        form: "bad",
         alert: alert(&format!("{id} is bad")),
     }
 }
@@ -171,5 +172,20 @@ fn a_clock_that_is_set_back_does_no_harm() {
     told(&mut watch, at(100), seen(vec![problem("a")]));
 
     assert!(told(&mut watch, at(50), seen(vec![problem("a")])).is_empty());
-    assert_eq!(told(&mut watch, at(110), seen(vec![problem("a")])).len(), 1);
+    assert_eq!(told(&mut watch, at(60), seen(vec![problem("a")])).len(), 1);
+}
+
+/// Something else is to be done about it now.
+#[test]
+fn a_problem_that_becomes_another_is_told_again() {
+    let mut watch = Watch::default();
+    told(&mut watch, at(0), seen(vec![problem("a")]));
+    assert_eq!(told(&mut watch, at(10), seen(vec![problem("a")])).len(), 1);
+    let worse = || Problem {
+        form: "worse",
+        ..problem("a")
+    };
+
+    assert_eq!(told(&mut watch, at(11), seen(vec![worse()])).len(), 1);
+    assert!(told(&mut watch, at(12), seen(vec![worse()])).is_empty());
 }

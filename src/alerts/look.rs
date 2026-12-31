@@ -1,121 +1,20 @@
-//! What needs the operator now.
+//! Which keys and projects need the operator now.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::Alert;
 use super::watch::{Kind, Problem, Seen};
 use crate::AppState;
-use crate::admin::{self, AccountInfo, ApiError, KeyInfo, ProjectInfo};
+use crate::admin::{self, ApiError, KeyInfo, ProjectInfo};
 use crate::amounts::amount;
-use crate::attention::{self, Expiry, LATELY, OfProvider};
+use crate::attention::{self, Expiry, LATELY};
 use crate::calendar::{brief, rfc3339};
 use crate::limits::{LimitRule, Metric, Window, parse_rule, window_end};
 use crate::numbers::Numbers;
 use crate::store::Scope;
 
-/// How long a provider has no ready account before that is told.
-const PROVIDER_AFTER: Duration = Duration::from_secs(2 * 60);
-/// The same for an account beside a ready one.
-const ACCOUNT_AFTER: Duration = Duration::from_secs(10 * 60);
 /// For how long an expired key is news, as every start tells of it again.
 const EXPIRED_FOR: Duration = attention::SOON;
-
-pub(super) async fn accounts(state: &AppState) -> Result<Seen, ApiError> {
-    let accounts = admin::accounts(state).await?;
-    let now = rfc3339(state.clock.now());
-    let mut seen = Seen::of(Kind::Accounts, Vec::new());
-    for of in attention::by_provider(&accounts, &state.config.providers) {
-        let told_for_all = provider(state, &of, &now, &mut seen);
-        for one in &of.accounts {
-            account(state, one, &now, told_for_all, &mut seen);
-        }
-    }
-    Ok(seen)
-}
-
-/// Whether the account has answered since it last rested. One whose rest ran
-/// out may fail again at its next request.
-fn is_proven(state: &AppState, account: &AccountInfo) -> bool {
-    account.state == "active" && state.pool.is_proven(account.id)
-}
-
-/// Returns whether the provider is out of use, so that its accounts are not
-/// told of one by one.
-fn provider(state: &AppState, of: &OfProvider, now: &str, seen: &mut Seen) -> bool {
-    let name = of.provider;
-    let id = format!("provider:{name}");
-    if of.accounts.iter().any(|one| is_proven(state, one)) {
-        let text = format!("Provider {name} works again.");
-        let alert = Alert::new("provider_ready", text).of_provider(name);
-        seen.well.insert(id, alert);
-        return false;
-    }
-    if of.has_ready() {
-        seen.unproven.insert(id);
-        return false;
-    }
-    let stopped = of.accounts.iter();
-    let stopped: Vec<_> = stopped
-        .filter(|one| attention::stopped_by_itself(one))
-        .collect();
-    // The operator disabled them all, and knows.
-    if stopped.is_empty() {
-        return false;
-    }
-    let each = stopped.iter().map(|one| {
-        let words = attention::words(one, now);
-        format!(" Account {}: {words}.", one.name)
-    });
-    let text = format!(
-        "Provider {name} has no ready account, so its requests may fail.{}",
-        each.collect::<String>()
-    );
-    // A single one that is disabled is told of at once, which says it all.
-    let said = stopped.len() == 1 && stopped[0].state == "disabled";
-    seen.problems.push(Problem {
-        id,
-        after: PROVIDER_AFTER,
-        quiet: said,
-        until: None,
-        alert: Alert::new("provider_not_ready", text).of_provider(name),
-    });
-    true
-}
-
-fn account(state: &AppState, one: &AccountInfo, now: &str, told_for_all: bool, seen: &mut Seen) {
-    let id = format!("account:{}", one.id);
-    let name = format!("Account {} of {}", one.name, one.provider);
-    let alert = |event, text| {
-        let alert = Alert::new(event, text).of_provider(&one.provider);
-        Alert {
-            account: Some(one.name.clone()),
-            ..alert
-        }
-    };
-    if attention::stopped_by_itself(one) {
-        let disabled = one.state == "disabled";
-        let words = attention::words(one, now);
-        seen.problems.push(Problem {
-            id,
-            after: if disabled {
-                Duration::ZERO
-            } else {
-                ACCOUNT_AFTER
-            },
-            quiet: told_for_all && !disabled,
-            until: None,
-            alert: alert(
-                "account_not_ready",
-                format!("{name} is out of use. {words}."),
-            ),
-        });
-    } else if is_proven(state, one) {
-        let text = format!("{name} works again.");
-        seen.well.insert(id, alert("account_ready", text));
-    } else if one.state == "active" {
-        seen.unproven.insert(id);
-    }
-}
 
 /// The keys and projects that are meant to work.
 pub(super) struct Listed {
@@ -140,11 +39,11 @@ impl Listed {
         })
     }
 
-    /// Whose limits are looked at: name, scope and rules.
-    fn limited(&self, now: SystemTime) -> Vec<(Subject<'_>, Vec<LimitRule>)> {
-        let rules = |texts: &[String]| -> Vec<LimitRule> {
-            let read = texts.iter().filter_map(|text| parse_rule(text).ok());
-            read.collect()
+    /// Whose limits are looked at, and the rules; `None` when they cannot be
+    /// read.
+    fn limited(&self, now: SystemTime) -> Vec<(Subject<'_>, Option<Vec<LimitRule>>)> {
+        let rules = |texts: &[String]| -> Option<Vec<LimitRule>> {
+            texts.iter().map(|text| parse_rule(text).ok()).collect()
         };
         let projects = self.projects.iter();
         let projects = projects.map(|one| (Subject::Project(one), rules(&one.limits)));
@@ -153,7 +52,7 @@ impl Listed {
         let keys = keys.map(|one| (Subject::Key(one), rules(&one.limits)));
         projects
             .chain(keys)
-            .filter(|(_, rules)| !rules.is_empty())
+            .filter(|(_, rules)| rules.as_ref().is_none_or(|rules| !rules.is_empty()))
             .collect()
     }
 }
@@ -205,7 +104,11 @@ pub(super) async fn limits(
         return Ok(Seen::of(Kind::Limits, problems));
     }
     let mut windows: Vec<Window> = Vec::new();
-    for rule in limited.iter().flat_map(|(_, rules)| rules) {
+    for rule in limited
+        .iter()
+        .filter_map(|(_, rules)| rules.as_ref())
+        .flatten()
+    {
         if !windows.contains(&rule.window) {
             windows.push(rule.window);
         }
@@ -213,6 +116,14 @@ pub(super) async fn limits(
     let numbers = Numbers::read(state, windows).await?;
     let stopped = admin::stopped(state, &listed.keys, &listed.projects).await?;
     for (subject, rules) in &limited {
+        let Some(rules) = rules else {
+            let name = subject.name();
+            let text = format!("{name} fails every request, as its limits cannot be read.");
+            let id = format!("unreadable:{:?}", subject.scope());
+            let alert = subject.alert("limits_unreadable", text);
+            problems.push(at_once(id, None, alert));
+            continue;
+        };
         for rule in rules {
             problems.extend(limit(*subject, rule, &numbers, percent, now));
         }
@@ -296,6 +207,7 @@ fn at_once(id: String, until: Option<SystemTime>, alert: Alert) -> Problem {
         after: Duration::ZERO,
         quiet: false,
         until,
+        form: "",
         alert,
     }
 }

@@ -1,5 +1,5 @@
 //! The rules that say what needs the operator, for the first page of the web
-//! UI and for the alerts, so that the two agree.
+//! UI and for the alerts. The alerts look at failed requests as well.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};

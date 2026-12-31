@@ -217,6 +217,105 @@ async fn an_account_that_torii_disabled_is_told_at_once_and_one_of_the_operator_
 }
 
 #[tokio::test]
+async fn an_account_that_rested_is_told_again_when_it_is_disabled() {
+    let mut told = Told::new().await;
+    for name in ["one", "two"] {
+        told.gateway.account("prov", name, "secret").await;
+    }
+    told.rest(1, HOUR);
+    assert_eq!(told.over(12).await.len(), 1);
+
+    let store = told.gateway.store.clone();
+    let ended = store.set_account_enabled(1, false, Some("the sign-in has ended"));
+    ended.await.unwrap();
+
+    let text = "Account one of prov is out of use. Disabled: the sign-in has ended.";
+    assert_eq!(told.over(3).await, [text]);
+}
+
+/// A rest after an error is short, so with few requests there is hardly ever
+/// one to see; and a key that is refused has no rest at all.
+#[tokio::test]
+async fn a_provider_that_fails_every_request_is_told_however_few_there_are() {
+    for outcome in [Outcome::Transient, Outcome::AuthRejected] {
+        let mut told = Told::new().await;
+        told.gateway.account("prov", "main", "secret").await;
+        let pool = told.gateway.pool.clone();
+        let fail = || pool.report(pool.taken(1), &outcome).unwrap();
+        fail();
+        assert!(told.over(5).await.is_empty(), "{outcome:?}");
+        fail();
+        assert!(told.over(5).await.is_empty(), "{outcome:?}");
+        fail();
+
+        let said = told.over(5).await;
+
+        assert_eq!(said.len(), 1, "{outcome:?}: {said:?}");
+        let text = "Provider prov has no ready account, so its requests may fail. Account main: ";
+        assert!(said[0].starts_with(text), "{said:?}");
+        assert!(told.over(30).await.is_empty(), "{outcome:?}");
+        told.serve(1);
+        assert_eq!(told.texts().await, ["Provider prov works again."]);
+    }
+}
+
+#[tokio::test]
+async fn failures_with_a_success_or_hours_between_are_not_told() {
+    let mut told = Told::new().await;
+    told.gateway.account("prov", "main", "secret").await;
+    let pool = told.gateway.pool.clone();
+    for _ in 0..4 {
+        for _ in 0..2 {
+            pool.report(pool.taken(1), &Outcome::Transient).unwrap();
+            assert!(told.over(4).await.is_empty());
+        }
+        told.serve(1);
+    }
+    for _ in 0..4 {
+        pool.report(pool.taken(1), &Outcome::AuthRejected).unwrap();
+        assert!(told.over(61).await.is_empty());
+    }
+    // A burst of one moment says little.
+    for _ in 0..9 {
+        pool.report(pool.taken(1), &Outcome::AuthRejected).unwrap();
+    }
+    assert!(told.over(10).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_account_that_fails_beside_a_good_one_is_told() {
+    let mut told = Told::new().await;
+    for name in ["one", "two"] {
+        told.gateway.account("prov", name, "secret").await;
+    }
+    let pool = told.gateway.pool.clone();
+    let mut said = Vec::new();
+    for _ in 0..4 {
+        pool.report(pool.taken(1), &Outcome::AuthRejected).unwrap();
+        said.extend(told.over(4).await);
+    }
+
+    let text = "Account one of prov is out of use. Its last 4 requests failed.";
+    assert_eq!(said, [text]);
+}
+
+#[tokio::test]
+async fn limits_that_cannot_be_read_are_told() {
+    let mut told = Told::new().await;
+    told.key("default", "voice", &[]).await;
+    let broken = "UPDATE gateway_keys SET limits = 'broken'";
+    told.gateway.db.execute(broken, broken).await;
+
+    let first = told.now().await;
+
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0]["event"], "limits_unreadable");
+    let text = "Key voice in default fails every request, as its limits cannot be read.";
+    assert_eq!(first[0]["text"], text);
+    assert!(told.over(61).await.is_empty());
+}
+
+#[tokio::test]
 async fn an_account_that_is_deleted_or_disabled_does_not_work_again() {
     let mut told = Told::new().await;
     for name in ["one", "two", "three"] {
@@ -234,17 +333,18 @@ async fn an_account_that_is_deleted_or_disabled_does_not_work_again() {
     assert!(told.over(90).await.is_empty());
 }
 
+/// A check that was slow puts the next one off, by an hour at most.
 #[tokio::test]
 async fn a_limit_is_told_when_nearly_full_and_when_reached_once_a_day() {
     let mut told = Told::new().await;
     let key = told.key("default", "voice", &["day:requests=10"]).await;
     told.use_key(key, 7).await;
-    assert!(told.over(6).await.is_empty());
+    assert!(told.over(61).await.is_empty());
 
     told.use_key(key, 1).await;
-    let near = told.over(6).await;
+    let near = told.over(61).await;
     told.use_key(key, 2).await;
-    let reached = told.over(6).await;
+    let reached = told.over(61).await;
 
     assert_eq!(
         near,
@@ -256,7 +356,7 @@ async fn a_limit_is_told_when_nearly_full_and_when_reached_once_a_day() {
     assert!(told.over(60).await.is_empty());
     told.gateway.clock.advance(DAY);
     told.use_key(key, 9).await;
-    let next = told.over(6).await;
+    let next = told.over(61).await;
     assert_eq!(next.len(), 1, "{next:?}");
     assert!(next[0].contains("has used 90%"), "{next:?}");
 }
@@ -498,7 +598,8 @@ async fn a_stop_does_not_wait_for_the_command_and_ends_it() {
     // SAFETY: a signal to a child that has not been waited for.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
     let ended = tokio::task::spawn_blocking(move || served.child.wait().unwrap());
-    let ended = tokio::time::timeout(MINUTE, ended).await;
+    // Of its own it would be ended after ten seconds.
+    let ended = tokio::time::timeout(Duration::from_secs(8), ended).await;
     assert!(ended.expect("it waited").unwrap().success());
 
     let gone = async {

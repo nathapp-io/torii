@@ -24,6 +24,8 @@ pub(super) struct Problem {
     pub quiet: bool,
     /// Not told again before then, also when it is over in between.
     pub until: Option<SystemTime>,
+    /// What about it is told: when that changes, it is told again.
+    pub form: &'static str,
     pub alert: Alert,
 }
 
@@ -53,7 +55,8 @@ struct Known {
     kind: Kind,
     since: SystemTime,
     until: Option<SystemTime>,
-    told: bool,
+    /// The form that was told.
+    told: Option<&'static str>,
 }
 
 /// The problems there are. It is kept in memory, so a new start tells of those
@@ -73,12 +76,14 @@ impl Watch {
                 kind: seen.kind,
                 since: now,
                 until: None,
-                told: false,
+                told: None,
             });
             known.until = problem.until;
+            // A clock that was set back must not put it off.
+            known.since = known.since.min(now);
             let lasted = now.duration_since(known.since).unwrap_or_default();
-            if !known.told && !problem.quiet && lasted >= problem.after {
-                known.told = true;
+            if known.told != Some(problem.form) && !problem.quiet && lasted >= problem.after {
+                known.told = Some(problem.form);
                 alerts.push(problem.alert);
             }
             there.insert(problem.id);
@@ -88,10 +93,10 @@ impl Watch {
                 return true;
             }
             let ends_later = known.until.is_some_and(|until| until > now);
-            if known.told && (ends_later || seen.unproven.contains(id)) {
+            if known.told.is_some() && (ends_later || seen.unproven.contains(id)) {
                 return true;
             }
-            if known.told {
+            if known.told.is_some() {
                 alerts.extend(seen.well.remove(id));
             }
             false

@@ -1,6 +1,7 @@
 //! Telling the operator what needs them, through a command of their choice. It
 //! goes by what the first page of the web UI shows under "Needs attention".
 
+mod accounts;
 mod look;
 mod run;
 mod watch;
@@ -131,11 +132,11 @@ impl Alerting {
     async fn see(&mut self, state: &AppState) {
         let now = state.clock.now();
         let mut seen: Vec<Result<Seen, ApiError>> = Vec::new();
-        seen.push(look::accounts(state).await);
+        seen.push(accounts::look(state).await);
         seen.push(look::unknown_keys(state).await);
         if let Ok(listed) = Listed::read(state).await {
             seen.push(Ok(look::expiries(&listed, now)));
-            if self.limits_from.is_none_or(|from| from <= now) {
+            if self.limits_from.is_none_or(|from| is_due(from, now)) {
                 let began = Instant::now();
                 let percent = state.config.alerts.limit_percent;
                 seen.push(look::limits(state, &listed, percent).await);
@@ -192,6 +193,12 @@ impl Alerting {
     }
 }
 
+/// Also when the clock was set back, after which `from` may be far away.
+fn is_due(from: SystemTime, now: SystemTime) -> bool {
+    let ahead = from.duration_since(now).unwrap_or_default();
+    ahead.is_zero() || ahead > LIMITS_AT_LEAST_EVERY
+}
+
 /// Looks every minute, by the config in use then, until it is dropped.
 pub(crate) async fn keep_looking(state: AppState, live: Arc<Live>) {
     let mut alerting = Alerting::default();
@@ -202,5 +209,25 @@ pub(crate) async fn keep_looking(state: AppState, live: Arc<Live>) {
         };
         alerting.look(&state).await;
         tokio::time::sleep(LOOK_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_that_is_set_back_does_not_put_the_limits_off() {
+        let now = SystemTime::UNIX_EPOCH + 1000 * HOUR;
+
+        for (from, due) in [
+            (now, true),
+            (now - HOUR, true),
+            (now + LIMITS_EVERY, false),
+            (now + LIMITS_AT_LEAST_EVERY, false),
+            (now + 5 * HOUR, true),
+        ] {
+            assert_eq!(is_due(from, now), due, "{from:?}");
+        }
     }
 }
