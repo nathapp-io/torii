@@ -11,6 +11,7 @@ mod projects;
 mod refusals;
 mod reload;
 pub(crate) mod report;
+mod requests;
 mod rules;
 pub mod socket;
 mod ui;
@@ -47,6 +48,7 @@ pub(crate) use projects::{
 pub use refusals::RefusedRow;
 pub(crate) use refusals::refused_since;
 pub(crate) use report::{GroupHistory, History, usage_history, used_today};
+pub use requests::RequestInfo;
 pub use ui::UiCode;
 pub(crate) use uncounted::stopped;
 pub use uncounted::{NewUncounted, Uncounted};
@@ -379,6 +381,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/usage", get(report::usage))
         .route("/usage/kept", get(report::kept))
         .route("/refusals", get(refusals::list))
+        .route("/requests", get(requests::list))
         .route("/reload", post(reload::reload))
         .route("/ui/code", post(ui::code))
         .fallback(|| async { ApiError::not_found("no such route") })

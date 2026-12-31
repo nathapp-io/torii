@@ -23,6 +23,8 @@ mod refused;
 mod reload;
 #[path = "admin_cli/replace.rs"]
 mod replace;
+#[path = "admin_cli/requests.rs"]
+mod requests;
 #[path = "admin_cli/socket.rs"]
 mod socket;
 #[path = "admin_cli/support.rs"]

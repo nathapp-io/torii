@@ -12,6 +12,7 @@ mod project;
 mod refused;
 mod reload;
 mod report;
+mod requests;
 mod ui;
 
 use std::process::ExitCode;
@@ -114,6 +115,8 @@ pub enum Command {
     Usage(report::UsageArgs),
     /// Show which keys were refused, why and how often
     Refused(refused::RefusedArgs),
+    /// List single requests, the newest first
+    Requests(requests::RequestsArgs),
     /// Apply the config file to the running gateway
     Reload,
     /// Get a one-time link that signs in to the web UI
@@ -131,7 +134,8 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
     let mut words = args
         .iter()
         .filter(|arg| !arg.starts_with('-') && *arg != "help");
-    let of_keys = words.next().is_some_and(|word| word == "key");
+    let first = words.next().map(String::as_str);
+    let (of_keys, of_requests) = (first == Some("key"), first == Some("requests"));
     let error = match Cli::try_parse_from(std::iter::once("torii".to_string()).chain(args)) {
         Ok(cli) => return Ok(cli.command),
         Err(error) => error,
@@ -155,6 +159,10 @@ pub fn parse(args: Vec<String>) -> Result<Command, ExitCode> {
     let bare = error.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
     if of_keys && !asked_for_help && !bare {
         eprintln!("{KEY_USAGE}");
+        return Err(ExitCode::from(2));
+    }
+    if of_requests && !asked_for_help {
+        eprintln!("{}", requests::USAGE);
         return Err(ExitCode::from(2));
     }
     // Nothing is left to do if the message cannot be written.
@@ -192,6 +200,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
         Command::Status => report::status(&client).await,
         Command::Usage(args) => report::usage(args, &client).await,
         Command::Refused(args) => refused::run(args, &client).await,
+        Command::Requests(args) => requests::run(args, &client).await,
         Command::Reload => reload::run(&client).await,
         Command::Ui => ui::run(&client).await,
     }
