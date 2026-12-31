@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `torii backup <dir>` copies the SQLite database and the config into a new folder,
+  torii running or not. `--keep N` deletes older backups, and `--with-master-key`
+  adds the key that opens the accounts.
 - A key can expire: `--expires 30d` or `--expires 2027-03-01` on `torii key create`
   and `torii key edit`, `--no-expiry` to take it away, and a date in the web UI's
   forms. `torii key list` and the web UI show it, and when a key was last used.

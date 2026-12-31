@@ -3,6 +3,7 @@
 
 mod accounts;
 mod check;
+mod copy;
 mod keys;
 mod ledger;
 mod parallel;
@@ -25,6 +26,7 @@ use tokio::task::JoinError;
 
 use super::StoreError;
 use super::outage::Trouble;
+pub(crate) use copy::{copy_database, is_sound};
 #[cfg(test)]
 pub(super) use ledger::TOTALS;
 #[cfg(test)]

@@ -223,20 +223,53 @@ the waiting rows would be lost.
 Also in normal running, a usage row is stored moments after its request, so a
 crash can lose the newest ones.
 
-### Database copies
+### Backup and restore
 
-For SQLite, either stop torii and copy `gateway.db`, together with
-`gateway.db-wal` if there is one, or take a copy while it runs:
+With SQLite, torii running or not:
 
 ```sh
-(umask 077; sqlite3 ~/.torii/gateway.db ".backup gateway-copy.db")
+torii backup ~/torii-backups             # prints the folder it made
+torii backup ~/torii-backups --keep 14   # and deletes all but the newest 14
 ```
 
-The copy holds the key hashes and sealed secrets; the `umask` keeps it readable
-by you only.
+It makes a folder such as `torii-20270115T080000Z`, named by the time in UTC, with
+`gateway.db` and `config.toml`, for you only. The copy holds all that was stored
+when it began, and requests go on meanwhile. It is checked before the folder gets
+its name: a backup that fails leaves nothing behind, deletes no older one and
+exits with 1. `--keep` deletes only folders of that name that hold nothing but a
+backup's files.
 
-A plain copy of `gateway.db` alone can miss the newest rows, which may still be
-in the `-wal` file. For PostgreSQL use the server's own tools.
+**The master key is not in it.** Without that key the secrets of the accounts in a
+backup cannot be opened. Keep a copy of it in another place (see
+[Master key](#master-key)), or add it with `--with-master-key`: then whoever has
+the folder can use every account. A backup holds the hashes of the gateway keys in
+any case.
+
+A folder on the same disk helps after a mistake, not after the loss of the disk:
+copy the backups to another machine as well.
+
+If the service has `TORII_HOME`, `TORII_CONFIG_FILE` or `TORII_MASTER_KEY_FILE` set,
+set the same ones for the command. For PostgreSQL it refuses: use the server's own
+tools, such as `pg_dump`, and copy the config and the master key yourself.
+
+To go back to a backup, on macOS (`~/.torii` stands for the home):
+
+```sh
+launchctl bootout gui/$(id -u)/io.torii
+while launchctl print gui/$(id -u)/io.torii >/dev/null 2>&1; do sleep 1; done
+mkdir -m 700 ~/torii-before-restore
+# With the -wal and -shm files: they must not be paired with another database.
+mv ~/.torii/gateway.db* ~/torii-before-restore/
+cp -p ~/torii-backups/torii-20270115T080000Z/gateway.db ~/.torii/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.torii.plist
+```
+
+Copy `config.toml` too if you want the settings of that time. On a new machine,
+put both files and the master key, as `master.key` with mode 600, into the home
+before the first start. With another master key torii does not start and says so.
+Usage from after the backup is gone, so limits count less than was used. A ChatGPT
+sign-in from before may have to be made again, as each refresh ends the token
+before it.
 
 ### Going back to an older version
 
