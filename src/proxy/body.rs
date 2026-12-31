@@ -101,14 +101,16 @@ impl RequestBody {
                 kept,
             });
         }
-        let mut whole = Vec::new();
+        // Memory that is not written to yet costs nothing.
+        let declared = length.and_then(|length| usize::try_from(length).ok());
+        let mut whole = Vec::with_capacity(declared.unwrap_or_default());
         while let Some(chunk) = tokio::time::timeout(idle, rest.next())
             .await
             .map_err(|_| unreadable())?
         {
             let chunk = chunk.map_err(|_| unreadable())?;
             if whole.len() + chunk.len() > REPLAY_LIMIT || !kept.grow(chunk.len() as u64) {
-                let read = [Bytes::from(whole), chunk];
+                let read = [packed(whole), chunk];
                 return Ok(RequestBody::Once {
                     read: read.into_iter().filter(|part| !part.is_empty()).collect(),
                     rest,
@@ -118,7 +120,7 @@ impl RequestBody {
             }
             whole.extend_from_slice(&chunk);
         }
-        let bytes = Bytes::from(whole);
+        let bytes = packed(whole);
         Ok(RequestBody::Replayable {
             bytes,
             length,
@@ -181,6 +183,11 @@ impl RequestBody {
     }
 }
 
+/// Without the spare room it grew by, which is not counted.
+fn packed(whole: Vec<u8>) -> Bytes {
+    Bytes::from(whole.into_boxed_slice())
+}
+
 /// Declares the length the caller declared.
 fn framed(request: RequestBuilder, length: Option<u64>) -> RequestBuilder {
     match length {
@@ -200,3 +207,6 @@ fn replay(request: RequestBuilder, bytes: Bytes, length: Option<u64>) -> Request
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

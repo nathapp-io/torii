@@ -87,3 +87,14 @@ fn many_threads_never_pass_a_cap() {
     });
     assert_eq!(load.under_way(Scope::Key(1)), 0);
 }
+
+#[test]
+fn a_full_budget_is_said_once_a_minute() {
+    let load = Load::default();
+    let start = Instant::now();
+    let after = |seconds| start + Duration::from_secs(seconds);
+
+    let said = [0, 1, 59, 60, 61, 120].map(|at| load.is_news(after(at)));
+
+    assert_eq!(said, [true, false, false, true, false, true]);
+}

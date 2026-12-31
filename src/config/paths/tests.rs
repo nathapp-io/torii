@@ -30,6 +30,10 @@ fn inference_is_the_calls_that_run_a_model_and_the_list_of_models() {
         (Method::POST, "v1/responses/input_tokens", true),
         (Method::POST, "v1/embeddings", true),
         (Method::GET, "v1/models", true),
+        (Method::POST, "v1/responses/compact", true),
+        (Method::POST, "backend-api/codex/responses", true),
+        (Method::POST, "backend-api/codex/responses/compact", true),
+        (Method::GET, "backend-api/codex/models", true),
         // Other calls to the same places read or change what is stored.
         (Method::GET, "v1/messages", false),
         (Method::GET, "v1/responses", false),
@@ -79,6 +83,12 @@ fn a_prefix_is_whole_segments_and_may_have_a_method() {
         (Method::GET, "v1/files/", true),
         (Method::POST, "v1/chat/completions", true),
         (Method::GET, "v1/batches", false),
+        // Some servers cut a segment at the semicolon, and then go up.
+        (Method::POST, "v1/audio/..;/files", false),
+        (Method::POST, "v1/audio/..;x=1/files", false),
+        (Method::POST, "v1/audio/..%3B/files", false),
+        (Method::POST, "v1/audio/.%3bx/files", false),
+        (Method::POST, "v1/audio/a..;b/c", true),
     ];
     for (method, path, passes) in cases {
         assert_eq!(some.allows(&method, path), passes, "{method} {path}");
@@ -87,7 +97,7 @@ fn a_prefix_is_whole_segments_and_may_have_a_method() {
 
 #[test]
 fn an_entry_that_can_match_nothing_is_refused() {
-    let entries: [&[&str]; 12] = [
+    let entries: [&[&str]; 16] = [
         &[],
         &[""],
         &["/"],
@@ -100,6 +110,10 @@ fn an_entry_that_can_match_nothing_is_refused() {
         &["v1//files"],
         &["v1/audio?x=1"],
         &["https://example.test/v1"],
+        &["Inference"],
+        &["POST inference"],
+        &["/inference"],
+        &["v1/*"],
     ];
     for list in entries {
         let list = list.iter().map(|entry| entry.to_string()).collect();

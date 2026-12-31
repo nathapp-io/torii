@@ -913,9 +913,9 @@ tiers = [
 | `stop.finish_secs` | How long the replies in flight have to end, counted from when the stop takes no new request. Default `3`, from `1` to `86400`. The web UI's own connections always have 3 seconds. |
 | `ui.enabled` | Whether the [Web UI](#web-ui) is served. Default `false`. |
 | `ui.listen` | The UI's address: loopback only by default, and not on the port of `listen`. `0.0.0.0` or `[::]` also works when `allow_non_loopback = true`. |
-| `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
 | `load.parallel_per_key`, `load.parallel_per_project` | How many requests one key, or all keys of one project together, may have under way; from 1 to 4096. No cap by default. See [Parallel requests](#parallel-requests). |
 | `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. |
+| `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
 | `chatgpt.issuer` | The issuer a ChatGPT sign-in talks to. Default `https://auth.openai.com`. `http` or `https`, no user name, password, query or fragment; plain `http` only to a loopback host, and there is no `allow_insecure_http` for it. A trailing slash makes no difference. |
 | `base_url` | Where `/p/<id>/<rest>` goes: `<base_url>/<rest>`. `http` or `https`, no credentials, query or fragment. |
 | `wire` | `auto`, `anthropic-messages`, `openai-chat`, `openai-responses` or `opaque`. `auto` reads the path: `/messages`, `/chat/completions`, `/responses`, else `opaque`. It decides how usage is read and the shape of gateway errors. |
@@ -923,7 +923,7 @@ tiers = [
 | `allow_paths` | What a gateway key may call at this provider; see [Paths a key can reach](#paths-a-key-can-reach). Every path by default. |
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
-| `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body over 32 MB, which is streamed, that includes the whole upload. A reply that keeps coming has no overall deadline. |
+| `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body that is streamed (over 32 MB, or without room in `load.body_memory_mb`), that includes the whole upload. A reply that keeps coming has no overall deadline. |
 | `prices` | Per model, matched against the model name the reply reports. Not used for a reply that says what was billed, as those of OpenRouter do in the formats torii reads. |
 | `prices.<model>.tiers` | Prices for long prompts. The tier with the highest `above_tokens` that the prompt is above prices the whole request, the reply too. The size of a prompt includes the tokens read from and written to the cache. A cache price that the model has must be given again in each tier. |
 
@@ -974,15 +974,19 @@ allow_paths = ["inference", "POST v1/audio"]
 ```
 
 - `inference` is `POST` to `messages`, `messages/count_tokens`,
-  `chat/completions`, `responses`, `responses/input_tokens` and `embeddings`, and
-  `GET` of `models`: alone, or after a version or `openai`, as in
-  `v1/messages`, `api/v1/chat/completions` or `v1beta/openai/chat/completions`.
+  `chat/completions`, `responses`, `responses/input_tokens`, `responses/compact`
+  and `embeddings`, and `GET` of `models`, the list only: alone, or after a
+  version, `openai` or `codex`, as in `v1/messages`, `api/v1/chat/completions` or
+  `v1beta/openai/chat/completions`.
 - Any other entry is a path after `/p/<provider>/`, which allows it and what is
   below it: `v1/audio` allows `v1/audio/speech` but not `v1/audiobooks`. With a
-  method and a space before it, it allows only that method.
+  method and a space before it, it allows only that method. There are no
+  wildcards.
 
-Anything else gets 403 before its body is read, and no account is used. A query
-plays no part. There is no warning for a provider with `auth = "none"`, nor for
+Anything else gets 403 before its body is read, and no account is used. So does a
+request with a header such as `X-HTTP-Method-Override`. A query plays no part, and
+torii does not look into bodies: a call to `responses` may still name a stored
+conversation or file in its own. There is no warning for a provider with `auth = "none"`, nor for
 one with `auth = "chatgpt"`, which is held to the Codex paths in any case.
 
 ## Readiness and stopping
@@ -1579,8 +1583,8 @@ database, last):
   reply.
 
 Such an answer is sent at once. When the key was a good one, torii goes on taking
-the body for up to 10 seconds and drops it, so that a caller that is still sending
-gets to read the answer.
+the body and drops it, so that a caller that is still sending gets to read the
+answer: for up to 10 seconds and 32 MB, and until it pauses for half a second.
 
 After 5 bad keys from one address within 60 seconds, each further one from that
 address waits 1 second for its 401, until 60 seconds pass without one. A valid

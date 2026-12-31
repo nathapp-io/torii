@@ -10,16 +10,21 @@ use crate::proxy::forward::normalise_rest;
 const INFERENCE_WORD: &str = "inference";
 
 /// What a path ends in. Before it may come what a base URL leaves to the
-/// caller, up to a version.
-const INFERENCE: [(Method, &str); 7] = [
+/// caller, up to a version or a name in `ROOTS`.
+const INFERENCE: [(Method, &str); 8] = [
     (Method::POST, "messages"),
     (Method::POST, "messages/count_tokens"),
     (Method::POST, "chat/completions"),
     (Method::POST, "responses"),
     (Method::POST, "responses/input_tokens"),
+    // Shortens a long conversation that comes with the request.
+    (Method::POST, "responses/compact"),
     (Method::POST, "embeddings"),
     (Method::GET, "models"),
 ];
+
+/// Below these some providers have OpenAI's API without a version.
+const ROOTS: [&str; 2] = ["openai", "codex"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Allowed {
@@ -48,6 +53,9 @@ impl AllowPaths {
         let Some(allowed) = &self.0 else {
             return true;
         };
+        if rest.split('/').any(goes_up) {
+            return false;
+        }
         let rest = rest.trim_end_matches('/');
         allowed.iter().any(|entry| match entry {
             Allowed::Inference => INFERENCE
@@ -70,8 +78,7 @@ fn ends_in(path: &str, end: &str) -> bool {
         return before.is_empty();
     };
     let last = before.rsplit('/').next().unwrap_or_default();
-    // Some providers have OpenAI's API under this name.
-    last == "openai" || is_version(last)
+    ROOTS.contains(&last) || is_version(last)
 }
 
 /// `v1`, `v4` or `v1beta`.
@@ -79,6 +86,14 @@ fn is_version(segment: &str) -> bool {
     segment
         .strip_prefix('v')
         .is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether a server that cuts a segment at its semicolon reads `.` or `..`.
+fn goes_up(segment: &str) -> bool {
+    let after = segment.trim_start_matches('.');
+    let dots = segment.len() - after.len();
+    let cut = after.starts_with(';') || after.to_ascii_lowercase().starts_with("%3b");
+    (1..=2).contains(&dots) && cut
 }
 
 /// Compares whole segments.
@@ -98,7 +113,7 @@ pub(super) fn read(raw: Option<Vec<String>>) -> Result<AllowPaths, &'static str>
     }
     let entries: Option<Vec<Allowed>> = raw.iter().map(|entry| allowed(entry)).collect();
     entries.map(|entries| AllowPaths(Some(entries))).ok_or(
-        "must hold `inference` or paths such as v1/audio, each with a method such as POST \
+        "must hold `inference` or paths such as v1/audio without wildcards, each path with a method such as POST \
          and a space before it if only that one is allowed",
     )
 }
@@ -119,8 +134,10 @@ fn allowed(entry: &str) -> Option<Allowed> {
     let path = path.strip_suffix('/').unwrap_or(path);
     // A method alone would read as a path that no provider has.
     let is_method = FORWARDED_METHODS.iter().any(|of| of.as_str() == path);
-    let written = path.bytes().all(|b| b.is_ascii_graphic()) && !path.contains(['?', '#']);
-    if path.is_empty() || is_method || !written {
+    // The word is taken only as it is, and nothing stands for other text.
+    let is_word = path.eq_ignore_ascii_case(INFERENCE_WORD);
+    let written = path.bytes().all(|b| b.is_ascii_graphic()) && !path.contains(['?', '#', '*']);
+    if path.is_empty() || is_method || is_word || !written {
         return None;
     }
     let path = normalise_rest(path).ok()?;

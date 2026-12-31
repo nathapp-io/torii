@@ -7,6 +7,7 @@ mod caller;
 pub mod forward;
 mod limit;
 mod load;
+mod reach;
 mod record;
 mod slowdown;
 pub mod stream;
@@ -25,7 +26,7 @@ use tokio::time::Instant;
 
 use crate::AppState;
 use crate::auth::{KeyHeader, extract_caller_key, is_gateway_key};
-use crate::config::{AuthStyle, ProviderConfig, WireSetting};
+use crate::config::{ProviderConfig, WireSetting};
 use crate::pool::session_key;
 use crate::store::{
     FoundKey, FoundProject, GatewayKey, StoreError, UNAVAILABLE_MESSAGE, log_unavailable,
@@ -39,13 +40,12 @@ use body::RequestBody;
 use forward::{filter_response_headers, normalise_rest, upstream_url};
 use limit::{over_limit, too_many};
 pub use load::Load;
+use reach::reachable;
 use record::{Recorder, RequestLog};
 use slowdown::DELAY;
 pub use slowdown::Slowdown;
 use stream::{Finished, tee_body};
 
-/// The only part of a ChatGPT provider that a gateway key may reach.
-const CODEX_PREFIX: &str = "/backend-api/codex/";
 const TAG_HEADER: &str = "x-torii-tag";
 const KEY_MARKER: &str = "torii_";
 /// Compared exactly: method names are case-sensitive.
@@ -162,7 +162,7 @@ pub async fn handle(
         forwardable(&head.method, head.uri.query(), &headers)?;
         let rest = rest
             .map_err(|_| Refusal::new(GatewayErrorKind::BadRequest, "the path is not allowed"))?;
-        reachable(provider, &head.method, &rest)?;
+        reachable(provider, &head.method, &rest, &headers)?;
         // Before the body is read or an account is touched. The place is taken
         // before the limits are checked, so that it also bounds how far
         // requests at the same moment can pass them.
@@ -297,23 +297,6 @@ fn forwardable(method: &Method, query: Option<&str>, headers: &HeaderMap) -> Res
         return Err(Refusal::new(GatewayErrorKind::BadRequest, message));
     }
     Ok(())
-}
-
-/// Refuses a path that the account's secret opens and a gateway key does not.
-fn reachable(provider: &ProviderConfig, method: &Method, rest: &str) -> Result<(), Refusal> {
-    // The access token opens the whole ChatGPT account, which a gateway key
-    // must not: only the Codex backend is reachable, whatever the config says.
-    let of_codex = || {
-        let url = upstream_url(&provider.base_url, rest, None);
-        url.path().starts_with(CODEX_PREFIX)
-    };
-    if provider.allow_paths.allows(method, rest)
-        && (provider.auth != AuthStyle::ChatGpt || of_codex())
-    {
-        return Ok(());
-    }
-    let message = "that path is not allowed for this provider";
-    Err(Refusal::new(GatewayErrorKind::Forbidden, message))
 }
 
 async fn relay(

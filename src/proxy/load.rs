@@ -4,15 +4,22 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::config::LoadConfig;
 use crate::store::Scope;
+
+const SAID_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct Load {
     /// Keys and projects with none are left out, so it stays small.
     under_way: Mutex<HashMap<Scope, u32>>,
     bodies: AtomicU64,
+    /// When the log was last told that there is no more memory for bodies.
+    said: Mutex<Option<Instant>>,
 }
 
 impl Load {
@@ -52,6 +59,16 @@ impl Load {
             budget,
             bytes: 0,
         }
+    }
+
+    /// Whether the log is to be told at `now` that the budget is used up.
+    fn is_news(&self, now: Instant) -> bool {
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        let news = said.is_none_or(|at| now.duration_since(at) >= SAID_EVERY);
+        if news {
+            *said = Some(now);
+        }
+        news
     }
 
     pub fn body_bytes(&self) -> u64 {
@@ -104,6 +121,11 @@ impl Kept {
             .is_ok();
         if took {
             self.bytes += more;
+        } else if self.load.is_news(Instant::now()) {
+            tracing::warn!(
+                "request bodies take all of `load.body_memory_mb`; further ones are sent to \
+                 one account, with no retry"
+            );
         }
         took
     }

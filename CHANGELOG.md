@@ -13,7 +13,6 @@
 - A caller that is still sending its body when it is refused, by a limit for
   example, gets the answer and not a broken connection.
 - An older version does not start with `allow_paths` or `[load]` in its config.
-
 - What does not have the form of a gateway key is refused with 401 without a
   read of the database.
 - At a terminal, `torii key replace`, `torii key delete` and
@@ -25,7 +24,6 @@
   the id that commands take beside each key and account, and a key's label no
   longer breaks in the middle next to a long state. The commands that let a
   stopped key or project go on are explained and can be copied.
-
 - Keys and projects have an `uncounted` setting, `allow` by default. With
   `torii key uncounted <id> refuse` or `torii project uncounted <name> refuse`,
   a request that cannot count toward a token or cost limit stops further
@@ -33,7 +31,6 @@
   and the web UI show stops and recovery commands. Replace every older instance
   before enabling `refuse`; after its first use an older version cannot start
   on the database, even if the setting is later changed to `allow`.
-
 - An account can be deleted, with `torii account delete <id>` on the command
   line and on the Accounts page of the web UI. Its name can be used again, and its usage
   stays in the reports as `prov/one#1 (deleted)`. The key or sign-in stays valid

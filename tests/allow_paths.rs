@@ -51,6 +51,26 @@ async fn a_path_that_is_not_allowed_is_403_and_goes_nowhere() {
     assert_eq!(upstream.seen()[0].path_and_query, "/v1/messages?beta=1");
 }
 
+/// A provider may take it for the method, and the path is allowed for another.
+#[tokio::test]
+async fn a_header_that_names_another_method_is_refused_where_paths_are_held() {
+    for (allow, status) in [("allow_paths = [\"inference\"]", 403), ("", 200)] {
+        let (upstream, gateway, key) = setup(allow).await;
+        for name in [
+            "X-HTTP-Method-Override",
+            "x-http-method",
+            "x-method-override",
+        ] {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let request = client.post(gateway.url("/p/prov/v1/chat/completions"));
+            let request = request.header("x-api-key", &key).header(name, "GET");
+
+            assert_eq!(request.send().await.unwrap().status().as_u16(), status);
+        }
+        assert_eq!(upstream.seen().is_empty(), status == 403);
+    }
+}
+
 /// It is refused before its body has come.
 #[tokio::test]
 async fn a_refused_path_does_not_wait_for_the_body() {
