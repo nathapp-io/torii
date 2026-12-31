@@ -1043,6 +1043,12 @@ cost includes what that provider bills. It reads:
 On PostgreSQL the report behind `torii usage` and `torii status` may take 60 s,
 where other calls to the database get 5 s.
 
+At a terminal, `key replace`, `key delete` and `account delete` first name what
+they are about to change and ask. Anything but `y` or `yes` changes nothing and
+exits with 1. `--yes` skips the question. Nothing is asked when stdin is not a
+terminal, as in a cron job or a pipe; a script that you start from a terminal
+is asked, so give it `--yes`.
+
 Account names, key labels and project names are 1 to 64 of `a-z 0-9 . _ -`; a
 project name starts with a letter or digit. Changes take effect at once. An
 account can be deleted for good, with `torii account delete <id>` or on the
@@ -1485,6 +1491,10 @@ of `127.0.0.1` and sign in again.
 | Accounts | each account's state and use today; orders, disables, enables and deletes them |
 | Usage | a chart of requests, tokens or cost, and totals, for 24 hours, 7 or 30 days, by project, key, provider, account, model or tag |
 
+The `#5` beside a key or an account is the id that commands take. A limit reads
+`unknown of $5` when requests were made and none of them could be counted toward
+it.
+
 Adding an account, and giving one a new secret, stay commands: a secret is never
 typed into a page. A new or replaced gateway key is shown once. A number on a
 page may be 5 seconds old. Everything works without JavaScript except **Copy**,
@@ -1507,7 +1517,8 @@ database, last):
 - a gateway key in the query string, or in a header that would be forwarded:
   400;
 - a missing, unknown, disabled or deleted key, or one of a disabled project:
-  401;
+  401. What does not have the form of a gateway key is refused without a look
+  at the database, so also while that cannot be reached;
 - a provider that the key or its project does not allow: 403; an unknown
   provider: 404;
 - a reached limit, or a key or project stopped by uncounted use with `refuse`:

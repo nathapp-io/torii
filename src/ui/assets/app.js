@@ -58,6 +58,21 @@ if (copy && field && said && navigator.clipboard) {
   });
 }
 
+// Copies a command. Its button stays hidden where copying cannot work.
+if (navigator.clipboard) {
+  document.querySelectorAll("[data-copy]").forEach((button) => {
+    button.hidden = false;
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy);
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Not copied";
+      }
+    });
+  });
+}
+
 // The pages say times in UTC, as limits count. This adds the reader's own.
 const now = new Date();
 if (now.getTimezoneOffset() !== 0) {

@@ -41,6 +41,20 @@
   background: none;
 }
 
+/* Its `display` would show what is hidden. */
+.quiet[hidden] {
+  display: none;
+}
+
+.recovery {
+  margin: 0;
+}
+
+/* A command moves to the next line whole. */
+.recovery code {
+  display: inline-block;
+}
+
 div.actions {
   display: flex;
   flex-wrap: wrap;

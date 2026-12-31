@@ -342,7 +342,16 @@ td {
 
 /* A name is the one thing without a place to break. */
 tbody th {
+  /* Else a long state beside it breaks a short name in the middle. */
+  min-width: 12ch;
   overflow-wrap: anywhere;
+}
+
+/* What the command line calls it. */
+.id {
+  color: var(--muted);
+  font-weight: 400;
+  white-space: nowrap;
 }
 
 th:last-child,

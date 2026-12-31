@@ -13,7 +13,7 @@ use super::layout::{Current, Listed, View, as_of, page};
 use super::refused;
 use super::stopped::{self, Stopped};
 use super::tables::{
-    ACTIONS, RANGES, Range, button, choice, link, range, styled_button, table, text, usage,
+    ACTIONS, RANGES, Range, button, choice, link, named, range, styled_button, table, text, usage,
 };
 use crate::admin::{self, History, KeyInfo, ProjectInfo};
 use crate::store::{DEFAULT_PROJECT, GroupBy, Scope};
@@ -176,7 +176,8 @@ fn intro(view: &View, project: &ProjectInfo) -> Markup {
                     " A request could not be counted toward a shared limit. This project's keys are refused until "
                     (time(until, &stamp(now))) "."
                 }
-                p { code { "torii project uncounted " (project.name) " refuse" } }
+                (stopped::recovery("the project's keys",
+                    &format!("torii project uncounted {}", project.name)))
             }
             p class="muted" { (state) "Providers: " (providers(&project.providers, "any")) }
             @if project.name != DEFAULT_PROJECT && project.keys > 0 {
@@ -245,7 +246,7 @@ fn keys(view: &View, project: &ProjectInfo) -> Markup {
         .filter(|key| key.project == project.name)
         .map(|key| {
             vec![
-                text(&key.label),
+                named(&key.label, key.id),
                 text(providers(&key.providers, all)),
                 text(view.today(Scope::Key(key.id))),
                 own(view, key),
@@ -286,7 +287,7 @@ fn key_state(view: &View, project: &ProjectInfo, key: &KeyInfo) -> Markup {
         } @else if let Some(until) = view.stopped_until(Scope::Key(key.id)) {
             @if project.enabled {
                 span class="reached" data-utc=(until) { (stopped::words(until, &now)) }
-                p { code { "torii key uncounted " (key.id) " refuse" } }
+                (stopped::recovery("the key", &format!("torii key uncounted {}", key.id)))
             } @else {
                 span class="reached" { "Stopped: a request could not be counted" }
             }

@@ -98,7 +98,8 @@ fn amount(metric: Metric, value: f64) -> String {
     }
 }
 
-/// The use of one rule, `-` when it could not be read.
+/// The use of one rule, `-` when it could not be read, and `unknown` when no
+/// request that it is about could be counted.
 pub(super) struct Use {
     pub used: String,
     pub ceiling: String,
@@ -106,7 +107,7 @@ pub(super) struct Use {
     pub of: String,
     /// `cost this month`
     pub limit: String,
-    /// How full, in percent up to 100.
+    /// How full, in percent up to 100; `None` when that is not known.
     pub percent: Option<f64>,
     /// Whether it refuses requests.
     pub reached: bool,
@@ -120,7 +121,18 @@ impl Use {
     pub fn read(rule: &LimitRule, scope: Scope, numbers: &Numbers) -> Use {
         let used = numbers.used(scope, rule.window, rule.metric);
         let cost = (rule.metric == Metric::CostUsd).then(|| numbers.cost(scope, rule.window));
-        let shown = used.map_or("-".to_string(), |used| amount(rule.metric, used));
+        // Nothing is in the sum, but not because nothing was used.
+        let uncounted = numbers.uncounted(scope, rule.window);
+        let unknown = match rule.metric {
+            Metric::Requests => false,
+            Metric::Tokens => used == Some(0.0) && uncounted.tokens > 0,
+            Metric::CostUsd => matches!(cost, Some(Cost::None)) && uncounted.cost > 0,
+        };
+        let shown = match used {
+            None => "-".to_string(),
+            Some(_) if unknown => "unknown".to_string(),
+            Some(used) => amount(rule.metric, used),
+        };
         let unit = match rule.metric {
             Metric::Requests => "requests ",
             Metric::Tokens => "tokens ",
@@ -151,7 +163,9 @@ impl Use {
             limit,
             reached: used.is_some_and(|used| used >= rule.ceiling),
             partial,
-            percent: used.map(|used| (used / rule.ceiling * 100.0).min(100.0)),
+            percent: used
+                .filter(|_| !unknown)
+                .map(|used| (used / rule.ceiling * 100.0).min(100.0)),
             unpriced,
         }
     }

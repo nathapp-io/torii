@@ -394,7 +394,8 @@ async fn readyz_answers_ready_while_the_database_cannot_be_reached() {
     let refused = tokio::time::timeout(Duration::from_secs(6), async {
         client
             .post(gateway.url("/p/prov/v1/messages"))
-            .header("x-api-key", "torii_not_a_stored_key")
+            // In the form of a key, or the database would not be asked.
+            .header("x-api-key", format!("torii_{}", "a".repeat(43)))
             .body("{}")
             .send()
             .await

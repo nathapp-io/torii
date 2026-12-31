@@ -3,6 +3,7 @@
 //! file.
 
 mod account;
+mod ask;
 mod key;
 mod login;
 mod master_key;
@@ -27,13 +28,14 @@ torii: usage: torii account add <provider> <name>
 the secret is read from stdin, never from the command line; <id> is the number that
 `torii account list` shows";
 
-const ACCOUNT_DELETE_USAGE: &str = "torii: usage: torii account delete <id>";
+const ACCOUNT_DELETE_USAGE: &str = "torii: usage: torii account delete <id> [--yes]";
 
 const KEY_USAGE: &str = "\
 torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--limit RULE]...
               torii key list
               torii key edit <id> [--label NEW] [--project NAME] [--providers a,b | --all-providers]
-              torii key replace|delete|enable|disable <id>
+              torii key replace|delete <id> [--yes]
+              torii key enable|disable <id>
               torii key limit <id> [RULE]...
               torii key uncounted <id> allow|refuse
 <id> is the number that `torii key list` shows, never a key; `edit` needs at least one option";
@@ -55,6 +57,8 @@ pub enum CliError {
          use --device-code"
     )]
     CallbackPort(u16),
+    #[error("nothing was changed")]
+    Declined,
     #[error("the sign-in was refused in the browser")]
     BrowserRefused,
     #[error("the browser did not come back within 15 minutes; start the sign-in again")]

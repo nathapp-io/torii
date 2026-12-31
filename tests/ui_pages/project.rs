@@ -29,9 +29,12 @@ async fn a_project_shows_its_limits_keys_and_models() {
     assert!(seen.contains("Providers: any"), "{seen}");
     assert_eq!(
         row_of(&body, "one-dev"),
-        "one-dev any 290 290 of 400 requests today Enabled"
+        format!("one-dev #{one} any 290 290 of 400 requests today Enabled")
     );
-    assert_eq!(row_of(&body, "one-voice"), "one-voice any 20 none Disabled");
+    assert_eq!(
+        row_of(&body, "one-voice"),
+        format!("one-voice #{two} any 20 none Disabled")
+    );
     assert!(!body.contains("one-gone"), "{body}");
     assert_eq!(row_of(&body, "small"), "small 312 0 -");
     assert!(!seen.contains("None of its keys work"), "{seen}");
@@ -112,7 +115,7 @@ async fn an_unreadable_limit_or_secret_is_shown() {
     assert!(row_of(&project, "one-dev").contains("unreadable"));
     assert!(row_of(&all, "app-one").ends_with("unreadable"));
     let first = row_of(&accounts, "first");
-    assert!(first.starts_with("first Secret unreadable"), "{first}");
+    assert!(first.starts_with("first #1 Secret unreadable"), "{first}");
 }
 
 #[tokio::test]
@@ -207,12 +210,12 @@ async fn a_key_without_a_list_in_a_limiting_project_reaches_what_the_project_doe
         .create_project("app-one", Some(&only), &[])
         .await
         .unwrap();
-    browser.key("app-one", "one-dev", &[]).await;
+    let key = browser.key("app-one", "one-dev", &[]).await;
 
     let body = browser.page("projects/app-one").await;
 
     assert_eq!(
         row_of(&body, "one-dev"),
-        "one-dev as the project 0 none Enabled"
+        format!("one-dev #{key} as the project 0 none Enabled")
     );
 }

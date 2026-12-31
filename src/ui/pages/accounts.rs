@@ -8,7 +8,7 @@ use maud::{Html as Markup, html};
 
 use super::figures::{count, stamp, time};
 use super::layout::{Current, Listed, View, as_of, page};
-use super::tables::{ACTIONS, button, link, table, text};
+use super::tables::{ACTIONS, button, link, named, table, text};
 use crate::admin::{self, AccountInfo, NO_SECRET};
 use crate::config::AuthStyle;
 use crate::store::{AccountKind, Totals};
@@ -92,6 +92,13 @@ fn providers(
                         "To add an account, run "
                         code { "torii account add " (provider) " <name>" }
                     }
+                    @if !accounts.is_empty() {
+                        p class="muted" {
+                            "To give an account a new secret, run "
+                            code { "torii account replace <id>" }
+                            ", with the number beside its name."
+                        }
+                    }
                 } @else {
                     p class="muted" { "This provider is no longer in the config." }
                 }
@@ -120,7 +127,7 @@ fn of_provider(
             }
         };
         vec![
-            text(&account.name),
+            named(&account.name, account.id),
             state(account, now),
             text(requests),
             text(tokens),

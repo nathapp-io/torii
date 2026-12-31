@@ -4,7 +4,7 @@ use clap::{ArgGroup, Subcommand};
 use hyper::Method;
 
 use super::{
-    CliError, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
+    CliError, ask, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
 };
 use crate::admin::client::Client;
 use crate::admin::{CreatedKey, Done, KeyEdit, KeyInfo, NewKey, NewLimits, NewUncounted, Warnings};
@@ -43,10 +43,16 @@ pub enum KeyCommand {
     /// Give a key a new secret, print it once and drop the old one
     Replace {
         id: i64,
+        /// Do not ask first
+        #[arg(long)]
+        yes: bool,
     },
     /// Delete a key for good
     Delete {
         id: i64,
+        /// Do not ask first
+        #[arg(long)]
+        yes: bool,
     },
     Enable {
         id: i64,
@@ -103,12 +109,24 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
             let target = format!("/keys/{id}");
             client.send::<Done>(Method::PATCH, &target, &edit).await?;
         }
-        KeyCommand::Replace { id } => {
+        KeyCommand::Replace { id, yes } => {
+            if ask::needed(yes)
+                && let Some(key) = named(client, id).await?
+            {
+                ask::confirm(&format!(
+                    "Replace {key}? The old key stops working at once."
+                ))?;
+            }
             let target = format!("/keys/{id}/replace");
             show(&client.post::<CreatedKey>(&target).await?);
             eprintln!("the old key no longer works");
         }
-        KeyCommand::Delete { id } => {
+        KeyCommand::Delete { id, yes } => {
+            if ask::needed(yes)
+                && let Some(key) = named(client, id).await?
+            {
+                ask::confirm(&format!("Delete {key} for good?"))?;
+            }
             client.delete::<Done>(&format!("/keys/{id}")).await?;
         }
         KeyCommand::Enable { id } => {
@@ -133,6 +151,14 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
         }
     }
     Ok(())
+}
+
+/// The key as a question names it. One that is not there is left for the
+/// gateway to refuse.
+async fn named(client: &Client, id: i64) -> Result<Option<String>, CliError> {
+    let keys: Vec<KeyInfo> = client.get("/keys").await?;
+    let found = keys.into_iter().find(|key| key.id == id);
+    Ok(found.map(|key| format!("key {id} \"{}\" in project \"{}\"", key.label, key.project)))
 }
 
 /// Only the key goes to stdout, so it can be piped.

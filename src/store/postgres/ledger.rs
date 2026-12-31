@@ -4,10 +4,11 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Postgres as Db, QueryBuilder, Row};
 
 use super::errors::cancelled;
+use super::uncounted::UNCOUNTED;
 use super::{Postgres, begin};
 use crate::store::ledger::{integer, millis};
 use crate::store::queue::Queued;
-use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals};
+use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, Uncounted};
 
 /// The columns `totals` reads. A sum of `BIGINT` cannot overflow.
 const TOTALS: &str = "COUNT(*),
@@ -146,7 +147,7 @@ impl Postgres {
 
     pub(in crate::store) async fn use_by_key(&self, since: i64) -> Result<Vec<KeyUse>, StoreError> {
         let sql = format!(
-            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}
+            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}, {UNCOUNTED}
              FROM ledger l
              JOIN gateway_keys k ON k.id = l.key_id
              WHERE l.at >= $1
@@ -161,6 +162,10 @@ impl Postgres {
                 totals: totals(row, 2)?,
                 counted: count(6)?,
                 unpriced: count(7)?,
+                uncounted: Uncounted {
+                    tokens: count(8)?,
+                    cost: count(9)?,
+                },
             })
         })
         .await

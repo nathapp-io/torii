@@ -35,7 +35,14 @@ async fn project_shows_stopped_keys_and_their_recovery_command() {
     stop(&browser, key).await;
     let body = browser.page("projects/default").await;
     assert!(row_of(&body, "dev").contains(STOP), "{body}");
-    assert!(text(&body).contains(&format!("torii key uncounted {key} refuse")));
+    let words = format!(
+        "Accept this use and let the key go on: torii key uncounted {key} refuse Copy \
+         To allow such use from now on: torii key uncounted {key} allow Copy"
+    );
+    assert!(text(&body).contains(&words), "{body}");
+    // Shown by the script, where copying can work.
+    let copy = format!("data-copy=\"torii key uncounted {key} refuse\" hidden");
+    assert!(body.contains(&copy), "{body}");
     assert!(!text(&body).contains("Uncounted requests stop it."));
     browser
         .ui
@@ -73,7 +80,10 @@ async fn stopped_project_shows_notice_and_recovery_and_key_uses_own_window() {
         seen.contains("This project's keys are refused until 2027-02-01 00:00 UTC."),
         "{seen}"
     );
-    assert!(seen.contains("torii project uncounted app refuse"));
+    let words = "Accept this use and let the project's keys go on: \
+                 torii project uncounted app refuse Copy \
+                 To allow such use from now on: torii project uncounted app allow Copy";
+    assert!(seen.replace("&#39;", "'").contains(words), "{seen}");
     assert!(row_of(&body, "dev").contains(STOP));
     let home = browser.page("").await;
     let items = text(between(&home, "Needs attention", "</section>"));
@@ -131,4 +141,42 @@ async fn unreadable_ledger_shows_notice_on_both_pages_but_not_accounts() {
         assert!(text(&body).contains(MISSING), "{path}: {body}");
     }
     assert!(!browser.page("accounts").await.contains(MISSING));
+}
+
+#[tokio::test]
+async fn use_that_could_not_be_counted_is_unknown_and_not_nothing() {
+    let browser = Browser::open().await;
+    let limits = ["month:cost=5", "day:tokens=1000"];
+    browser.project("app", &limits).await;
+    let key = browser.key("app", "voice", &limits).await;
+    // A request made with it is enough: the setting plays no part.
+    stop(&browser, key).await;
+
+    let page = browser.page("projects/app").await;
+    let home = browser.page("").await;
+
+    let shared = between(&page, "<section class=\"shared\"", "</section>");
+    let (shown, own, listed) = (text(shared), row_of(&page, "voice"), row_of(&home, "app"));
+    for figure in ["unknown of $5 this month", "unknown of 1,000 tokens today"] {
+        for place in [&shown, &own, &listed] {
+            assert!(place.contains(figure), "{figure}: {place}");
+        }
+    }
+    let main = between(&page, "<main", "Usage by model");
+    assert!(!main.contains("class=\"bar\""), "{main}");
+}
+
+#[tokio::test]
+async fn a_free_request_still_reads_as_nothing_spent() {
+    let browser = Browser::open().await;
+    browser.project("app", &["month:cost=5"]).await;
+    let key = browser.key("app", "dev", &[]).await;
+    let row = used(browser.row(key, Duration::ZERO), 10, Some(0.0));
+    browser.record(1, row).await;
+    // One that could not be counted beside it does not hide what is known.
+    stop(&browser, key).await;
+
+    let home = browser.page("").await;
+
+    assert!(row_of(&home, "app").ends_with("$0 of $5 this month"));
 }

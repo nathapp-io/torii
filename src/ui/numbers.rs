@@ -12,7 +12,7 @@ use crate::AppState;
 use crate::admin::ApiError;
 use crate::cost::Cost;
 use crate::limits::{Metric, Window, window_start};
-use crate::store::{KeyUse, Scope, Totals};
+use crate::store::{KeyUse, Scope, Totals, Uncounted};
 
 /// How long what was read, or that it could not be, stands.
 const KEPT: Duration = Duration::from_secs(5);
@@ -35,6 +35,7 @@ struct Sum {
     /// Requests with a token count, and those of them with no cost.
     counted: u64,
     unpriced: u64,
+    uncounted: Uncounted,
 }
 
 impl Sum {
@@ -45,6 +46,8 @@ impl Sum {
         to.cost_usd += used.totals.cost_usd;
         self.counted += used.counted;
         self.unpriced += used.unpriced;
+        self.uncounted.tokens += used.uncounted.tokens;
+        self.uncounted.cost += used.uncounted.cost;
     }
 }
 
@@ -73,6 +76,12 @@ impl Numbers {
         sum.map_or(Cost::None, |sum| {
             Cost::of(sum.totals.cost_usd, sum.counted, sum.unpriced)
         })
+    }
+
+    /// How many requests in the window may be billed and are in no sum.
+    pub fn uncounted(&self, scope: Scope, window: Window) -> Uncounted {
+        let sum = self.sums.get(&(window, scope));
+        sum.map_or_else(Uncounted::default, |sum| sum.uncounted)
     }
 
     async fn read(state: &AppState, windows: Vec<Window>) -> Result<Numbers, ApiError> {

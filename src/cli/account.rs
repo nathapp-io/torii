@@ -5,7 +5,7 @@ use std::io::{BufRead, IsTerminal};
 use clap::Subcommand;
 use hyper::Method;
 
-use super::{CliError, table};
+use super::{CliError, ask, table};
 use crate::admin::client::Client;
 use crate::admin::{AccountInfo, Done, NewAccount, NewOrder, NewSecret};
 
@@ -37,6 +37,9 @@ pub enum AccountCommand {
     /// Delete an account for good
     Delete {
         id: i64,
+        /// Do not ask first
+        #[arg(long)]
+        yes: bool,
     },
     /// List the accounts
     List,
@@ -86,7 +89,12 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
             client.send::<Done>(Method::PUT, &target, &new).await?;
             eprintln!("replaced the secret of account {id}");
         }
-        AccountCommand::Delete { id } => {
+        AccountCommand::Delete { id, yes } => {
+            if ask::needed(yes)
+                && let Some(account) = named(client, id).await?
+            {
+                ask::confirm(&format!("Delete {account} for good?"))?;
+            }
             client.delete::<Done>(&format!("/accounts/{id}")).await?;
         }
         AccountCommand::List => list(client).await?,
@@ -110,6 +118,14 @@ pub(super) async fn run(command: AccountCommand, client: &Client) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// The account as a question names it. One that is not there is left for the
+/// gateway to refuse.
+async fn named(client: &Client, id: i64) -> Result<Option<String>, CliError> {
+    let accounts: Vec<AccountInfo> = client.get("/accounts").await?;
+    let found = accounts.into_iter().find(|account| account.id == id);
+    Ok(found.map(|a| format!("account {id} \"{}\" of provider \"{}\"", a.name, a.provider)))
 }
 
 /// One line from stdin without its line ending, typed unseen at a terminal. The
