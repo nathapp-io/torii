@@ -41,3 +41,20 @@ fn a_version_flag_on_a_command_that_takes_a_secret_is_refused_as_before() {
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("usage: torii account add"), "{error}");
 }
+
+/// Dependabot leaves both alone, so that they are only ever raised together.
+#[test]
+fn the_image_builds_with_the_pinned_toolchain() {
+    let read = |name: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        std::fs::read_to_string(path).unwrap()
+    };
+    let toolchain: toml::Table = read("rust-toolchain.toml").parse().unwrap();
+    let channel = toolchain["toolchain"]["channel"].as_str().unwrap();
+
+    let dockerfile = read("Dockerfile");
+
+    assert!(channel.split('.').count() == 3, "{channel} is no version");
+    let from = format!("FROM rust:{channel}-");
+    assert!(dockerfile.starts_with(&from), "{dockerfile}");
+}

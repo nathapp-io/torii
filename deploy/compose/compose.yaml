@@ -7,7 +7,7 @@
 
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_USER: torii
       POSTGRES_DB: torii
@@ -101,7 +101,7 @@ services:
         ipv4_address: 10.87.0.12
 
   proxy:
-    image: haproxy:3.2
+    image: haproxy:3.2@sha256:8c2b495613c8d6181021046ed1d4601f1b0639706d83fbe3d90d77cac09ddd6a
     volumes:
       - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
     ports:
