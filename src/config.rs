@@ -22,7 +22,7 @@ mod proxies;
 mod stop;
 mod ui;
 pub use chatgpt::{CODEX_CLIENT_ID, ChatGptConfig};
-pub use load::LoadConfig;
+pub use load::{LoadConfig, MAX_PARALLEL};
 pub use paths::AllowPaths;
 pub use price::{Price, Tier};
 pub use proxies::TrustedProxies;

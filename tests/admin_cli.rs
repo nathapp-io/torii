@@ -11,6 +11,8 @@ mod delete;
 mod expiry;
 #[path = "admin_cli/keys.rs"]
 mod keys;
+#[path = "admin_cli/parallel.rs"]
+mod parallel;
 #[path = "admin_cli/projects.rs"]
 mod projects;
 #[path = "admin_cli/refused.rs"]
@@ -397,9 +399,10 @@ async fn key_list_prints_limits_as_key_limit_takes_them() {
     let stored = gateway.store.key_limits(1).await.unwrap();
 
     let list = ok(&gateway, &["key", "list"]).await;
-    // After them come the project, the setting, the expiry and the last use.
+    // After them come the project, the setting, the cap, the expiry
+    // and the last use.
     let cells = row(&list.stdout, "a");
-    let printed = cells[4..cells.len() - 4].to_vec();
+    let printed = cells[4..cells.len() - 5].to_vec();
     ok(&gateway, &["key", "limit", "1"]).await;
     let mut args = vec!["key", "limit", "1"];
     args.extend(printed.iter().map(String::as_str));

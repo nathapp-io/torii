@@ -38,6 +38,7 @@ async fn existing_commands_print_what_they_did() {
         "LIMITS",
         "PROJECT",
         "UNCOUNTED",
+        "PARALLEL",
         "EXPIRES",
         "LAST_USED",
     ];
@@ -52,6 +53,7 @@ async fn existing_commands_print_what_they_did() {
         "allow",
         "-",
         "-",
+        "-",
     ];
     assert_eq!(row(&list, "a"), a);
     let (_, listed) = admin(&gateway, "GET", "/keys", "").await;
@@ -59,7 +61,7 @@ async fn existing_commands_print_what_they_did() {
     let expected = json!([{
         "id": 1, "label": "a", "providers": null, "enabled": true,
         "limits": ["day:requests=9"], "project": "default",
-        "uncounted": "allow", "stopped_until": null,
+        "uncounted": "allow", "stopped_until": null, "parallel": null,
         "created_at": "2027-01-15T08:00:00Z", "expires_at": null, "expired": false, "last_used": null,
     }]);
     assert_eq!(listed, expected);

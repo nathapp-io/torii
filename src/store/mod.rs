@@ -7,6 +7,7 @@ mod ledger;
 mod listing;
 mod master;
 mod outage;
+mod parallel;
 mod postgres;
 mod projects;
 mod queue;

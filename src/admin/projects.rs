@@ -62,6 +62,9 @@ pub struct ProjectInfo {
     pub uncounted: Uncounted,
     /// As `KeyInfo::stopped_until`.
     pub stopped_until: Option<String>,
+    /// As `KeyInfo::parallel`.
+    #[serde(default)]
+    pub parallel: Option<u32>,
     /// As `KeyInfo::uncounted_since`.
     #[serde(skip)]
     pub uncounted_since: Option<SystemTime>,
@@ -93,6 +96,7 @@ pub(crate) async fn projects(state: &AppState) -> Result<Vec<ProjectInfo>, ApiEr
             limits: shown_limits(project.limits),
             uncounted,
             stopped_until: None,
+            parallel: project.parallel,
             uncounted_since: project.uncounted_since,
         }
     });

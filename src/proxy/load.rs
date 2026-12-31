@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::config::LoadConfig;
 use crate::store::Scope;
 
 const SAID_EVERY: Duration = Duration::from_secs(60);
@@ -23,21 +22,20 @@ pub struct Load {
 }
 
 impl Load {
-    /// A place for a request, or whose cap is reached. All are counted, also
-    /// without a cap, so that one set by a reload knows of them.
+    /// A place for a request of a key in a project, each given with the cap
+    /// that holds for it, or whose cap is reached and which it is. All are
+    /// counted, also without a cap, so that one set later knows of them.
     pub fn enter(
         self: &Arc<Self>,
-        key_id: i64,
-        project_id: i64,
-        config: &LoadConfig,
-    ) -> Result<Slot, Scope> {
-        let scopes = [Scope::Key(key_id), Scope::Project(project_id)];
-        let caps = [config.parallel_per_key, config.parallel_per_project];
+        key: (i64, Option<u32>),
+        project: (i64, Option<u32>),
+    ) -> Result<Slot, (Scope, u32)> {
+        let scopes = [Scope::Key(key.0), Scope::Project(project.0)];
         let mut under_way = self.counts();
-        for (scope, cap) in scopes.into_iter().zip(caps) {
+        for (scope, cap) in scopes.into_iter().zip([key.1, project.1]) {
             let now = under_way.get(&scope).copied().unwrap_or_default();
-            if cap.is_some_and(|cap| now >= cap) {
-                return Err(scope);
+            if let Some(cap) = cap.filter(|cap| now >= *cap) {
+                return Err((scope, cap));
             }
         }
         for scope in scopes {

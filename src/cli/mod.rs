@@ -19,8 +19,8 @@ use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 
 use crate::admin::PROJECT_NAME_RULE;
-use crate::admin::Uncounted;
 use crate::admin::client::{Client, ClientError};
+use crate::admin::{NewParallel, Uncounted};
 use crate::paths::{Home, HomeError};
 
 const SECRET_USAGE: &str = "\
@@ -41,6 +41,7 @@ torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--lim
               torii key enable|disable <id>
               torii key limit <id> [RULE]...
               torii key uncounted <id> allow|refuse
+              torii key parallel <id> <n>|default
 <id> is the number that `torii key list` shows, never a key; `edit` needs at least one option";
 
 #[derive(Debug, thiserror::Error)]
@@ -194,6 +195,23 @@ fn warn(warnings: &[String]) {
     for warning in warnings {
         eprintln!("warning: {warning}");
     }
+}
+
+/// The cap that `parallel` takes: a number, which the gateway judges, or
+/// `default` for the config's.
+fn cap(text: &str) -> Result<NewParallel, String> {
+    let parallel = match text {
+        "default" => None,
+        text => Some(
+            text.parse()
+                .map_err(|_| "a number or `default`".to_string())?,
+        ),
+    };
+    Ok(NewParallel { parallel })
+}
+
+fn cap_cell(cap: Option<u32>) -> String {
+    cap.map_or("-".to_string(), |cap| cap.to_string())
 }
 
 /// A provider list as a listing shows it; `None` allows all of them.

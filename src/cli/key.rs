@@ -7,7 +7,9 @@ use super::{
     CliError, ask, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
 };
 use crate::admin::client::Client;
-use crate::admin::{CreatedKey, Done, KeyEdit, KeyInfo, NewKey, NewLimits, NewUncounted, Warnings};
+use crate::admin::{
+    CreatedKey, Done, KeyEdit, KeyInfo, NewKey, NewLimits, NewParallel, NewUncounted, Warnings,
+};
 
 #[derive(Subcommand)]
 pub enum KeyCommand {
@@ -80,6 +82,12 @@ pub enum KeyCommand {
         id: i64,
         #[arg(value_parser = ["allow", "refuse"])]
         setting: String,
+    },
+    /// Let the key have at most <n> requests under way; `default` is the config's cap
+    Parallel {
+        id: i64,
+        #[arg(value_name = "n|default", value_parser = super::cap)]
+        cap: NewParallel,
     },
 }
 
@@ -158,6 +166,10 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
             let set: Warnings = client.send(Method::PUT, &target, &new).await?;
             warn(&set.warnings);
         }
+        KeyCommand::Parallel { id, cap } => {
+            let target = format!("/keys/{id}/parallel");
+            client.send::<Done>(Method::PUT, &target, &cap).await?;
+        }
         KeyCommand::Uncounted { id, setting } => {
             let target = format!("/keys/{id}/uncounted");
             let new = NewUncounted {
@@ -204,6 +216,7 @@ async fn list(client: &Client) -> Result<(), CliError> {
                 limits_cell(key.limits),
                 key.project,
                 uncounted,
+                super::cap_cell(key.parallel),
                 expires,
                 key.last_used.unwrap_or_else(|| "-".to_string()),
             ]
@@ -217,6 +230,7 @@ async fn list(client: &Client) -> Result<(), CliError> {
         "LIMITS",
         "PROJECT",
         "UNCOUNTED",
+        "PARALLEL",
         "EXPIRES",
         "LAST_USED",
     ];

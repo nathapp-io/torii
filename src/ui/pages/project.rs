@@ -210,6 +210,7 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
     html! {
         section class="shared" {
             h2 class="hidden" { "Shared limits" }
+            (stopped::cap(project.parallel, "At most"))
             (stopped::setting(project.uncounted, &project.limits,
                 project.enabled && view.stopped_until(scope).is_some()
                     && refused_until(&rules(&project.limits).unwrap_or_default(), scope,
@@ -330,6 +331,7 @@ fn key_actions(view: &View, key: &KeyInfo) -> Markup {
 fn own(view: &View, key: &KeyInfo) -> Markup {
     let scope = Scope::Key(key.id);
     html! {
+        (stopped::cap(key.parallel, "at most"))
         (stopped::setting(key.uncounted, &key.limits,
             key.enabled && view.stopped_until(scope).is_some()
                 && view.key_refused_until(key).is_none()))

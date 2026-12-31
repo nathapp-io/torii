@@ -88,6 +88,17 @@ pub(super) fn setting(setting: Uncounted, limits: &[String], shown_stopped: bool
     }
 }
 
+/// A cap of its own on requests under way, beside the limits.
+pub(super) fn cap(cap: Option<u32>, at_most: &str) -> Markup {
+    html! {
+        @if let Some(cap) = cap {
+            p class="muted" {
+                (at_most) " " (cap) @if cap == 1 { " request" } @else { " requests" } " at a time"
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

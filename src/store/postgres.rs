@@ -6,6 +6,7 @@ mod check;
 mod errors;
 mod keys;
 mod ledger;
+mod parallel;
 mod pool;
 mod projects;
 mod refreshes;

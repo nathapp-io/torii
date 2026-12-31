@@ -108,6 +108,7 @@ pub(crate) async fn keys(state: &AppState) -> Result<Vec<KeyInfo>, ApiError> {
             project: key.project,
             uncounted,
             stopped_until: None,
+            parallel: key.parallel,
             created_at: key.created_at.map(rfc3339),
             expires_at: key.expires_at.map(rfc3339),
             expired: key.expires_at.is_some_and(|at| at <= now),

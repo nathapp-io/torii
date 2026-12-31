@@ -5,6 +5,7 @@ mod accounts;
 mod check;
 mod keys;
 mod ledger;
+mod parallel;
 mod projects;
 mod refreshes;
 mod refusals;

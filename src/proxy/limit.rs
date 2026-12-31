@@ -8,7 +8,6 @@ use axum::response::Response;
 
 use super::Refusal;
 use crate::AppState;
-use crate::config::LoadConfig;
 use crate::limits::{self, LimitRule, Reached, Rules, Watched, Window};
 use crate::refusals::Reason;
 use crate::store::{FoundProject, Scope, StoreError};
@@ -72,12 +71,8 @@ pub(super) async fn over_limit(
 
 /// The refusal of a request while as many as the config allows are under way.
 /// One may end at any moment, so `retry-after` is the least there is.
-pub(super) fn too_many(wire: Wire, scope: Scope, config: &LoadConfig) -> Response {
-    let cap = match scope {
-        Scope::Key(_) => config.parallel_per_key,
-        Scope::Project(_) => config.parallel_per_project,
-    };
-    let count = match cap.unwrap_or_default() {
+pub(super) fn too_many(wire: Wire, scope: Scope, cap: u32) -> Response {
+    let count = match cap {
         1 => "1 request".to_string(),
         many => format!("{many} requests"),
     };

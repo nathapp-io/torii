@@ -157,6 +157,7 @@ pub async fn handle(
             key,
             limits,
             uncounted_since,
+            parallel,
             project,
             ..
         } = found;
@@ -171,10 +172,12 @@ pub async fn handle(
         // before the limits are checked, so that it also bounds how far
         // requests at the same moment can pass them.
         let project_id = project.id;
-        let cap = &state.config.load;
-        match state.load.enter(key.id, project_id, cap) {
+        let load = &state.config.load;
+        let of_key = (key.id, parallel.or(load.parallel_per_key));
+        let of_project = (project_id, project.parallel.or(load.parallel_per_project));
+        match state.load.enter(of_key, of_project) {
             Ok(slot) => log.slot = Some(slot),
-            Err(scope) => {
+            Err((scope, cap)) => {
                 let refused = too_many(wire, scope, cap);
                 return Err(Answer::Ready(refused, Reason::Parallel));
             }

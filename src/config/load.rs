@@ -4,7 +4,8 @@ use serde::Deserialize;
 
 use super::ConfigError;
 
-const MAX_PARALLEL: u32 = 4096;
+/// The most requests under way that a cap may allow.
+pub const MAX_PARALLEL: u32 = 4096;
 const DEFAULT_BODY_MEMORY_MB: u64 = 512;
 /// One body of the largest size that is kept.
 const MIN_BODY_MEMORY_MB: u64 = 32;

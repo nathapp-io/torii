@@ -6,6 +6,7 @@ pub mod client;
 mod keys;
 mod logins;
 mod names;
+mod parallel;
 mod projects;
 mod refusals;
 mod reload;
@@ -38,6 +39,7 @@ pub use logins::{
     BrowserBack, NewBrowserLogin, NewLogin, PolledLogin, StartedBrowserLogin, StartedLogin,
 };
 pub(crate) use names::{PROJECT_NAME_RULE, check_name, check_project_name, is_project_name};
+pub use parallel::NewParallel;
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
     create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,
@@ -106,6 +108,9 @@ pub struct KeyInfo {
     pub uncounted: Uncounted,
     /// The end of the window that stops the key now, in RFC 3339.
     pub stopped_until: Option<String>,
+    /// Its own cap on requests under way; `None` for the config's.
+    #[serde(default)]
+    pub parallel: Option<u32>,
     /// These in RFC 3339. `None` when not known, also from an older gateway.
     #[serde(default)]
     pub created_at: Option<String>,
@@ -346,6 +351,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/keys/{id}/disable", post(keys::disable))
         .route("/keys/{id}/limits", put(keys::set_limits))
         .route("/keys/{id}/uncounted", put(uncounted::set_key))
+        .route("/keys/{id}/parallel", put(parallel::set_key))
         .route("/projects", get(projects::list).post(projects::create))
         .route(
             "/projects/{name}",
@@ -353,6 +359,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         )
         .route("/projects/{name}/limits", put(projects::set_limits))
         .route("/projects/{name}/uncounted", put(uncounted::set_project))
+        .route("/projects/{name}/parallel", put(parallel::set_project))
         .route("/projects/{name}/enable", post(projects::enable))
         .route("/projects/{name}/disable", post(projects::disable))
         .route("/accounts", get(accounts::list).post(accounts::add))
