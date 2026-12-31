@@ -12,6 +12,7 @@ const URL_FILE: &str = "TORII_DATABASE_URL_FILE";
 const ALLOW_PLAINTEXT: &str = "TORII_DATABASE_ALLOW_PLAINTEXT";
 const MASTER_KEY_FILE: &str = "TORII_MASTER_KEY_FILE";
 const CONFIG_FILE: &str = "TORII_CONFIG_FILE";
+const LOG_FILE: &str = "TORII_LOG_FILE";
 
 /// What `serve` runs on. It may hold a password, so it cannot be shown.
 pub struct Setup {
@@ -34,6 +35,8 @@ pub enum SetupError {
     /// The path is not shown: the address itself may be there by mistake.
     #[error("cannot read the file named by TORII_DATABASE_URL_FILE: {0}")]
     AddressFile(std::io::Error),
+    #[error("TORII_LOG_FILE must be an absolute path")]
+    LogFile,
     #[error(transparent)]
     Target(#[from] TargetError),
 }
@@ -74,6 +77,16 @@ impl Setup {
             config_file: set(CONFIG_FILE).map(PathBuf::from),
             ..Setup::at(home)
         })
+    }
+}
+
+/// Where `serve` writes its log; stderr without one. Apart from `Setup`, as the
+/// log comes first. A relative path would depend on where torii is started.
+pub fn log_file() -> Result<Option<PathBuf>, SetupError> {
+    let path = std::env::var_os(LOG_FILE).filter(|value| !value.is_empty());
+    match path.map(PathBuf::from) {
+        Some(path) if !path.is_absolute() => Err(SetupError::LogFile),
+        path => Ok(path),
     }
 }
 

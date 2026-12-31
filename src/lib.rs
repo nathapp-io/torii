@@ -11,6 +11,7 @@ pub mod config;
 mod cost;
 pub mod limits;
 pub mod live;
+pub mod log_file;
 mod master;
 pub mod paths;
 pub mod pool;
@@ -62,7 +63,7 @@ use paths::Home;
 use pool::{Pool, SETTLE_WAIT};
 use secret::MasterKey;
 use server::turned_true;
-pub use setup::{Setup, SetupError};
+pub use setup::{Setup, SetupError, log_file as log_file_named};
 use store::{PgTarget, Store, StoreError};
 
 /// The release, and the commit of the build where it is known.
