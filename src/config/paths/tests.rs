@@ -83,12 +83,6 @@ fn a_prefix_is_whole_segments_and_may_have_a_method() {
         (Method::GET, "v1/files/", true),
         (Method::POST, "v1/chat/completions", true),
         (Method::GET, "v1/batches", false),
-        // Some servers cut a segment at the semicolon, and then go up.
-        (Method::POST, "v1/audio/..;/files", false),
-        (Method::POST, "v1/audio/..;x=1/files", false),
-        (Method::POST, "v1/audio/..%3B/files", false),
-        (Method::POST, "v1/audio/.%3bx/files", false),
-        (Method::POST, "v1/audio/a..;b/c", true),
     ];
     for (method, path, passes) in cases {
         assert_eq!(some.allows(&method, path), passes, "{method} {path}");

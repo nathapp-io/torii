@@ -43,7 +43,7 @@ fn detect_from_path(rest_path: &str) -> Wire {
     match (segments.next(), segments.next()) {
         (Some("messages"), _) => Wire::AnthropicMessages,
         (Some("completions"), Some("chat")) => Wire::OpenAiChat,
-        (Some("responses"), _) => Wire::OpenAiResponses,
+        (Some("responses"), _) | (Some("compact"), Some("responses")) => Wire::OpenAiResponses,
         _ => Wire::Opaque,
     }
 }
@@ -118,6 +118,8 @@ mod tests {
         assert_eq!(detect(&auto, "v1/messages"), Wire::AnthropicMessages);
         assert_eq!(detect(&auto, "chat/completions"), Wire::OpenAiChat);
         assert_eq!(detect(&auto, "v1/responses"), Wire::OpenAiResponses);
+        assert_eq!(detect(&auto, "v1/responses/compact"), Wire::OpenAiResponses);
+        assert_eq!(detect(&auto, "v1/compact"), Wire::Opaque);
         assert_eq!(detect(&auto, "v1/messages/count_tokens"), Wire::Opaque);
         assert_eq!(detect(&auto, "models"), Wire::Opaque);
         assert_eq!(detect(&auto, "t/x/v1/systemone"), Wire::Opaque);

@@ -173,3 +173,20 @@ fn response_filter_removes_hop_by_hop_only() {
 
     assert_eq!(map, headers(&kept));
 }
+
+/// Some servers cut a segment at its semicolon, and then go up.
+#[test]
+fn a_dot_segment_with_a_parameter_is_refused() {
+    for raw in [
+        "backend-api/codex/..;/x",
+        "v1/audio/..;x=1/files",
+        "v1/audio/..%3B/files",
+        "v1/audio/.%3bx/files",
+        "v1/audio/..;",
+    ] {
+        assert_eq!(normalise_rest(raw), Err(BadPath), "{raw}");
+    }
+    for raw in ["v1/a..;b/c", "v1/...;/c", "v1/a;b=1/c", "v1/.hidden"] {
+        assert!(normalise_rest(raw).is_ok(), "{raw}");
+    }
+}

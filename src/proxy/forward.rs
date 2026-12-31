@@ -28,7 +28,18 @@ pub fn normalise_rest(raw: &str) -> Result<String, BadPath> {
     {
         return Err(BadPath);
     }
+    if raw.split('/').any(goes_up) {
+        return Err(BadPath);
+    }
     Ok(raw.to_string())
+}
+
+/// Whether a server that cuts a segment at its semicolon reads `.` or `..`.
+fn goes_up(segment: &str) -> bool {
+    let after = segment.trim_start_matches('.');
+    let dots = segment.len() - after.len();
+    let cut = after.starts_with(';') || after.to_ascii_lowercase().starts_with("%3b");
+    (1..=2).contains(&dots) && cut
 }
 
 /// The path as a provider that decodes it would split it into segments. Escapes

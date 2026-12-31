@@ -53,9 +53,6 @@ impl AllowPaths {
         let Some(allowed) = &self.0 else {
             return true;
         };
-        if rest.split('/').any(goes_up) {
-            return false;
-        }
         let rest = rest.trim_end_matches('/');
         allowed.iter().any(|entry| match entry {
             Allowed::Inference => INFERENCE
@@ -86,14 +83,6 @@ fn is_version(segment: &str) -> bool {
     segment
         .strip_prefix('v')
         .is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()))
-}
-
-/// Whether a server that cuts a segment at its semicolon reads `.` or `..`.
-fn goes_up(segment: &str) -> bool {
-    let after = segment.trim_start_matches('.');
-    let dots = segment.len() - after.len();
-    let cut = after.starts_with(';') || after.to_ascii_lowercase().starts_with("%3b");
-    (1..=2).contains(&dots) && cut
 }
 
 /// Compares whole segments.

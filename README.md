@@ -918,7 +918,7 @@ tiers = [
 | `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
 | `chatgpt.issuer` | The issuer a ChatGPT sign-in talks to. Default `https://auth.openai.com`. `http` or `https`, no user name, password, query or fragment; plain `http` only to a loopback host, and there is no `allow_insecure_http` for it. A trailing slash makes no difference. |
 | `base_url` | Where `/p/<id>/<rest>` goes: `<base_url>/<rest>`. `http` or `https`, no credentials, query or fragment. |
-| `wire` | `auto`, `anthropic-messages`, `openai-chat`, `openai-responses` or `opaque`. `auto` reads the path: `/messages`, `/chat/completions`, `/responses`, else `opaque`. It decides how usage is read and the shape of gateway errors. |
+| `wire` | `auto`, `anthropic-messages`, `openai-chat`, `openai-responses` or `opaque`. `auto` reads the path: `/messages`, `/chat/completions`, `/responses` and `/responses/compact`, else `opaque`. It decides how usage is read and the shape of gateway errors. |
 | `auth` | How the account secret is sent: `mirror` (the header the caller used for its key), `bearer`, `x-api-key`, `header:<name>`, `chatgpt` or `none`. |
 | `allow_paths` | What a gateway key may call at this provider; see [Paths a key can reach](#paths-a-key-can-reach). Every path by default. |
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
@@ -1566,8 +1566,8 @@ The gateway answers these itself, without calling a provider (but see the
 database, last):
 
 - methods other than GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS: 405;
-- paths with `..` or `.` segments, encoded slashes or over-encoded characters,
-  doubled slashes or backslashes: 400;
+- paths with `..` or `.` segments, also with a parameter as in `..;x`, encoded
+  slashes or over-encoded characters, doubled slashes or backslashes: 400;
 - a gateway key in the query string, or in a header that would be forwarded:
   400;
 - a missing, unknown, disabled or deleted key, or one of a disabled project:

@@ -12,6 +12,8 @@
   no retry.
 - A caller that is still sending its body when it is refused, by a limit for
   example, gets the answer and not a broken connection.
+- A path with a segment such as `..;` is refused with 400, as `..` is.
+- The tokens of `responses/compact` are counted, as those of `responses` are.
 - An older version does not start with `allow_paths` or `[load]` in its config.
 - What does not have the form of a gateway key is refused with 401 without a
   read of the database.
