@@ -172,7 +172,7 @@ impl Postgres {
     }
 
     /// Runs a report's statement, which is given more time than other calls.
-    async fn read_report<T: Send + 'static>(
+    pub(super) async fn read_report<T: Send + 'static>(
         &self,
         sql: String,
         values: Vec<i64>,

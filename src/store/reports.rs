@@ -77,7 +77,10 @@ impl Store {
     }
 
     /// Runs `read` once a report may start.
-    async fn in_turn<T, F>(&self, read: impl FnOnce(Arc<Backend>) -> F) -> Result<T, StoreError>
+    pub(super) async fn in_turn<T, F>(
+        &self,
+        read: impl FnOnce(Arc<Backend>) -> F,
+    ) -> Result<T, StoreError>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, StoreError>> + Send + 'static,

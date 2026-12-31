@@ -14,6 +14,7 @@ mod queue;
 mod refreshes;
 mod refusals;
 mod reports;
+mod requests;
 mod reset;
 mod sessions;
 mod sqlite;
@@ -33,6 +34,7 @@ pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unbound, log_u
 pub use postgres::{PgTarget, TargetError};
 pub use projects::{DEFAULT_PROJECT, Project, Providers};
 pub(crate) use refusals::RefusalRow;
+pub use requests::{RequestFilter, RequestOf, RequestRow};
 pub use reset::{Cleared, Reset};
 pub(crate) use sessions::{LIFETIME, REFRESH, SharedSessions};
 pub(crate) use sqlite::{copy_database, is_sound};
