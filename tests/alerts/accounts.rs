@@ -1,0 +1,187 @@
+//! Accounts and providers that do not work, and that work again.
+
+use torii::pool::Outcome;
+
+use super::told::Told;
+use super::{HOUR, MINUTE};
+
+#[tokio::test]
+async fn a_provider_without_a_ready_account_is_told_after_two_minutes() {
+    let mut told = Told::new().await;
+    told.gateway.account("prov", "main", "sk-marker").await;
+    assert!(told.texts().await.is_empty());
+    told.rest(1, HOUR);
+    assert!(told.texts().await.is_empty());
+    assert!(told.over(1).await.is_empty());
+
+    told.gateway.clock.advance(MINUTE);
+    let first = told.now().await;
+
+    assert_eq!(first.len(), 1, "{first:?}");
+    let alert = &first[0];
+    assert_eq!(alert["event"], "provider_not_ready");
+    assert_eq!(alert["provider"], "prov");
+    assert_eq!(alert["time"], "2027-01-15T08:02:00Z");
+    let text = "Provider prov has no ready account, so its requests may fail. Account main: \
+                Resting until 09:00 UTC, out of quota.";
+    assert_eq!(alert["text"], text);
+    assert!(!alert.to_string().contains("sk-marker"));
+    // The account alone is no news beside its provider.
+    assert!(told.over(20).await.is_empty());
+
+    // The rest runs out, which proves nothing.
+    assert!(told.over(60).await.is_empty());
+    told.serve(1);
+    assert_eq!(told.texts().await, ["Provider prov works again."]);
+    assert!(told.over(5).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_account_beside_a_ready_one_is_told_when_it_rests_for_long() {
+    let mut told = Told::new().await;
+    told.gateway.account("prov", "one", "sk-one").await;
+    told.gateway.account("prov", "two", "sk-two").await;
+    told.rest(1, 5 * MINUTE);
+    assert!(told.over(9).await.is_empty());
+    told.serve(1);
+    assert!(told.texts().await.is_empty());
+
+    told.rest(1, HOUR);
+    let said = told.over(12).await;
+
+    let text = "Account one of prov is out of use. Resting until 09:09 UTC, out of quota.";
+    assert_eq!(said, [text]);
+    told.serve(1);
+    assert_eq!(told.texts().await, ["Account one of prov works again."]);
+}
+
+#[tokio::test]
+async fn an_account_that_torii_disabled_is_told_at_once_and_one_of_the_operator_never() {
+    let mut told = Told::new().await;
+    for name in ["ended", "wanted-off"] {
+        told.gateway.account("prov", name, "secret").await;
+    }
+    told.gateway.account("spare", "only", "secret").await;
+    let store = told.gateway.store.clone();
+    for (id, reason) in [
+        (1, "the sign-in has ended; run `torii account login`"),
+        (2, "disabled by operator"),
+        (3, "disabled by operator"),
+    ] {
+        let set = store.set_account_enabled(id, false, Some(reason)).await;
+        assert!(set.unwrap());
+    }
+
+    let first = told.now().await;
+
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0]["event"], "account_not_ready");
+    assert_eq!(first[0]["account"], "ended");
+    let text = "Account ended of prov is out of use. Disabled: the sign-in has ended; run `torii \
+                account login`.";
+    assert_eq!(first[0]["text"], text);
+    // Its provider has no other that is wanted, which this has said.
+    assert!(told.over(20).await.is_empty());
+    store.set_account_enabled(1, true, None).await.unwrap();
+    told.gateway.pool.clear(1);
+    assert_eq!(told.texts().await, ["Account ended of prov works again."]);
+}
+
+#[tokio::test]
+async fn an_account_that_rested_is_told_again_when_it_is_disabled() {
+    let mut told = Told::new().await;
+    for name in ["one", "two"] {
+        told.gateway.account("prov", name, "secret").await;
+    }
+    told.rest(1, HOUR);
+    assert_eq!(told.over(12).await.len(), 1);
+
+    let store = told.gateway.store.clone();
+    let ended = store.set_account_enabled(1, false, Some("the sign-in has ended"));
+    ended.await.unwrap();
+
+    let text = "Account one of prov is out of use. Disabled: the sign-in has ended.";
+    assert_eq!(told.over(3).await, [text]);
+}
+
+#[tokio::test]
+async fn a_provider_that_fails_every_request_is_told_however_few_there_are() {
+    for outcome in [Outcome::Transient, Outcome::AuthRejected] {
+        let mut told = Told::new().await;
+        told.gateway.account("prov", "main", "secret").await;
+        let pool = told.gateway.pool.clone();
+        let fail = || pool.report(pool.taken(1), &outcome).unwrap();
+        fail();
+        assert!(told.over(5).await.is_empty(), "{outcome:?}");
+        fail();
+        assert!(told.over(5).await.is_empty(), "{outcome:?}");
+        fail();
+
+        let said = told.over(5).await;
+
+        assert_eq!(said.len(), 1, "{outcome:?}: {said:?}");
+        let text = "Provider prov has no ready account, so its requests may fail. Account main: ";
+        assert!(said[0].starts_with(text), "{said:?}");
+        assert!(told.over(30).await.is_empty(), "{outcome:?}");
+        told.serve(1);
+        assert_eq!(told.texts().await, ["Provider prov works again."]);
+    }
+}
+
+#[tokio::test]
+async fn failures_with_a_success_or_hours_between_are_not_told() {
+    let mut told = Told::new().await;
+    told.gateway.account("prov", "main", "secret").await;
+    let pool = told.gateway.pool.clone();
+    for _ in 0..4 {
+        for _ in 0..2 {
+            pool.report(pool.taken(1), &Outcome::Transient).unwrap();
+            assert!(told.over(4).await.is_empty());
+        }
+        told.serve(1);
+    }
+    for _ in 0..4 {
+        pool.report(pool.taken(1), &Outcome::AuthRejected).unwrap();
+        assert!(told.over(61).await.is_empty());
+    }
+    // A burst of one moment says little.
+    for _ in 0..9 {
+        pool.report(pool.taken(1), &Outcome::AuthRejected).unwrap();
+    }
+    assert!(told.over(10).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_account_that_fails_beside_a_good_one_is_told() {
+    let mut told = Told::new().await;
+    for name in ["one", "two"] {
+        told.gateway.account("prov", name, "secret").await;
+    }
+    let pool = told.gateway.pool.clone();
+    let mut said = Vec::new();
+    for _ in 0..4 {
+        pool.report(pool.taken(1), &Outcome::AuthRejected).unwrap();
+        said.extend(told.over(4).await);
+    }
+
+    let text = "Account one of prov is out of use. Its last 4 requests failed.";
+    assert_eq!(said, [text]);
+}
+
+#[tokio::test]
+async fn an_account_that_is_deleted_or_disabled_does_not_work_again() {
+    let mut told = Told::new().await;
+    for name in ["one", "two", "three"] {
+        told.gateway.account("prov", name, "secret").await;
+    }
+    told.rest(1, HOUR);
+    told.rest(2, HOUR);
+    assert_eq!(told.over(12).await.len(), 2);
+
+    let store = told.gateway.store.clone();
+    store.delete_account(1).await.unwrap();
+    let off = store.set_account_enabled(2, false, Some("disabled by operator"));
+    off.await.unwrap();
+
+    assert!(told.over(90).await.is_empty());
+}
