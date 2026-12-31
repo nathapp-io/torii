@@ -7,6 +7,8 @@
 - At a terminal, `torii key replace`, `torii key delete` and
   `torii account delete` name the key or account and ask first. `--yes` skips
   the question. Without a terminal they go on as before.
+- The web UI shows the use of a token or cost limit as `unknown`, not as
+  nothing, when none of the requests made could be counted toward it.
 
 - Keys and projects have an `uncounted` setting, `allow` by default. With
   `torii key uncounted <id> refuse` or `torii project uncounted <name> refuse`,

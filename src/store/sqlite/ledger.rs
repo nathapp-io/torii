@@ -5,10 +5,11 @@ use std::time::Duration;
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior, params};
 
+use super::uncounted::UNCOUNTED;
 use super::{BUSY_WAIT, Sqlite};
 use crate::store::ledger::{integer, millis};
 use crate::store::queue::Queued;
-use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals};
+use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, Uncounted};
 
 /// The columns `totals` reads. `TOTAL` is a float that cannot overflow.
 pub(in crate::store) const TOTALS: &str = "COUNT(*),
@@ -148,7 +149,7 @@ impl Sqlite {
 
     pub(in crate::store) async fn use_by_key(&self, since: i64) -> Result<Vec<KeyUse>, StoreError> {
         let sql = format!(
-            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}
+            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}, {UNCOUNTED}
              FROM ledger l
              JOIN gateway_keys k ON k.id = l.key_id
              WHERE l.at >= ?1
@@ -165,6 +166,10 @@ impl Sqlite {
                     totals: totals(row, 2)?,
                     counted: count(6)?,
                     unpriced: count(7)?,
+                    uncounted: Uncounted {
+                        tokens: count(8)?,
+                        cost: count(9)?,
+                    },
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)

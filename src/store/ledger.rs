@@ -212,6 +212,8 @@ pub struct KeyUse {
     /// As in `ReportRow`.
     pub counted: u64,
     pub unpriced: u64,
+    /// Its requests that may be billed and could not be counted.
+    pub uncounted: Uncounted,
 }
 
 /// What the request cost in USD: what was billed, where the reply says so, else

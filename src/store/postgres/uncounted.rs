@@ -14,7 +14,7 @@ const STEP: i64 = 6;
 /// The columns `uncounted` reads: the rows that may be billed and report no
 /// token count, and those of them that report no cost. A row from before there
 /// was a mark has none, so neither filter holds for it.
-const UNCOUNTED: &str = "COUNT(*) FILTER (WHERE l.billable IS TRUE
+pub(super) const UNCOUNTED: &str = "COUNT(*) FILTER (WHERE l.billable IS TRUE
         AND COALESCE(l.input_tokens, l.output_tokens,
                      l.cache_read_tokens, l.cache_write_tokens) IS NULL),
     COUNT(*) FILTER (WHERE l.billable IS TRUE AND l.cost_usd IS NULL)";
