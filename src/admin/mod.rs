@@ -5,7 +5,9 @@ mod accounts;
 pub mod client;
 mod keys;
 mod logins;
+mod names;
 mod projects;
+mod refusals;
 mod reload;
 mod report;
 mod rules;
@@ -35,22 +37,22 @@ pub(crate) use keys::{
 pub use logins::{
     BrowserBack, NewBrowserLogin, NewLogin, PolledLogin, StartedBrowserLogin, StartedLogin,
 };
+pub(crate) use names::{PROJECT_NAME_RULE, check_name, check_project_name, is_project_name};
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
     create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,
 };
+pub use refusals::RefusedRow;
+pub(crate) use refusals::refused_since;
 pub(crate) use report::{GroupHistory, History, usage_history, used_today};
 pub use ui::UiCode;
 pub(crate) use uncounted::stopped;
 pub use uncounted::{NewUncounted, Uncounted};
 
-const NAME_MAX_CHARS: usize = 64;
 /// Who asks for the changes made through this API, for the log.
 const BY_CLI: &str = "cli";
 /// Who asks for the changes made through the web UI's forms.
 pub(crate) const BY_UI: &str = "ui";
-pub(crate) const PROJECT_NAME_RULE: &str =
-    "`name` must be 1 to 64 characters of a-z 0-9 . _ -, the first a letter or digit";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -318,16 +320,6 @@ fn id(path: Path<String>, missing: &str) -> Result<i64, ApiError> {
     path.0.parse().map_err(|_| ApiError::not_found(missing))
 }
 
-/// A key label or account name: 1 to 64 of `a-z`, `0-9`, `.`, `_` and `-`.
-pub(crate) fn check_name(field: &str, value: &str) -> Result<(), ApiError> {
-    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
-    if (1..=NAME_MAX_CHARS).contains(&value.len()) && value.chars().all(allowed) {
-        return Ok(());
-    }
-    let message = format!("`{field}` must be 1 to {NAME_MAX_CHARS} characters of a-z 0-9 . _ -");
-    Err(ApiError::invalid(message))
-}
-
 /// Runs a change in a task of its own, so that a caller who leaves does not
 /// leave it half done, or done and not logged.
 async fn finished<T: Send + 'static>(
@@ -340,18 +332,6 @@ async fn finished<T: Send + 'static>(
         };
         Err(error.into())
     })
-}
-
-/// A project's name: the rule of the others, and a letter or digit first, so
-/// that it can go into a path.
-pub(crate) fn is_project_name(name: &str) -> bool {
-    check_name("name", name).is_ok() && name.starts_with(|c: char| c.is_ascii_alphanumeric())
-}
-
-pub(crate) fn check_project_name(name: &str) -> Result<(), ApiError> {
-    is_project_name(name)
-        .then_some(())
-        .ok_or_else(|| ApiError::invalid(PROJECT_NAME_RULE))
 }
 
 #[cfg(test)]
@@ -387,6 +367,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/providers/{id}/order", put(accounts::order))
         .route("/status", get(report::status))
         .route("/usage", get(report::usage))
+        .route("/refusals", get(refusals::list))
         .route("/reload", post(reload::reload))
         .route("/ui/code", post(ui::code))
         .fallback(|| async { ApiError::not_found("no such route") })

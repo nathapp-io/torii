@@ -13,6 +13,8 @@ mod expiry;
 mod keys;
 #[path = "admin_cli/projects.rs"]
 mod projects;
+#[path = "admin_cli/refused.rs"]
+mod refused;
 #[path = "admin_cli/reload.rs"]
 mod reload;
 #[path = "admin_cli/replace.rs"]

@@ -10,6 +10,7 @@ use serde::Deserialize;
 use super::chart::Shown;
 use super::figures::{Use, bar, partial_note, refused_until, rules, stamp, time};
 use super::layout::{Current, Listed, View, as_of, page};
+use super::refusals::Refusals;
 use super::refused;
 use super::stopped::{self, Stopped};
 use super::tables::{
@@ -50,7 +51,7 @@ pub(in crate::ui) async fn one(
     };
     let range = range(since.as_deref());
     // Side by side, so that a slow database is waited for once.
-    let (numbers, models, stopped, last) = tokio::join!(
+    let (numbers, models, stopped, last, refused) = tokio::join!(
         listed.numbers(&app),
         tokio::time::timeout(
             WAIT,
@@ -64,6 +65,7 @@ pub(in crate::ui) async fn one(
         ),
         Stopped::read(&listed),
         LastUse::read(&listed),
+        Refusals::read(&listed),
     );
     let current = Current::Project(&project.name);
     let view = View::new(&signed, &listed, &numbers, current).with_stopped(&stopped);
@@ -72,7 +74,7 @@ pub(in crate::ui) async fn one(
         Ok(Err(error)) => Err(error.message().to_string()),
         Err(_) => Err("Usage could not be read in time.".to_string()),
     };
-    let body = body(&view, project, range, models, &last);
+    let body = body(&view, project, range, models, (&last, &refused));
     page(&view, &project.name, body).into_response()
 }
 
@@ -91,7 +93,7 @@ fn body(
     project: &ProjectInfo,
     range: &Range,
     models: Result<History, String>,
-    last: &LastUse,
+    beside: (&LastUse, &Refusals),
 ) -> Markup {
     let base = view.base;
     let ranges: Vec<_> = RANGES
@@ -112,7 +114,7 @@ fn body(
                     "New key"
                 }
             }
-            (keys(view, project, last))
+            (keys(view, project, beside))
         }
         section {
             div class="heading" {
@@ -238,7 +240,9 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
     }
 }
 
-fn keys(view: &View, project: &ProjectInfo, last: &LastUse) -> Markup {
+/// `beside` is what is said with the requests of today.
+fn keys(view: &View, project: &ProjectInfo, beside: (&LastUse, &Refusals)) -> Markup {
+    let (last, refused) = beside;
     // A key with no list of its own goes where its project does.
     let all = match project.providers {
         Some(_) => "as the project",
@@ -251,7 +255,11 @@ fn keys(view: &View, project: &ProjectInfo, last: &LastUse) -> Markup {
             vec![
                 named(&key.label, key.id),
                 text(providers(&key.providers, all)),
-                html! { (view.today(Scope::Key(key.id))) (times::last_use(view, last, key)) },
+                html! {
+                    (view.today(Scope::Key(key.id)))
+                    (times::last_use(view, last, key))
+                    (refused.of_key(key.id))
+                },
                 own(view, key),
                 key_state(view, project, key),
                 key_actions(view, key),

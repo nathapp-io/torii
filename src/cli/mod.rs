@@ -8,6 +8,7 @@ mod key;
 mod login;
 mod master_key;
 mod project;
+mod refused;
 mod reload;
 mod report;
 mod ui;
@@ -59,6 +60,11 @@ pub enum CliError {
          use --device-code"
     )]
     CallbackPort(u16),
+    #[error(
+        "the running gateway is an older version that does not know this command; restart it \
+         with this one"
+    )]
+    OlderGateway,
     #[error("nothing was changed")]
     Declined,
     #[error("the sign-in was refused in the browser")]
@@ -102,6 +108,8 @@ pub enum Command {
     Status,
     /// Show usage totals
     Usage(report::UsageArgs),
+    /// Show which keys were refused, why and how often
+    Refused(refused::RefusedArgs),
     /// Apply the config file to the running gateway
     Reload,
     /// Get a one-time link that signs in to the web UI
@@ -176,6 +184,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
         Command::Account(command) => account::run(command, &client).await,
         Command::Status => report::status(&client).await,
         Command::Usage(args) => report::usage(args, &client).await,
+        Command::Refused(args) => refused::run(args, &client).await,
         Command::Reload => reload::run(&client).await,
         Command::Ui => ui::run(&client).await,
     }

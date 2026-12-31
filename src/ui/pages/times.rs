@@ -71,7 +71,7 @@ pub(super) fn last_use(view: &View, last: &LastUse, key: &KeyInfo) -> Markup {
         _ => None,
     };
     html! {
-        @if let Some(words) = words { " " span class="last-use muted" { (words) } }
+        @if let Some(words) = words { " " span class="beside muted" { (words) } }
     }
 }
 

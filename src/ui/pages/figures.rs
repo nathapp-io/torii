@@ -8,7 +8,7 @@ use crate::calendar;
 use crate::cost::Cost;
 use crate::limits::{LimitRule, Metric, Window, parse_rule, window_end};
 use crate::store::Scope;
-use crate::ui::numbers::Numbers;
+use crate::ui::numbers::{Numbers, Total};
 
 /// The rules as the listings give them; `None` when they cannot be read.
 pub(super) fn rules(texts: &[String]) -> Option<Vec<LimitRule>> {
@@ -44,6 +44,20 @@ pub(super) fn cost(cost: &Cost) -> String {
         Cost::Partial(usd) => format!("{} (partial)", money(*usd)),
         Cost::Full(usd) => money(*usd),
         without_a_sum => without_a_sum.to_string(),
+    }
+}
+
+/// The cost of everything in a window; `-` when it was not read.
+pub(super) fn sum(total: Option<&Total>) -> String {
+    let Some(total) = total else {
+        return "-".to_string();
+    };
+    match (&total.cost, total.uncounted) {
+        (Cost::None, 0) => money(0.0),
+        (Cost::None, _) => "unknown".to_string(),
+        // More was spent than that.
+        (Cost::Full(usd), 1..) => cost(&Cost::Partial(*usd)),
+        (known, _) => cost(known),
     }
 }
 

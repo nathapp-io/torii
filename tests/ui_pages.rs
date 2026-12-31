@@ -19,3 +19,5 @@ mod lists;
 mod project;
 #[path = "ui_pages/stopped.rs"]
 mod stopped;
+#[path = "ui_pages/totals.rs"]
+mod totals;
