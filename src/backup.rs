@@ -94,18 +94,26 @@ pub fn backup(
         }
     };
     sync(into)?;
-    let shared = is_shared(into, &dir)?;
+    // Without links, which could come to lead elsewhere.
+    let real = into
+        .canonicalize()
+        .context("cannot look at the folder of the backups")?;
+    let shared = is_shared(&real, &dir)?;
     if !shared {
-        drop_cut_short(into, now);
+        drop_cut_short(&real, now);
     }
     let (dropped, stuck) = match options.keep {
-        Some(keep) if !shared => drop_older(into, &dir, keep)?,
+        Some(keep) if !shared => drop_older(&real, &dir, keep)?,
         _ => (Vec::new(), 0),
     };
     Ok(Backup {
+        // As the caller named the folder.
+        dropped: dropped
+            .iter()
+            .filter_map(|path| Some(into.join(path.file_name()?)))
+            .collect(),
         dir,
         config,
-        dropped,
         stuck,
         shared,
     })
@@ -155,7 +163,7 @@ fn drop_older(into: &Path, new: &Path, keep: u32) -> anyhow::Result<(Vec<PathBuf
     let mut older: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path != new && is_backup(path))
+        .filter(|path| path.file_name() != new.file_name() && is_backup(path))
         .collect();
     // The names sort by time.
     older.sort_unstable_by(|one, other| other.cmp(one));
@@ -170,13 +178,28 @@ fn drop_older(into: &Path, new: &Path, keep: u32) -> anyhow::Result<(Vec<PathBuf
     Ok((dropped, stuck))
 }
 
-/// Whether anybody but the user who made `new` in it may change what is in
-/// `into`. They could put a link in the place of an old backup while it is
-/// deleted, and the files of another folder would go.
+/// Whether anybody but root and the user who made `new` in it may change what is
+/// in `into`, or put another folder in its place. They could put a link where an
+/// old backup is while it is deleted, and the files of another folder would go.
+/// `into` is a path without links.
 fn is_shared(into: &Path, new: &Path) -> anyhow::Result<bool> {
+    const OTHERS_WRITE: u32 = 0o022;
+    // In such a folder only the owner of an entry may move it.
+    const STICKY: u32 = 0o1000;
     let look = || -> std::io::Result<bool> {
-        let folder = fs::metadata(into)?;
-        Ok(folder.uid() != fs::metadata(new)?.uid() || folder.mode() & 0o022 != 0)
+        let user = fs::metadata(new)?.uid();
+        let folder = fs::symlink_metadata(into)?;
+        if folder.uid() != user || folder.mode() & OTHERS_WRITE != 0 {
+            return Ok(true);
+        }
+        for above in into.ancestors().skip(1) {
+            let above = fs::symlink_metadata(above)?;
+            let open = above.mode() & OTHERS_WRITE != 0 && above.mode() & STICKY == 0;
+            if open || ![0, user].contains(&above.uid()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     };
     look().context("cannot look at the folder of the backups")
 }

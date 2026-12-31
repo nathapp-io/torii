@@ -240,8 +240,8 @@ its name: a backup that fails leaves nothing behind, deletes no older one and
 exits with 1. One that is killed leaves a hidden folder, `.torii-<time>.tmp-<random>`,
 which the next backup deletes once it is 12 hours old. `--keep` deletes only
 folders with a backup's name that hold nothing but a backup's files. Where other
-users may write to the folder nothing is deleted, and the command says so:
-`chmod go-w` on the folder changes that.
+users may write to the folder, or to one above it that is not sticky as `/tmp` is,
+nothing is deleted, and the command says so: `chmod go-w` on that one changes it.
 
 With the launchd service, `deploy/install-service.sh` can make one every day:
 

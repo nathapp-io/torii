@@ -58,8 +58,8 @@ fn report(made: &Backup, options: Options) {
     }
     if made.shared && options.keep.is_some() {
         eprintln!(
-            "warning: no older backup was deleted, as others may write to the folder; make it \
-             yours alone with `chmod go-w`"
+            "warning: no older backup was deleted, as others may write to the folder or to one \
+             above it; `chmod go-w` on that one changes it"
         );
     }
     if !made.dropped.is_empty() {

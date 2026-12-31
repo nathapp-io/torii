@@ -562,3 +562,30 @@ async fn nothing_is_deleted_where_others_may_write() {
     assert!(!one.shared);
     assert_eq!(names(into.path()).len(), 1);
 }
+
+/// Who may write to a folder above can put another in the place of this one,
+/// unless the folder is sticky, as `/tmp` is. A link does not hide that.
+#[tokio::test]
+async fn nothing_is_deleted_where_others_may_write_to_a_folder_above() {
+    let home = stopped_home().await;
+    let top = TempDir::new().unwrap();
+    let above = top.path().join("above");
+    let into = above.join("backups");
+    made(home.path(), &into, Options::default(), start());
+    let link = top.path().join("link");
+    symlink(&into, &link).unwrap();
+    let allow = |mode| fs::set_permissions(&above, fs::Permissions::from_mode(mode)).unwrap();
+
+    allow(0o777);
+    let one = made(home.path(), &into, keep(1), start() + DAY);
+    assert!(one.shared && one.dropped.is_empty());
+    let one = made(home.path(), &link, keep(1), start() + 2 * DAY);
+    assert!(one.shared && one.dropped.is_empty());
+
+    allow(0o1777);
+    let one = made(home.path(), &link, keep(1), start() + 3 * DAY);
+    assert!(!one.shared);
+    assert_eq!(one.dropped.len(), 3);
+    assert_eq!(names(&into), ["torii-20270118T080000Z"]);
+    assert!(one.dropped[0].starts_with(&link), "as it was named");
+}
