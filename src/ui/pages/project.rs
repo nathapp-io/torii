@@ -176,7 +176,8 @@ fn intro(view: &View, project: &ProjectInfo) -> Markup {
                     " A request could not be counted toward a shared limit. This project's keys are refused until "
                     (time(until, &stamp(now))) "."
                 }
-                p { code { "torii project uncounted " (project.name) " refuse" } }
+                (stopped::recovery("the project's keys",
+                    &format!("torii project uncounted {}", project.name)))
             }
             p class="muted" { (state) "Providers: " (providers(&project.providers, "any")) }
             @if project.name != DEFAULT_PROJECT && project.keys > 0 {
@@ -286,7 +287,7 @@ fn key_state(view: &View, project: &ProjectInfo, key: &KeyInfo) -> Markup {
         } @else if let Some(until) = view.stopped_until(Scope::Key(key.id)) {
             @if project.enabled {
                 span class="reached" data-utc=(until) { (stopped::words(until, &now)) }
-                p { code { "torii key uncounted " (key.id) " refuse" } }
+                (stopped::recovery("the key", &format!("torii key uncounted {}", key.id)))
             } @else {
                 span class="reached" { "Stopped: a request could not be counted" }
             }

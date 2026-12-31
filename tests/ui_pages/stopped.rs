@@ -35,7 +35,14 @@ async fn project_shows_stopped_keys_and_their_recovery_command() {
     stop(&browser, key).await;
     let body = browser.page("projects/default").await;
     assert!(row_of(&body, "dev").contains(STOP), "{body}");
-    assert!(text(&body).contains(&format!("torii key uncounted {key} refuse")));
+    let words = format!(
+        "Accept this use and let the key go on: torii key uncounted {key} refuse Copy \
+         To allow such use from now on: torii key uncounted {key} allow Copy"
+    );
+    assert!(text(&body).contains(&words), "{body}");
+    // Shown by the script, where copying can work.
+    let copy = format!("data-copy=\"torii key uncounted {key} refuse\" hidden");
+    assert!(body.contains(&copy), "{body}");
     assert!(!text(&body).contains("Uncounted requests stop it."));
     browser
         .ui
@@ -73,7 +80,10 @@ async fn stopped_project_shows_notice_and_recovery_and_key_uses_own_window() {
         seen.contains("This project's keys are refused until 2027-02-01 00:00 UTC."),
         "{seen}"
     );
-    assert!(seen.contains("torii project uncounted app refuse"));
+    let words = "Accept this use and let the project's keys go on: \
+                 torii project uncounted app refuse Copy \
+                 To allow such use from now on: torii project uncounted app allow Copy";
+    assert!(seen.replace("&#39;", "'").contains(words), "{seen}");
     assert!(row_of(&body, "dev").contains(STOP));
     let home = browser.page("").await;
     let items = text(between(&home, "Needs attention", "</section>"));

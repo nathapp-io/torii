@@ -55,6 +55,25 @@ pub(super) fn words(until: &str, now: &str) -> String {
     )
 }
 
+/// What lets `who`, a key or a project's keys, go on. `command` is given the
+/// setting as its last word.
+pub(super) fn recovery(who: &str, command: &str) -> Markup {
+    let line = |words: &str, setting: &str| {
+        let command = format!("{command} {setting}");
+        html! {
+            p class="recovery" {
+                (words) " " code { (command) } " "
+                button type="button" class="quiet" data-copy=(command) hidden
+                    aria-label={ "Copy " (command) } { "Copy" }
+            }
+        }
+    };
+    html! {
+        (line(&format!("Accept this use and let {who} go on:"), "refuse"))
+        (line("To allow such use from now on:", "allow"))
+    }
+}
+
 /// Beside limits unless a stopped state is already being shown.
 pub(super) fn setting(setting: Uncounted, limits: &[String], shown_stopped: bool) -> Markup {
     let counted = rules(limits).is_some_and(|rules| {
