@@ -37,11 +37,11 @@ pub(crate) fn read(raw: Option<RawStop>) -> Result<StopConfig, ConfigError> {
     let raw = raw.unwrap_or_default();
     let wait_secs = raw.wait_secs.unwrap_or(DEFAULT_WAIT_SECS);
     if wait_secs > MAX_WAIT_SECS {
-        return Err(ConfigError::Stop("stop.wait_secs", "0 to 3600"));
+        return Err(ConfigError::Range("stop.wait_secs", "0 to 3600"));
     }
     let finish_secs = raw.finish_secs.unwrap_or(DEFAULT_FINISH_SECS);
     if !(MIN_FINISH_SECS..=MAX_FINISH_SECS).contains(&finish_secs) {
-        return Err(ConfigError::Stop("stop.finish_secs", "1 to 86400"));
+        return Err(ConfigError::Range("stop.finish_secs", "1 to 86400"));
     }
     Ok(StopConfig {
         wait: Duration::from_secs(wait_secs),

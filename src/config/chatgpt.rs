@@ -8,7 +8,8 @@ use serde::Deserialize;
 use url::Url;
 
 use super::{
-    AuthStyle, ConfigError, DEFAULT_IDLE_TIMEOUT_SECS, ProviderConfig, WireSetting, is_loopback,
+    AllowPaths, AuthStyle, ConfigError, DEFAULT_IDLE_TIMEOUT_SECS, ProviderConfig, WireSetting,
+    is_loopback,
 };
 
 /// The issuer used when the file names none.
@@ -65,6 +66,7 @@ pub(super) fn codex() -> ProviderConfig {
         idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
         user_agent: None,
         prices: HashMap::new(),
+        allow_paths: AllowPaths::default(),
         built_in: true,
     }
 }

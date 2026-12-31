@@ -53,6 +53,9 @@ pub struct Changes {
     pub settings: Vec<String>,
     #[serde(default)]
     pub ui: Option<UiChange>,
+    /// What to know about the config in use, whether or not it changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -181,6 +184,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         listen: _,
         ui: _,
         stop: old_stop,
+        load: old_load,
         trusted_proxies: old_proxies,
         chatgpt: old_chatgpt,
         providers: old,
@@ -189,6 +193,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         listen: _,
         ui: _,
         stop: new_stop,
+        load: new_load,
         trusted_proxies: new_proxies,
         chatgpt: new_chatgpt,
         providers: new,
@@ -205,6 +210,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
     });
     let settings = [
         ("stop", old_stop != new_stop),
+        ("load", old_load != new_load),
         ("trusted_proxies", old_proxies != new_proxies),
         ("chatgpt", old_chatgpt != new_chatgpt),
     ];
@@ -214,6 +220,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
         removed: missing_from(new, old),
         settings: listed(settings),
         ui: None,
+        warnings: Vec::new(),
     }
 }
 
@@ -227,6 +234,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         idle_timeout_secs,
         user_agent,
         prices,
+        allow_paths,
         // No setting of the operator's.
         built_in: _,
     } = old;
@@ -240,6 +248,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         ),
         ("user_agent", *user_agent != new.user_agent),
         ("prices", *prices != new.prices),
+        ("allow_paths", *allow_paths != new.allow_paths),
     ];
     listed(settings)
 }
@@ -295,7 +304,9 @@ impl Gateway {
             listen: wanted.listen,
             cause,
         })?;
+        let warning = pending.config().open_paths_warning();
         let mut changes = pending.commit();
+        changes.warnings.extend(warning);
         changes.ui = self.ui.apply(next, self).await;
         Ok(changes)
     }

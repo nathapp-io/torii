@@ -6,6 +6,8 @@ mod body;
 mod caller;
 pub mod forward;
 mod limit;
+mod load;
+mod reach;
 mod record;
 mod slowdown;
 pub mod stream;
@@ -24,7 +26,7 @@ use tokio::time::Instant;
 
 use crate::AppState;
 use crate::auth::{KeyHeader, extract_caller_key, is_gateway_key};
-use crate::config::{AuthStyle, ProviderConfig, WireSetting};
+use crate::config::{ProviderConfig, WireSetting};
 use crate::pool::session_key;
 use crate::store::{
     FoundKey, FoundProject, GatewayKey, StoreError, UNAVAILABLE_MESSAGE, log_unavailable,
@@ -36,18 +38,18 @@ pub(crate) use attempt::fits;
 use attempt::{Outbound, forwarded_headers, with_user_agent};
 use body::RequestBody;
 use forward::{filter_response_headers, normalise_rest, upstream_url};
-use limit::over_limit;
+use limit::{over_limit, too_many};
+pub use load::Load;
+use reach::reachable;
 use record::{Recorder, RequestLog};
 use slowdown::DELAY;
 pub use slowdown::Slowdown;
 use stream::{Finished, tee_body};
 
-/// The only part of a ChatGPT provider that a gateway key may reach.
-const CODEX_PREFIX: &str = "/backend-api/codex/";
 const TAG_HEADER: &str = "x-torii-tag";
 const KEY_MARKER: &str = "torii_";
 /// Compared exactly: method names are case-sensitive.
-const FORWARDED_METHODS: [Method; 7] = [
+pub(crate) const FORWARDED_METHODS: [Method; 7] = [
     Method::GET,
     Method::POST,
     Method::PUT,
@@ -160,17 +162,16 @@ pub async fn handle(
         forwardable(&head.method, head.uri.query(), &headers)?;
         let rest = rest
             .map_err(|_| Refusal::new(GatewayErrorKind::BadRequest, "the path is not allowed"))?;
-        // The access token opens the whole ChatGPT account, which a gateway
-        // key must not: only the Codex backend is reachable.
-        if provider.auth == AuthStyle::ChatGpt {
-            let url = upstream_url(&provider.base_url, &rest, None);
-            if !url.path().starts_with(CODEX_PREFIX) {
-                let message = "that path is not allowed for this provider";
-                return Err(Refusal::new(GatewayErrorKind::Forbidden, message).into());
-            }
-        }
-        // Before the body is read or an account is touched.
+        reachable(provider, &head.method, &rest, &headers)?;
+        // Before the body is read or an account is touched. The place is taken
+        // before the limits are checked, so that it also bounds how far
+        // requests at the same moment can pass them.
         let project_id = project.id;
+        let cap = &state.config.load;
+        match state.load.enter(key.id, project_id, cap) {
+            Ok(slot) => log.slot = Some(slot),
+            Err(scope) => return Err(Answer::Ready(too_many(wire, scope, cap))),
+        }
         if let Some(refused) =
             over_limit(&state, key.id, limits, uncounted_since, project, wire).await?
         {
@@ -190,6 +191,10 @@ pub async fn handle(
     match admitted.await {
         Ok(admitted) => relay(&state, admitted, wire, head, body, log).await,
         Err(answer) => {
+            // For who has a key, not for anyone.
+            if log.key_id.is_some() {
+                tokio::spawn(body::discard(body));
+            }
             let response = answer.into_response(wire);
             log.status = response.status().as_u16();
             response
@@ -314,7 +319,8 @@ async fn relay(
         .and_then(|value| record::tag(value.as_bytes(), KEY_MARKER));
     let declared_length = head.headers.contains_key(header::CONTENT_LENGTH);
     let idle = Duration::from_secs(provider.idle_timeout_secs);
-    let body = match RequestBody::read(body, declared_length, idle).await {
+    let kept = state.load.kept(state.config.load.body_memory);
+    let body = match RequestBody::read(body, declared_length, idle, kept).await {
         Ok(body) => body,
         Err(refusal) => {
             let response = gateway_error(wire, refusal.kind, refusal.message);
@@ -375,17 +381,4 @@ fn respond(reply: reqwest::Response, wire: Wire, recorder: Recorder) -> Response
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::Cause;
-
-    #[test]
-    fn an_unusable_database_refuses_and_any_other_failure_is_the_gateways() {
-        let unavailable = Refusal::from(StoreError::Unavailable(Cause::TimedOut));
-        let failed = Refusal::from(StoreError::Poisoned);
-
-        assert_eq!(unavailable.kind, GatewayErrorKind::StoreUnavailable);
-        assert_eq!(unavailable.message, UNAVAILABLE_MESSAGE);
-        assert_eq!(failed.kind, GatewayErrorKind::Internal);
-    }
-}
+mod tests;

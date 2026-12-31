@@ -8,6 +8,7 @@ use axum::response::Response;
 
 use super::Refusal;
 use crate::AppState;
+use crate::config::LoadConfig;
 use crate::limits::{self, LimitRule, Reached, Rules, Watched, Window};
 use crate::store::{FoundProject, Scope, StoreError};
 use crate::wire::{GatewayErrorKind, Wire, gateway_error};
@@ -66,6 +67,24 @@ pub(super) async fn over_limit(
             (Reverse(limits::window_end(rule.window, now)), shared)
         });
     Ok(chosen.map(|(scope, rule)| stopped(wire, scope, &rule, now)))
+}
+
+/// The refusal of a request while as many as the config allows are under way.
+/// One may end at any moment, so `retry-after` is the least there is.
+pub(super) fn too_many(wire: Wire, scope: Scope, config: &LoadConfig) -> Response {
+    let cap = match scope {
+        Scope::Key(_) => config.parallel_per_key,
+        Scope::Project(_) => config.parallel_per_project,
+    };
+    let count = match cap.unwrap_or_default() {
+        1 => "1 request".to_string(),
+        many => format!("{many} requests"),
+    };
+    let message = format!("{} limit reached: {count} at a time", whose(scope));
+    let mut response = gateway_error(wire, GatewayErrorKind::LimitExceeded, &message);
+    let headers = response.headers_mut();
+    headers.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    response
 }
 
 /// `retry-after` is the whole seconds until the rule's window ends, rounded up.

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `allow_paths` holds the gateway keys to some paths of a provider, such as
+  `["inference", "POST v1/audio"]`. Without it a key reaches every path, as
+  before, and torii says so at start and at `torii reload`.
+- `[load]` caps the requests that a key or a project may have under way, with
+  `parallel_per_key` and `parallel_per_project`. There is no cap by default.
+- The request bodies kept for another attempt take at most 512 MB together
+  (`load.body_memory_mb`). A body that finds no room is sent to one account, with
+  no retry.
+- A caller that is still sending its body when it is refused, by a limit for
+  example, gets the answer and not a broken connection.
+- A path with a segment such as `..;` is refused with 400, as `..` is.
+- The tokens of `responses/compact` are counted, as those of `responses` are.
+- An older version does not start with `allow_paths` or `[load]` in its config.
 - What does not have the form of a gateway key is refused with 401 without a
   read of the database.
 - At a terminal, `torii key replace`, `torii key delete` and
@@ -13,7 +26,6 @@
   the id that commands take beside each key and account, and a key's label no
   longer breaks in the middle next to a long state. The commands that let a
   stopped key or project go on are explained and can be copied.
-
 - Keys and projects have an `uncounted` setting, `allow` by default. With
   `torii key uncounted <id> refuse` or `torii project uncounted <name> refuse`,
   a request that cannot count toward a token or cost limit stops further
@@ -21,7 +33,6 @@
   and the web UI show stops and recovery commands. Replace every older instance
   before enabling `refuse`; after its first use an older version cannot start
   on the database, even if the setting is later changed to `allow`.
-
 - An account can be deleted, with `torii account delete <id>` on the command
   line and on the Accounts page of the web UI. Its name can be used again, and its usage
   stays in the reports as `prov/one#1 (deleted)`. The key or sign-in stays valid

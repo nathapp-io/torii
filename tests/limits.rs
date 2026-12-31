@@ -295,3 +295,21 @@ async fn an_unreadable_limit_list_is_reported_after_the_other_refusals() {
     );
     assert!(upstream.seen().is_empty());
 }
+
+/// The call that shortens a conversation costs tokens as any other does.
+#[tokio::test]
+async fn a_compacted_conversation_counts_toward_a_token_limit() {
+    let (upstream, gateway) = setup().await;
+    let key = limited(&gateway, "compact", &["day:tokens=10"]).await;
+    let reply = r#"{"object":"response.compaction","usage":{"input_tokens":4,"output_tokens":6}}"#;
+    upstream.enqueue(Canned::new(
+        200,
+        &[("content-type", "application/json")],
+        vec![reply.as_bytes().to_vec()],
+    ));
+    let path = "/p/prov/v1/responses/compact";
+
+    assert_eq!(post(&gateway, &key, path).await.status, 200);
+
+    assert_eq!(post(&gateway, &key, path).await.status, 429);
+}
