@@ -4,38 +4,38 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
 use super::errors::duplicate_or;
+use super::schema::{TIMES_STEP, raise_mark};
 use super::{Postgres, begin};
-use crate::store::keys::{FoundRow, KeyRow, check_within, checked_list, stored_providers};
+use crate::store::keys::{FoundRow, KeyRow, NewRow, check_within, checked_list, stored_providers};
+use crate::store::ledger::millis;
 use crate::store::{KeyChange, StoreError};
 
 impl Postgres {
-    pub(in crate::store) async fn insert_key(
-        &self,
-        project: &str,
-        label: &str,
-        hash: [u8; 32],
-        providers: Option<Vec<String>>,
-        limits: Option<String>,
-    ) -> Result<i64, StoreError> {
-        let (project, label) = (project.to_string(), label.to_string());
+    pub(in crate::store) async fn insert_key(&self, new: NewRow) -> Result<i64, StoreError> {
         self.run(move |conn| {
             Box::pin(async move {
                 let mut tx = begin(conn).await?;
-                let (project_id, allowed) = shared_project(&mut tx, &project).await?;
-                check_within(providers.as_deref(), allowed)?;
-                let list = stored_providers(providers.as_deref())?;
+                let (project_id, allowed) = shared_project(&mut tx, &new.project).await?;
+                check_within(new.providers.as_deref(), allowed)?;
+                let list = stored_providers(new.providers.as_deref())?;
                 let id = sqlx::query_scalar(
-                    "INSERT INTO gateway_keys (label, hash, providers, limits, project_id)
-                     VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                    "INSERT INTO gateway_keys (label, hash, providers, limits, project_id,
+                         created_at, expires_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
                 )
-                .bind(label)
-                .bind(hash.as_slice())
+                .bind(new.label)
+                .bind(new.hash.as_slice())
                 .bind(list)
-                .bind(limits)
+                .bind(new.limits)
                 .bind(project_id)
+                .bind(new.created_at)
+                .bind(new.expires_at)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(|error| duplicate_or(error, StoreError::DuplicateLabel))?;
+                if new.expires_at.is_some() {
+                    raise_mark(&mut tx, TIMES_STEP).await?;
+                }
                 tx.commit().await?;
                 Ok(id)
             })
@@ -115,8 +115,9 @@ impl Postgres {
             Box::pin(async move {
                 let found = sqlx::query(
                     "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits,
-                         k.uncounted_since, p.id, p.providers, p.enabled, p.limits,
-                         p.uncounted_since
+                         k.uncounted_since, k.created_at, k.expires_at, k.parallel,
+                         p.id, p.providers, p.enabled, p.limits, p.uncounted_since,
+                         p.parallel
                      FROM gateway_keys k JOIN projects p ON p.id = k.project_id
                      WHERE k.hash = $1 AND NOT k.deleted AND NOT p.deleted",
                 )
@@ -134,11 +135,27 @@ impl Postgres {
         self.run(move |conn| {
             Box::pin(async move {
                 let sql = "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits,
-                         k.uncounted_since
+                         k.uncounted_since, k.created_at, k.expires_at, k.parallel
                      FROM gateway_keys k JOIN projects p ON p.id = k.project_id
                      WHERE NOT k.deleted ORDER BY k.id";
                 let rows = sqlx::query(sql).fetch_all(conn).await?;
                 rows.iter().map(key_row).collect()
+            })
+        })
+        .await
+    }
+
+    /// Each key that is not deleted with the time of its latest ledger row, if
+    /// it has any. One look into `ledger_by_key` for each.
+    pub(in crate::store) async fn last_used(&self) -> Result<Vec<(i64, Option<i64>)>, StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                let sql = "SELECT k.id, (SELECT MAX(l.at) FROM ledger l WHERE l.key_id = k.id)
+                     FROM gateway_keys k WHERE NOT k.deleted";
+                let rows = sqlx::query(sql).fetch_all(conn).await?;
+                rows.iter()
+                    .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+                    .collect()
             })
         })
         .await
@@ -230,17 +247,21 @@ fn key_row(row: &PgRow) -> Result<KeyRow, StoreError> {
         enabled: row.try_get(4)?,
         limits: row.try_get(5).map_err(StoreError::from),
         uncounted_since: row.try_get(6)?,
+        created_at: row.try_get(7)?,
+        expires_at: row.try_get(8)?,
+        parallel: row.try_get(9)?,
     })
 }
 
 fn found_row(row: &PgRow) -> Result<FoundRow, StoreError> {
     Ok(FoundRow {
         key: key_row(row)?,
-        project_id: row.try_get(7)?,
-        project_providers: row.try_get(8)?,
-        project_enabled: row.try_get(9)?,
-        project_limits: row.try_get(10).map_err(StoreError::from),
-        project_uncounted_since: row.try_get(11)?,
+        project_id: row.try_get(10)?,
+        project_providers: row.try_get(11)?,
+        project_enabled: row.try_get(12)?,
+        project_limits: row.try_get(13).map_err(StoreError::from),
+        project_uncounted_since: row.try_get(14)?,
+        project_parallel: row.try_get(15)?,
     })
 }
 
@@ -298,9 +319,11 @@ async fn edit_once(
     let stored = key.try_get(1).map_err(StoreError::from);
     let list = checked_list(change, stored, allowed)?;
     let replace = list.is_some();
+    let expires = change.expires.flatten().map(millis);
     sqlx::query(
         "UPDATE gateway_keys SET label = COALESCE($2, label), project_id = $3,
-             providers = CASE WHEN $4 THEN $5 ELSE providers END
+             providers = CASE WHEN $4 THEN $5 ELSE providers END,
+             expires_at = CASE WHEN $6 THEN $7 ELSE expires_at END
          WHERE id = $1 AND NOT deleted",
     )
     .bind(id)
@@ -308,9 +331,14 @@ async fn edit_once(
     .bind(project_id)
     .bind(replace)
     .bind(list.flatten())
+    .bind(change.expires.is_some())
+    .bind(expires)
     .execute(&mut *tx)
     .await
     .map_err(|error| duplicate_or(error, StoreError::DuplicateLabel))?;
+    if expires.is_some() {
+        raise_mark(&mut tx, TIMES_STEP).await?;
+    }
     tx.commit().await?;
     Ok(true)
 }

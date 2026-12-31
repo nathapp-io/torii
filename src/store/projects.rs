@@ -36,6 +36,7 @@ pub(super) struct ProjectRow {
     pub keys: i64,
     /// Milliseconds since 1970, as the store keeps them.
     pub uncounted_since: Option<i64>,
+    pub parallel: Option<i64>,
 }
 
 impl Store {

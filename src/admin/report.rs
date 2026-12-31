@@ -14,7 +14,7 @@ use crate::limits::{Window, window_start};
 use crate::pool::SETTLE_WAIT;
 use crate::store::{GroupBy, ReportRow, Step, StepRow, Totals};
 
-const DEFAULT_SINCE: &str = "24h";
+pub(super) const DEFAULT_SINCE: &str = "24h";
 const SINCE_MAX: u64 = 3660;
 const HOUR_SECS: u64 = 3600;
 const DAY_SECS: u64 = 86_400;
@@ -201,7 +201,7 @@ fn usage_row(row: ReportRow) -> UsageRow {
 }
 
 /// `<n>h` or `<n>d`, with n from 1 to 3660.
-fn span(since: &str) -> Result<Duration, ApiError> {
+pub(super) fn span(since: &str) -> Result<Duration, ApiError> {
     let parts = since
         .strip_suffix('h')
         .map(|n| (n, HOUR_SECS))

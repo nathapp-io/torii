@@ -27,10 +27,6 @@ fn header_of(table: &str) -> Vec<String> {
     header.split_whitespace().map(Into::into).collect()
 }
 
-fn last_cell(table: &str, word: &str) -> String {
-    row(table, word).pop().unwrap()
-}
-
 /// A request answered with no usage: an uncounted row.
 async fn uncounted_request(upstream: &FakeUpstream, gateway: &TestGateway, key: &str) {
     answer(upstream, 200, "{}");
@@ -46,20 +42,23 @@ async fn stopped_key(upstream: &FakeUpstream, gateway: &TestGateway) -> String {
     key
 }
 
-/// AC-1: the listing shows the setting, in its own last column.
+/// AC-1: the listing shows the setting, in a column of its own.
 #[tokio::test]
 async fn key_list_shows_the_setting_in_the_uncounted_column() {
     let (_upstream, gateway) = setup().await;
     ok(&gateway, &["key", "create", "a"]).await;
     let before = ok(&gateway, &["key", "list"]).await;
 
-    assert_eq!(header_of(&before.stdout).last().unwrap(), "UNCOUNTED");
-    assert_eq!(last_cell(&before.stdout, "a"), "allow");
+    let at = header_of(&before.stdout)
+        .iter()
+        .position(|name| name == "UNCOUNTED")
+        .unwrap();
+    assert_eq!(row(&before.stdout, "a")[at], "allow");
 
     ok(&gateway, &["key", "uncounted", "1", "refuse"]).await;
     let after = ok(&gateway, &["key", "list"]).await;
 
-    assert_eq!(last_cell(&after.stdout, "a"), "refuse");
+    assert_eq!(row(&after.stdout, "a")[at], "refuse");
 }
 
 /// AC-2: a key stopped by a day rule shows the end of its window.
@@ -182,8 +181,11 @@ async fn project_list_shows_the_setting_in_the_uncounted_column() {
 
     let warning = "warning: there is no token or cost limit here, so nothing will be refused";
     assert!(set.stderr.contains(warning), "{}", set.stderr);
-    assert_eq!(header_of(&list.stdout).last().unwrap(), "UNCOUNTED");
-    assert_eq!(last_cell(&list.stdout, "app"), "refuse");
+    let at = header_of(&list.stdout)
+        .iter()
+        .position(|name| name == "UNCOUNTED")
+        .unwrap();
+    assert_eq!(row(&list.stdout, "app")[at], "refuse");
 }
 
 /// AC-7: an unknown key or project is named as such.

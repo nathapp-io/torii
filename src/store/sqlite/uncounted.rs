@@ -2,9 +2,10 @@
 //! numbers of the requests that are uncounted.
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::Sqlite;
+use super::schema::raise_mark;
 use crate::store::{Scope, StoreError, Uncounted};
 
 /// The step that added the setting. A version from before it would let a
@@ -87,7 +88,7 @@ impl Sqlite {
                 params![id, since],
             )?;
             if changed > 0 && since.is_some() {
-                raise_mark(&tx)?;
+                raise_mark(&tx, STEP)?;
             }
             tx.commit()?;
             Ok(changed > 0)
@@ -110,33 +111,11 @@ impl Sqlite {
                 .query_row(sql, params![name, since], |row| row.get(0))
                 .optional()?;
             if id.is_some() && since.is_some() {
-                raise_mark(&tx)?;
+                raise_mark(&tx, STEP)?;
             }
             tx.commit()?;
             Ok(id)
         })
         .await
     }
-}
-
-/// Raises the mark to the number of the step that added the setting, when it
-/// is lower: nothing is lowered, and a mark that cannot be read is left as it
-/// is, as no build uses a database whose mark it cannot read.
-fn raise_mark(conn: &Connection) -> Result<(), StoreError> {
-    let stored: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE name = 'oldest_compatible'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let value = stored.as_deref().and_then(|text| text.parse::<i64>().ok());
-    if !value.is_some_and(|value| value < STEP) {
-        return Ok(());
-    }
-    conn.execute(
-        "UPDATE meta SET value = ?1 WHERE name = 'oldest_compatible'",
-        params![STEP.to_string()],
-    )?;
-    Ok(())
 }

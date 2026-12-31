@@ -216,6 +216,33 @@ async fn a_key_without_a_list_in_a_limiting_project_reaches_what_the_project_doe
 
     assert_eq!(
         row_of(&body, "one-dev"),
-        format!("one-dev #{key} as the project 0 none Enabled")
+        format!("one-dev #{key} as the project 0 never used none Enabled")
     );
+}
+
+#[tokio::test]
+async fn caps_of_their_own_are_shown_beside_the_limits() {
+    let browser = Browser::open().await;
+    browser.project("app", &[]).await;
+    let one = browser.key("app", "one", &["day:requests=5"]).await;
+    let two = browser.key("app", "two", &[]).await;
+    browser.key("app", "three", &[]).await;
+    let store = &browser.ui.gateway.store;
+    store.set_key_parallel(one, Some(8)).await.unwrap();
+    store.set_key_parallel(two, Some(1)).await.unwrap();
+    store.set_project_parallel("app", Some(20)).await.unwrap();
+
+    let home = browser.page("").await;
+    let app = row_of(&home, "app");
+    assert!(app.ends_with("at most 20 requests at a time"), "{app}");
+    let body = browser.page("projects/app").await;
+
+    let shared = text(between(&body, "<section class=\"shared\"", "</section>"));
+    assert!(shared.contains("At most 20 requests at a time"), "{shared}");
+    assert!(row_of(&body, "one").contains("at most 8 requests at a time"));
+    // Not "none" beside it, which would read as no cap.
+    let two = row_of(&body, "two");
+    assert!(two.contains("at most 1 request at a time Enabled"), "{two}");
+    assert!(!shared.contains("No shared limit"), "{shared}");
+    assert!(!row_of(&body, "three").contains("at a time"));
 }

@@ -8,23 +8,32 @@ use maud::{Html as Markup, html};
 use super::accounts::words;
 use super::figures::{refused_until, rules, stamp, time};
 use super::layout::View;
+use super::refusals::Refusals;
 use super::stopped;
-use crate::admin::AccountInfo;
+use super::times::{self, LastUse};
+use crate::admin::{AccountInfo, KeyInfo};
 use crate::store::Scope;
 
 struct Item {
     /// What it is about, and where that is, after the session's path.
     name: String,
-    page: String,
+    page: Option<String>,
     says: String,
     /// The time in `says`, for the script.
     at: Option<String>,
 }
 
 /// Nothing at all when all is well.
-pub(super) fn attention(view: &View, accounts: &[AccountInfo]) -> Markup {
+pub(super) fn attention(
+    view: &View,
+    accounts: &[AccountInfo],
+    last: &LastUse,
+    refused: &Refusals,
+) -> Markup {
     let mut items = of_accounts(view, accounts);
     items.extend(of_limits(view));
+    items.extend(of_times(view, last));
+    items.extend(of_unknown_keys(view, refused));
     html! {
         @if view.numbers.missing() {
             p class="notice" { "Usage could not be read, so reached limits are not shown." }
@@ -35,7 +44,11 @@ pub(super) fn attention(view: &View, accounts: &[AccountInfo]) -> Markup {
                 ul {
                     @for item in &items {
                         li {
-                            a class="row-link" href={ (view.base) "/" (item.page) } { (item.name) }
+                            @if let Some(page) = &item.page {
+                                a class="row-link" href={ (view.base) "/" (page) } { (item.name) }
+                            } @else {
+                                strong { (item.name) }
+                            }
                             " "
                             span data-utc=[&item.at] { (item.says) }
                         }
@@ -62,7 +75,7 @@ fn of_accounts(view: &View, accounts: &[AccountInfo]) -> Vec<Item> {
         .partition(|(_, of)| of.iter().any(|account| account.state == "active"));
     let item = |name: String, says: String, at: Option<String>| Item {
         name,
-        page: "accounts".to_string(),
+        page: Some("accounts".to_string()),
         says,
         at,
     };
@@ -121,7 +134,7 @@ fn of_limits(view: &View) -> Vec<Item> {
         };
         Some(Item {
             name,
-            page: format!("projects/{project}"),
+            page: Some(format!("projects/{project}")),
             says,
             at: until
                 .or_else(|| stopped.map(str::to_string))
@@ -141,11 +154,8 @@ fn of_limits(view: &View) -> Vec<Item> {
         let name = format!("Project {}", project.name);
         item(name, &project.name, limits.is_some(), until, scope)
     });
-    // A key of a disabled project is as stopped as the operator wanted it.
-    let keys = view.listed.keys.iter().filter(|key| {
-        let project = view.project_of(key);
-        key.enabled && project.is_some_and(|project| project.enabled)
-    });
+    // What an expired key would be refused for besides says nothing more.
+    let keys = wanted(view).filter(|key| !times::expired(key, clock));
     let keys = keys.filter_map(|key| {
         let name = format!("Key {} in {}", key.label, key.project);
         let readable = rules(&key.limits).is_some();
@@ -158,4 +168,41 @@ fn of_limits(view: &View) -> Vec<Item> {
         )
     });
     projects.chain(keys).collect()
+}
+
+/// The keys that expired, soon will, or that nobody uses.
+fn of_times(view: &View, last: &LastUse) -> Vec<Item> {
+    let now = view.listed.state.clock.now();
+    let said = wanted(view).filter_map(|key| {
+        let (says, at) = times::attention(key, last, now)?;
+        Some(Item {
+            name: format!("Key {} in {}", key.label, key.project),
+            page: Some(format!("projects/{}", key.project)),
+            says,
+            at,
+        })
+    });
+    said.collect()
+}
+
+/// Somebody who guesses keys, or a tool that was not given its new one.
+fn of_unknown_keys(view: &View, refused: &Refusals) -> Option<Item> {
+    let (count, since) = refused.unknown()?;
+    let since = stamp(since);
+    let from = time(&since, &stamp(view.listed.state.clock.now()));
+    Some(Item {
+        name: "Unknown keys".to_string(),
+        page: None,
+        says: format!("{count} requests with a key that torii does not know since {from}"),
+        at: Some(since),
+    })
+}
+
+/// The keys that the operator means to work: one of a disabled project is as
+/// stopped as it was wanted.
+fn wanted<'a>(view: &'a View) -> impl Iterator<Item = &'a KeyInfo> {
+    view.listed.keys.iter().filter(|key| {
+        let project = view.project_of(key);
+        key.enabled && project.is_some_and(|project| project.enabled)
+    })
 }

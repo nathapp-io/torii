@@ -152,6 +152,7 @@ async fn a_full_disk_is_logged_as_an_error_with_its_code() {
         label: "refused".to_string(),
         providers: None,
         limits: Vec::new(),
+        expires: None,
     };
     for _ in 0..2 {
         let result: Result<torii::admin::CreatedKey, _> =

@@ -11,9 +11,13 @@ mod chart;
 #[path = "ui_pages/clarity.rs"]
 mod clarity;
 mod common;
+#[path = "ui_pages/expiry.rs"]
+mod expiry;
 #[path = "ui_pages/lists.rs"]
 mod lists;
 #[path = "ui_pages/project.rs"]
 mod project;
 #[path = "ui_pages/stopped.rs"]
 mod stopped;
+#[path = "ui_pages/totals.rs"]
+mod totals;

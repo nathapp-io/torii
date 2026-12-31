@@ -15,6 +15,7 @@ pub mod paths;
 pub mod pool;
 pub mod proxy;
 mod publish;
+pub mod refusals;
 pub mod reset;
 pub mod secret;
 mod server;
@@ -93,6 +94,7 @@ pub struct AppState {
     pub slowdown: Arc<proxy::Slowdown>,
     /// What the requests under way take.
     pub load: Arc<proxy::Load>,
+    pub refusals: Arc<refusals::Refusals>,
     /// What this instance remembers about ChatGPT sign-ins.
     pub chatgpt: Arc<chatgpt::logins::ChatGptState>,
 }
@@ -198,6 +200,11 @@ pub async fn serve_with(
     let store = state.store.clone();
     let pool = state.pool.clone();
     let chatgpt = state.chatgpt.clone();
+    let counts = state.refusals.clone();
+    let clock = state.clock.clone();
+    // Ends with this future.
+    let mut storing = tokio::task::JoinSet::new();
+    storing.spawn(refusals::keep_storing(state.clone()));
     let gateway = Gateway::new(state, live.clone());
     let stopping = gateway.stopping().clone();
     let ui = gateway.ui().clone();
@@ -279,7 +286,12 @@ pub async fn serve_with(
     chatgpt.refreshes.stop();
     let flushed = async {
         pool.settled(SETTLE_WAIT).await;
-        store.flush(FLUSH_DEADLINE).await
+        let counted = tokio::time::timeout(FLUSH_DEADLINE, counts.store(&store, clock.now()));
+        let (flushed, counted) = tokio::join!(store.flush(FLUSH_DEADLINE), counted);
+        if !matches!(counted, Ok(Ok(()))) {
+            tracing::error!("stopping before the last counts of refused requests were stored");
+        }
+        flushed
     };
     let (refreshed, flushed) = tokio::join!(chatgpt.refreshes.settled(FLUSH_DEADLINE), flushed);
     if !flushed {
@@ -322,6 +334,7 @@ async fn start(
         http: http_client().context("cannot build the upstream client")?,
         slowdown: Arc::default(),
         load: Arc::default(),
+        refusals: Arc::default(),
         chatgpt: Arc::default(),
     };
     let listen = state.config.listen;

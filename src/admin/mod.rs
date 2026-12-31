@@ -5,7 +5,10 @@ mod accounts;
 pub mod client;
 mod keys;
 mod logins;
+mod names;
+mod parallel;
 mod projects;
+mod refusals;
 mod reload;
 mod report;
 mod rules;
@@ -30,27 +33,28 @@ pub(crate) use accounts::{
     NO_SECRET, accounts, delete_account, disable_account, enable_account, order_accounts,
 };
 pub(crate) use keys::{
-    create_key, delete_key, edit_key, keys, replace_key, set_key_enabled, set_key_limits,
+    create_key, delete_key, edit_key, keys, last_used, replace_key, set_key_enabled, set_key_limits,
 };
 pub use logins::{
     BrowserBack, NewBrowserLogin, NewLogin, PolledLogin, StartedBrowserLogin, StartedLogin,
 };
+pub(crate) use names::{PROJECT_NAME_RULE, check_name, check_project_name, is_project_name};
+pub use parallel::NewParallel;
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
     create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,
 };
+pub use refusals::RefusedRow;
+pub(crate) use refusals::refused_since;
 pub(crate) use report::{GroupHistory, History, usage_history, used_today};
 pub use ui::UiCode;
 pub(crate) use uncounted::stopped;
 pub use uncounted::{NewUncounted, Uncounted};
 
-const NAME_MAX_CHARS: usize = 64;
 /// Who asks for the changes made through this API, for the log.
 const BY_CLI: &str = "cli";
 /// Who asks for the changes made through the web UI's forms.
 pub(crate) const BY_UI: &str = "ui";
-pub(crate) const PROJECT_NAME_RULE: &str =
-    "`name` must be 1 to 64 characters of a-z 0-9 . _ -, the first a letter or digit";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,6 +68,10 @@ pub struct NewKey {
     /// The `default` project when absent.
     #[serde(default)]
     pub project: Option<String>,
+    /// `30d` or `2027-03-01`; for ever when absent. Left out then, as a
+    /// gateway from before it refuses a field it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
 }
 
 /// What is absent stays.
@@ -79,6 +87,12 @@ pub struct KeyEdit {
     /// Lifts the restriction to `providers`.
     #[serde(default)]
     pub all_providers: bool,
+    /// As in `NewKey`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    /// Lets the key work for ever.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_expiry: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,9 +108,28 @@ pub struct KeyInfo {
     pub uncounted: Uncounted,
     /// The end of the window that stops the key now, in RFC 3339.
     pub stopped_until: Option<String>,
+    /// Its own cap on requests under way; `None` for the config's.
+    #[serde(default)]
+    pub parallel: Option<u32>,
+    /// These in RFC 3339. `None` when not known, also from an older gateway.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// `None` too for a key that works for ever.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub expired: bool,
+    /// When its last request came that was not refused; `None` too when there
+    /// was none.
+    #[serde(default)]
+    pub last_used: Option<String>,
     /// As stored, for the gateway's own use; not sent.
     #[serde(skip)]
     pub uncounted_since: Option<SystemTime>,
+    #[serde(skip)]
+    pub created: Option<SystemTime>,
+    #[serde(skip)]
+    pub expires: Option<SystemTime>,
 }
 
 /// The only kind of reply that carries a key. Deliberately not `Debug`.
@@ -115,6 +148,8 @@ pub struct NewLimits {
 
 #[derive(Serialize, Deserialize)]
 pub struct Warnings {
+    /// A gateway from before a warning was added may send none.
+    #[serde(default)]
     pub warnings: Vec<String>,
 }
 
@@ -293,16 +328,6 @@ fn id(path: Path<String>, missing: &str) -> Result<i64, ApiError> {
     path.0.parse().map_err(|_| ApiError::not_found(missing))
 }
 
-/// A key label or account name: 1 to 64 of `a-z`, `0-9`, `.`, `_` and `-`.
-pub(crate) fn check_name(field: &str, value: &str) -> Result<(), ApiError> {
-    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
-    if (1..=NAME_MAX_CHARS).contains(&value.len()) && value.chars().all(allowed) {
-        return Ok(());
-    }
-    let message = format!("`{field}` must be 1 to {NAME_MAX_CHARS} characters of a-z 0-9 . _ -");
-    Err(ApiError::invalid(message))
-}
-
 /// Runs a change in a task of its own, so that a caller who leaves does not
 /// leave it half done, or done and not logged.
 async fn finished<T: Send + 'static>(
@@ -317,18 +342,6 @@ async fn finished<T: Send + 'static>(
     })
 }
 
-/// A project's name: the rule of the others, and a letter or digit first, so
-/// that it can go into a path.
-pub(crate) fn is_project_name(name: &str) -> bool {
-    check_name("name", name).is_ok() && name.starts_with(|c: char| c.is_ascii_alphanumeric())
-}
-
-pub(crate) fn check_project_name(name: &str) -> Result<(), ApiError> {
-    is_project_name(name)
-        .then_some(())
-        .ok_or_else(|| ApiError::invalid(PROJECT_NAME_RULE))
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -341,6 +354,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/keys/{id}/disable", post(keys::disable))
         .route("/keys/{id}/limits", put(keys::set_limits))
         .route("/keys/{id}/uncounted", put(uncounted::set_key))
+        .route("/keys/{id}/parallel", put(parallel::set_key))
         .route("/projects", get(projects::list).post(projects::create))
         .route(
             "/projects/{name}",
@@ -348,6 +362,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         )
         .route("/projects/{name}/limits", put(projects::set_limits))
         .route("/projects/{name}/uncounted", put(uncounted::set_project))
+        .route("/projects/{name}/parallel", put(parallel::set_project))
         .route("/projects/{name}/enable", post(projects::enable))
         .route("/projects/{name}/disable", post(projects::disable))
         .route("/accounts", get(accounts::list).post(accounts::add))
@@ -362,6 +377,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/providers/{id}/order", put(accounts::order))
         .route("/status", get(report::status))
         .route("/usage", get(report::usage))
+        .route("/refusals", get(refusals::list))
         .route("/reload", post(reload::reload))
         .route("/ui/code", post(ui::code))
         .fallback(|| async { ApiError::not_found("no such route") })

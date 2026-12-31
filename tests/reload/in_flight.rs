@@ -132,13 +132,18 @@ async fn a_waiting_request_keeps_its_config() {
     assert_eq!(costs(&gateway).await, [Some(OLD_COST), Some(OLD_COST)]);
 }
 
-/// The accounts, keys and projects, as the operator sees them.
+/// The accounts, keys and projects, as the operator sees them, but for when a
+/// key was last used.
 async fn listed(gateway: &TestGateway) -> Vec<String> {
     let mut listed = Vec::new();
     for target in ["/accounts", "/keys", "/projects"] {
         let (status, body) = admin(gateway, "GET", target, "").await;
         assert_eq!(status, 200, "{body}");
-        listed.push(body);
+        let mut rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        for row in &mut rows {
+            row.as_object_mut().unwrap().remove("last_used");
+        }
+        listed.push(serde_json::to_string(&rows).unwrap());
     }
     listed
 }

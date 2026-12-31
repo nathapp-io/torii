@@ -9,9 +9,12 @@ pub(super) mod forms;
 mod layout;
 pub(super) mod project;
 pub(super) mod projects;
+mod refusals;
 mod sign_in;
 mod stopped;
 mod tables;
+mod times;
+mod totals;
 pub(super) mod usage;
 
 use axum::http::StatusCode;

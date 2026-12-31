@@ -1,11 +1,15 @@
 //! The rules that keys and projects share.
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use super::ApiError;
 use crate::AppState;
+use crate::calendar;
 use crate::config::{Config, ProviderConfig};
 use crate::limits::{self, LimitRule, Metric, parse_rule};
 use crate::store::Providers;
 
+const DAY_SECS: u64 = 86_400;
 const UNDER_COUNT: &str = "a token or cost limit can under-count when a provider reports no \
                            usage; add a requests limit";
 
@@ -128,3 +132,43 @@ pub(super) fn shown_providers<E>(providers: Result<Option<Vec<String>>, E>) -> O
 fn unreadable() -> Vec<String> {
     vec!["unreadable".to_string()]
 }
+
+/// The longest that a key may be made to work, but for ever.
+const MAX_DAYS: u64 = 3650;
+
+/// Until when a key works that is given `text` at `now`: `30d` from then, or up
+/// to the start of a day in UTC, `2027-03-01`.
+pub(super) fn expiry(text: &str, now: SystemTime) -> Result<SystemTime, ApiError> {
+    let at = match text.strip_suffix('d') {
+        Some(days) => number(days)
+            .filter(|days| (1..=MAX_DAYS).contains(days))
+            .map(|days| now + Duration::from_secs(days * DAY_SECS)),
+        None => date(text).filter(|at| *at > now),
+    };
+    at.ok_or_else(|| {
+        ApiError::invalid(
+            "`expires` must be 1d to 3650d, or a date to come such as 2027-03-01, in UTC",
+        )
+    })
+}
+
+fn date(text: &str) -> Option<SystemTime> {
+    let parts: Vec<&str> = text.split('-').collect();
+    let [year, month, day] = parts[..] else {
+        return None;
+    };
+    if (year.len(), month.len(), day.len()) != (4, 2, 2) {
+        return None;
+    }
+    let days = calendar::days_from_date(number(year)?, number(month)?, number(day)?)?;
+    Some(UNIX_EPOCH + Duration::from_secs(days * DAY_SECS))
+}
+
+/// Digits only: `parse` takes a sign too.
+fn number(text: &str) -> Option<u64> {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| text.parse().ok()).flatten()
+}
+
+#[cfg(test)]
+mod tests;

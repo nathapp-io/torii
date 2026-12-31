@@ -8,8 +8,8 @@ use super::{
 };
 use crate::admin::client::Client;
 use crate::admin::{
-    CreatedProject, Done, NewLimits, NewProject, NewUncounted, ProjectEdit, ProjectInfo, Warnings,
-    is_project_name,
+    CreatedProject, Done, NewLimits, NewParallel, NewProject, NewUncounted, ProjectEdit,
+    ProjectInfo, Warnings, is_project_name,
 };
 
 #[derive(Subcommand)]
@@ -49,6 +49,12 @@ pub enum ProjectCommand {
         name: String,
         #[arg(value_parser = ["allow", "refuse"])]
         setting: String,
+    },
+    /// Let the project's keys have at most <n> requests under way; `default` is the config's cap
+    Parallel {
+        name: String,
+        #[arg(value_name = "n|default", value_parser = super::cap)]
+        cap: NewParallel,
     },
     /// Let a project's keys in again
     Enable { name: String },
@@ -95,6 +101,11 @@ pub(super) async fn run(command: ProjectCommand, client: &Client) -> Result<(), 
             let set: Warnings = client.send(Method::PUT, &target, &new).await?;
             warn(&set.warnings);
         }
+        ProjectCommand::Parallel { name, cap } => {
+            let target = path(&name, "/parallel")?;
+            let set = client.send::<Done>(Method::PUT, &target, &cap).await;
+            set.map_err(super::older)?;
+        }
         ProjectCommand::Uncounted { name, setting } => {
             let target = path(&name, "/uncounted")?;
             let new = NewUncounted {
@@ -139,6 +150,7 @@ async fn list(client: &Client) -> Result<(), CliError> {
                 providers_cell(project.providers),
                 limits_cell(project.limits),
                 uncounted,
+                super::cap_cell(project.parallel),
             ]
         })
         .collect();
@@ -150,6 +162,7 @@ async fn list(client: &Client) -> Result<(), CliError> {
         "PROVIDERS",
         "LIMITS",
         "UNCOUNTED",
+        "PARALLEL",
     ];
     print!("{}", table(header, &rows, "there are no projects"));
     Ok(())

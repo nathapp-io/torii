@@ -2,6 +2,7 @@ use super::*;
 use crate::limits::parse_rule;
 use crate::testdb::TestDb;
 
+mod expiry;
 mod projects;
 
 #[tokio::test]

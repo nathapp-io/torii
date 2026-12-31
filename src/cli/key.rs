@@ -7,7 +7,9 @@ use super::{
     CliError, ask, limits_cell, providers_cell, table, uncounted_cell, uncounted_setting, warn,
 };
 use crate::admin::client::Client;
-use crate::admin::{CreatedKey, Done, KeyEdit, KeyInfo, NewKey, NewLimits, NewUncounted, Warnings};
+use crate::admin::{
+    CreatedKey, Done, KeyEdit, KeyInfo, NewKey, NewLimits, NewParallel, NewUncounted, Warnings,
+};
 
 #[derive(Subcommand)]
 pub enum KeyCommand {
@@ -23,10 +25,13 @@ pub enum KeyCommand {
         /// A rule such as day:requests=500; may be repeated
         #[arg(long = "limit", value_name = "RULE")]
         limits: Vec<String>,
+        /// Until when it works: 30d, or up to a date such as 2027-03-01 (UTC)
+        #[arg(long, value_name = "WHEN")]
+        expires: Option<String>,
     },
     /// List the keys
     List,
-    /// Rename a key, move it or change its providers
+    /// Rename a key, move it, change its providers or until when it works
     #[command(group(ArgGroup::new("change").required(true).multiple(true)))]
     Edit {
         id: i64,
@@ -39,6 +44,12 @@ pub enum KeyCommand {
         /// Let the key use every provider its project allows
         #[arg(long, group = "change", conflicts_with = "providers")]
         all_providers: bool,
+        /// Until when it works: 30d, or up to a date such as 2027-03-01 (UTC)
+        #[arg(long, value_name = "WHEN", group = "change")]
+        expires: Option<String>,
+        /// Let the key work for ever
+        #[arg(long, group = "change", conflicts_with = "expires")]
+        no_expiry: bool,
     },
     /// Give a key a new secret, print it once and drop the old one
     Replace {
@@ -72,6 +83,12 @@ pub enum KeyCommand {
         #[arg(value_parser = ["allow", "refuse"])]
         setting: String,
     },
+    /// Let the key have at most <n> requests under way; `default` is the config's cap
+    Parallel {
+        id: i64,
+        #[arg(value_name = "n|default", value_parser = super::cap)]
+        cap: NewParallel,
+    },
 }
 
 pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliError> {
@@ -81,12 +98,14 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
             project,
             providers,
             limits,
+            expires,
         } => {
             let new = NewKey {
                 label,
                 project,
                 providers,
                 limits,
+                expires,
             };
             let created: CreatedKey = client.send(Method::POST, "/keys", &new).await?;
             show(&created);
@@ -99,12 +118,16 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
             project,
             providers,
             all_providers,
+            expires,
+            no_expiry,
         } => {
             let edit = KeyEdit {
                 label,
                 project,
                 providers,
                 all_providers,
+                expires,
+                no_expiry,
             };
             let target = format!("/keys/{id}");
             client.send::<Done>(Method::PATCH, &target, &edit).await?;
@@ -118,8 +141,10 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
                 ))?;
             }
             let target = format!("/keys/{id}/replace");
-            show(&client.post::<CreatedKey>(&target).await?);
+            let replaced: CreatedKey = client.post(&target).await?;
+            show(&replaced);
             eprintln!("the old key no longer works");
+            warn(&replaced.warnings);
         }
         KeyCommand::Delete { id, yes } => {
             if ask::needed(yes)
@@ -130,7 +155,8 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
             client.delete::<Done>(&format!("/keys/{id}")).await?;
         }
         KeyCommand::Enable { id } => {
-            client.post::<Done>(&format!("/keys/{id}/enable")).await?;
+            let target = format!("/keys/{id}/enable");
+            warn(&client.post::<Warnings>(&target).await?.warnings);
         }
         KeyCommand::Disable { id } => {
             client.post::<Done>(&format!("/keys/{id}/disable")).await?;
@@ -140,6 +166,11 @@ pub(super) async fn run(command: KeyCommand, client: &Client) -> Result<(), CliE
             let new = NewLimits { limits: rules };
             let set: Warnings = client.send(Method::PUT, &target, &new).await?;
             warn(&set.warnings);
+        }
+        KeyCommand::Parallel { id, cap } => {
+            let target = format!("/keys/{id}/parallel");
+            let set = client.send::<Done>(Method::PUT, &target, &cap).await;
+            set.map_err(super::older)?;
         }
         KeyCommand::Uncounted { id, setting } => {
             let target = format!("/keys/{id}/uncounted");
@@ -174,6 +205,11 @@ async fn list(client: &Client) -> Result<(), CliError> {
         .map(|key| {
             let enabled = if key.enabled { "yes" } else { "no" };
             let uncounted = uncounted_cell(key.uncounted, key.stopped_until.as_deref());
+            let expires = match (key.expires_at, key.expired) {
+                (None, _) => "-".to_string(),
+                (Some(at), false) => at,
+                (Some(at), true) => format!("expired {at}"),
+            };
             [
                 key.id.to_string(),
                 key.label,
@@ -182,6 +218,9 @@ async fn list(client: &Client) -> Result<(), CliError> {
                 limits_cell(key.limits),
                 key.project,
                 uncounted,
+                super::cap_cell(key.parallel),
+                expires,
+                key.last_used.unwrap_or_else(|| "-".to_string()),
             ]
         })
         .collect();
@@ -193,6 +232,9 @@ async fn list(client: &Client) -> Result<(), CliError> {
         "LIMITS",
         "PROJECT",
         "UNCOUNTED",
+        "PARALLEL",
+        "EXPIRES",
+        "LAST_USED",
     ];
     print!("{}", table(header, &rows, "there are no keys"));
     Ok(())

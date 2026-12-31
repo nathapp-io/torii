@@ -1,38 +1,37 @@
 use super::*;
 
-fn capped(key: Option<u32>, project: Option<u32>) -> LoadConfig {
-    LoadConfig {
-        parallel_per_key: key,
-        parallel_per_project: project,
-        body_memory: 100,
-    }
+/// The caps of any key and of any project.
+type Caps = (Option<u32>, Option<u32>);
+
+fn enter(load: &Arc<Load>, key: i64, project: i64, caps: Caps) -> Result<Slot, (Scope, u32)> {
+    load.enter((key, caps.0), (project, caps.1))
 }
 
 #[test]
 fn a_slot_is_free_again_when_it_is_dropped() {
     let load = Arc::new(Load::default());
-    let two = capped(Some(2), None);
-    let first = load.enter(1, 9, &two).ok().unwrap();
-    let _second = load.enter(1, 9, &two).ok().unwrap();
+    let two = (Some(2), None);
+    let first = enter(&load, 1, 9, two).ok().unwrap();
+    let _second = enter(&load, 1, 9, two).ok().unwrap();
 
-    assert_eq!(load.enter(1, 9, &two).err(), Some(Scope::Key(1)));
-    assert!(load.enter(2, 9, &two).is_ok(), "another key has its own");
+    assert_eq!(enter(&load, 1, 9, two).err(), Some((Scope::Key(1), 2)));
+    assert!(enter(&load, 2, 9, two).is_ok(), "another key has its own");
     assert_eq!(load.under_way(Scope::Key(1)), 2, "a refusal takes none");
     drop(first);
 
-    assert!(load.enter(1, 9, &two).is_ok());
+    assert!(enter(&load, 1, 9, two).is_ok());
 }
 
 #[test]
 fn the_keys_of_a_project_share_its_cap() {
     let load = Arc::new(Load::default());
-    let two = capped(None, Some(2));
-    let _one = load.enter(1, 9, &two).ok().unwrap();
-    let _other = load.enter(2, 9, &two).ok().unwrap();
+    let two = (None, Some(2));
+    let _one = enter(&load, 1, 9, two).ok().unwrap();
+    let _other = enter(&load, 2, 9, two).ok().unwrap();
 
-    assert_eq!(load.enter(3, 9, &two).err(), Some(Scope::Project(9)));
+    assert_eq!(enter(&load, 3, 9, two).err(), Some((Scope::Project(9), 2)));
     assert!(
-        load.enter(4, 8, &two).is_ok(),
+        enter(&load, 4, 8, two).is_ok(),
         "another project has its own"
     );
     // The key's own place was not taken by what its project refused.
@@ -43,10 +42,10 @@ fn the_keys_of_a_project_share_its_cap() {
 fn a_cap_that_comes_later_counts_what_is_under_way() {
     let load = Arc::new(Load::default());
     let slots: Vec<Slot> = (0..3)
-        .map(|_| load.enter(1, 9, &capped(None, None)).ok().unwrap())
+        .map(|_| enter(&load, 1, 9, (None, None)).ok().unwrap())
         .collect();
 
-    assert!(load.enter(1, 9, &capped(Some(2), None)).is_err());
+    assert!(enter(&load, 1, 9, (Some(2), None)).is_err());
     drop(slots);
     assert_eq!(load.under_way(Scope::Key(1)), 0);
     assert_eq!(load.under_way(Scope::Project(9)), 0);
@@ -73,12 +72,12 @@ fn memory_is_taken_up_to_the_budget_and_given_back() {
 #[test]
 fn many_threads_never_pass_a_cap() {
     let load = Arc::new(Load::default());
-    let cap = capped(Some(5), None);
+    let cap = (Some(5), None);
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
                 for _ in 0..2000 {
-                    let slot = load.enter(1, 9, &cap);
+                    let slot = enter(&load, 1, 9, cap);
                     assert!(load.under_way(Scope::Key(1)) <= 5);
                     drop(slot);
                 }

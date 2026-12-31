@@ -312,6 +312,7 @@ caption {
   flex-wrap: wrap;
   align-items: center;
   column-gap: 12px;
+  min-height: 50px;
   padding-block: 2px 4px;
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
@@ -345,6 +346,46 @@ tbody th {
   /* Else a long state beside it breaks a short name in the middle. */
   min-width: 12ch;
   overflow-wrap: anywhere;
+}
+
+/* Under a figure, what belongs to it. */
+.beside {
+  display: block;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.count .beside {
+  white-space: nowrap;
+}
+
+.refused {
+  color: var(--red);
+}
+
+/* What all projects did, above them. */
+.totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 16px;
+  margin: 0;
+}
+
+.totals > div {
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.totals dt {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.totals dd {
+  margin: 4px 0 0;
+  font-size: 24px;
+  font-weight: 650;
 }
 
 /* What the command line calls it. */

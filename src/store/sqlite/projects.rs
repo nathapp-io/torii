@@ -31,7 +31,7 @@ impl Sqlite {
                 "SELECT id, name, providers, enabled, limits,
                      (SELECT COUNT(*) FROM gateway_keys k
                       WHERE k.project_id = projects.id AND k.deleted = 0),
-                     uncounted_since
+                     uncounted_since, parallel
                  FROM projects WHERE deleted = 0 ORDER BY name",
             )?;
             let rows = statement.query_map([], |row| {
@@ -43,6 +43,7 @@ impl Sqlite {
                     limits: row.get(4).map_err(StoreError::from),
                     keys: row.get(5)?,
                     uncounted_since: row.get(6)?,
+                    parallel: row.get(7)?,
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)

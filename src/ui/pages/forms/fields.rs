@@ -365,38 +365,21 @@ pub(super) fn name_field(id: &str, words: &str, text: &str, refusal: Option<&Ref
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn commas_are_taken_out_only_where_they_group_thousands() {
-        let grouped = [
-            ("1,000", "1000"),
-            ("12,000", "12000"),
-            ("1,234,567.5", "1234567.5"),
-            ("1000", "1000"),
-            ("1.5", "1.5"),
-        ];
-        for (typed, given) in grouped {
-            assert_eq!(number(typed), given, "{typed}");
-        }
-        // As typed, for the function to refuse.
-        for typed in [
-            "1,5",
-            "1,00",
-            "1,0000",
-            "1000,000",
-            "0,500",
-            ",500",
-            "1,000,",
-            "1,,000",
-            "1.000,5",
-            "1,000.0,0",
-            ",",
-            "ten,000",
-        ] {
-            assert_eq!(number(typed), typed);
+/// Until when a key works, as a date; empty for ever.
+pub(super) fn expiry(date: &str, refusal: Option<&Refusal>) -> Markup {
+    let wrong = wrong(refusal, "expires");
+    html! {
+        div class="field" {
+            label for="expires" { "Works until" }
+            input type="date" id="expires" name="expires" value=(date)
+                aria-invalid=[wrong.then_some("true")]
+                aria-describedby=[wrong.then_some("error")];
+            p class="muted" {
+                "Up to the start of that day in UTC. Leave it empty for a key that does not expire."
+            }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

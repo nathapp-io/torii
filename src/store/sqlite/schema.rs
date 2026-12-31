@@ -106,7 +106,26 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE gateway_keys ADD COLUMN uncounted_since INTEGER;
     ALTER TABLE projects ADD COLUMN uncounted_since INTEGER;
     ALTER TABLE ledger ADD COLUMN billable INTEGER;",
+    // 9: when a key was made and until when it works (ms since 1970), a cap of
+    // a key's or project's own on requests under way, and how many requests
+    // were refused, by hour (ms), key (0 for none) and reason. Only adds, so
+    // `oldest_compatible` stays 5 here: a version from before would ignore an
+    // expiry and a cap, so setting one raises the mark then.
+    "ALTER TABLE gateway_keys ADD COLUMN created_at INTEGER;
+    ALTER TABLE gateway_keys ADD COLUMN expires_at INTEGER;
+    ALTER TABLE gateway_keys ADD COLUMN parallel INTEGER;
+    ALTER TABLE projects ADD COLUMN parallel INTEGER;
+    CREATE TABLE refusals (
+        hour   INTEGER NOT NULL,
+        key_id INTEGER NOT NULL,
+        reason TEXT    NOT NULL,
+        count  INTEGER NOT NULL,
+        PRIMARY KEY (hour, key_id, reason)
+    );",
 ];
+
+/// The step that added the expiry of a key and the caps of its own.
+pub(super) const TIMES_STEP: i64 = 9;
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     // Immediate, so two processes opening at once cannot both apply a step.
@@ -152,6 +171,28 @@ fn usable_by_this_build(conn: &Connection) -> Result<bool, StoreError> {
         .optional()?
         .flatten();
     Ok(oldest.is_some_and(|oldest| oldest <= MIGRATIONS.len()))
+}
+
+/// Raises the mark to `step`, the one that added a setting which an older
+/// version would ignore, when it is lower: nothing is lowered, and a mark that cannot be read is left as it
+/// is, as no build uses a database whose mark it cannot read.
+pub(super) fn raise_mark(conn: &Connection, step: i64) -> Result<(), StoreError> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE name = 'oldest_compatible'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let value = stored.as_deref().and_then(|text| text.parse::<i64>().ok());
+    if !value.is_some_and(|value| value < step) {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE meta SET value = ?1 WHERE name = 'oldest_compatible'",
+        rusqlite::params![step.to_string()],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

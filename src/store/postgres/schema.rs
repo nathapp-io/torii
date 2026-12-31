@@ -118,7 +118,26 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
     r#"ALTER TABLE gateway_keys ADD COLUMN uncounted_since BIGINT;
     ALTER TABLE projects ADD COLUMN uncounted_since BIGINT;
     ALTER TABLE ledger ADD COLUMN billable BOOLEAN;"#,
+    // 7: when a key was made and until when it works (ms since 1970), a cap of
+    // a key's or project's own on requests under way, and how many requests
+    // were refused, by hour (ms), key (0 for none) and reason. Only adds, so
+    // `oldest_compatible` stays 2 here: a version from before would ignore an
+    // expiry and a cap, so setting one raises the mark then.
+    r#"ALTER TABLE gateway_keys ADD COLUMN created_at BIGINT;
+    ALTER TABLE gateway_keys ADD COLUMN expires_at BIGINT;
+    ALTER TABLE gateway_keys ADD COLUMN parallel BIGINT;
+    ALTER TABLE projects ADD COLUMN parallel BIGINT;
+    CREATE TABLE refusals (
+        hour   BIGINT NOT NULL,
+        key_id BIGINT NOT NULL,
+        reason TEXT   COLLATE "C" NOT NULL,
+        count  BIGINT NOT NULL,
+        PRIMARY KEY (hour, key_id, reason)
+    );"#,
 ];
+
+/// The step that added the expiry of a key and the caps of its own.
+pub(super) const TIMES_STEP: i64 = 7;
 
 /// Applies the pending steps, all in one transaction that one process at a
 /// time holds.
@@ -188,4 +207,26 @@ async fn mark(conn: &mut PgConnection, name: &str) -> Result<Option<usize>, Stor
         .fetch_optional(conn)
         .await?;
     Ok(value.and_then(|value| value.parse().ok()))
+}
+
+/// Raises the mark to `step`, the one that added a setting which an older
+/// version would ignore, when it is lower: nothing is lowered, and a mark that cannot be read is left as it
+/// is, as no build uses a database whose mark it cannot read.
+pub(super) async fn raise_mark(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    step: i64,
+) -> Result<(), StoreError> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE name = 'oldest_compatible' FOR UPDATE")
+            .fetch_optional(&mut **tx)
+            .await?;
+    let value = stored.as_deref().and_then(|text| text.parse::<i64>().ok());
+    if !value.is_some_and(|value| value < step) {
+        return Ok(());
+    }
+    sqlx::query("UPDATE meta SET value = $1 WHERE name = 'oldest_compatible'")
+        .bind(step.to_string())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }

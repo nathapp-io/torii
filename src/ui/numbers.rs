@@ -38,6 +38,14 @@ struct Sum {
     uncounted: Uncounted,
 }
 
+/// What all projects used in one window.
+pub(crate) struct Total {
+    pub requests: u64,
+    pub cost: Cost,
+    /// Requests that may be billed and have no cost.
+    pub uncounted: u64,
+}
+
 impl Sum {
     fn add(&mut self, used: &KeyUse) {
         let to = &mut self.totals;
@@ -82,6 +90,28 @@ impl Numbers {
     pub fn uncounted(&self, scope: Scope, window: Window) -> Uncounted {
         let sum = self.sums.get(&(window, scope));
         sum.map_or_else(Uncounted::default, |sum| sum.uncounted)
+    }
+
+    /// What all projects used in the window; `None` when it was not read.
+    pub fn total(&self, window: Window) -> Option<Total> {
+        if !self.windows.contains(&window) {
+            return None;
+        }
+        let mut all = Sum::default();
+        for ((of, scope), sum) in &self.sums {
+            if *of == window && matches!(scope, Scope::Project(_)) {
+                all.totals.requests += sum.totals.requests;
+                all.totals.cost_usd += sum.totals.cost_usd;
+                all.counted += sum.counted;
+                all.unpriced += sum.unpriced;
+                all.uncounted.cost += sum.uncounted.cost;
+            }
+        }
+        Some(Total {
+            requests: all.totals.requests,
+            cost: Cost::of(all.totals.cost_usd, all.counted, all.unpriced),
+            uncounted: all.uncounted.cost,
+        })
     }
 
     async fn read(state: &AppState, windows: Vec<Window>) -> Result<Numbers, ApiError> {

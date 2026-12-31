@@ -8,6 +8,7 @@ mod key;
 mod login;
 mod master_key;
 mod project;
+mod refused;
 mod reload;
 mod report;
 mod ui;
@@ -18,8 +19,8 @@ use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 
 use crate::admin::PROJECT_NAME_RULE;
-use crate::admin::Uncounted;
 use crate::admin::client::{Client, ClientError};
+use crate::admin::{NewParallel, Uncounted};
 use crate::paths::{Home, HomeError};
 
 const SECRET_USAGE: &str = "\
@@ -32,12 +33,15 @@ const ACCOUNT_DELETE_USAGE: &str = "torii: usage: torii account delete <id> [--y
 
 const KEY_USAGE: &str = "\
 torii: usage: torii key create <label> [--project NAME] [--providers a,b] [--limit RULE]...
+                               [--expires 30d|2027-03-01]
               torii key list
               torii key edit <id> [--label NEW] [--project NAME] [--providers a,b | --all-providers]
+                                  [--expires 30d|2027-03-01 | --no-expiry]
               torii key replace|delete <id> [--yes]
               torii key enable|disable <id>
               torii key limit <id> [RULE]...
               torii key uncounted <id> allow|refuse
+              torii key parallel <id> <n>|default
 <id> is the number that `torii key list` shows, never a key; `edit` needs at least one option";
 
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +61,11 @@ pub enum CliError {
          use --device-code"
     )]
     CallbackPort(u16),
+    #[error(
+        "the running gateway is an older version that does not know this command; restart it \
+         with this one"
+    )]
+    OlderGateway,
     #[error("nothing was changed")]
     Declined,
     #[error("the sign-in was refused in the browser")]
@@ -100,6 +109,8 @@ pub enum Command {
     Status,
     /// Show usage totals
     Usage(report::UsageArgs),
+    /// Show which keys were refused, why and how often
+    Refused(refused::RefusedArgs),
     /// Apply the config file to the running gateway
     Reload,
     /// Get a one-time link that signs in to the web UI
@@ -174,6 +185,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
         Command::Account(command) => account::run(command, &client).await,
         Command::Status => report::status(&client).await,
         Command::Usage(args) => report::usage(args, &client).await,
+        Command::Refused(args) => refused::run(args, &client).await,
         Command::Reload => reload::run(&client).await,
         Command::Ui => ui::run(&client).await,
     }
@@ -183,6 +195,31 @@ fn warn(warnings: &[String]) {
     for warning in warnings {
         eprintln!("warning: {warning}");
     }
+}
+
+/// What a gateway from before a command says of its route.
+fn older(error: ClientError) -> CliError {
+    match error {
+        ClientError::Refused(said) if said == "no such route" => CliError::OlderGateway,
+        other => other.into(),
+    }
+}
+
+/// The cap that `parallel` takes: a number, which the gateway judges, or
+/// `default` for the config's.
+fn cap(text: &str) -> Result<NewParallel, String> {
+    let parallel = match text {
+        "default" => None,
+        text => Some(
+            text.parse()
+                .map_err(|_| "a number or `default`".to_string())?,
+        ),
+    };
+    Ok(NewParallel { parallel })
+}
+
+fn cap_cell(cap: Option<u32>) -> String {
+    cap.map_or("-".to_string(), |cap| cap.to_string())
 }
 
 /// A provider list as a listing shows it; `None` allows all of them.
