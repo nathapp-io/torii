@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::{Canned, FakeUpstream, TestGateway};
 use serde_json::Value;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use torii::limits::parse_rule;
 use torii::store::Scope;
@@ -235,4 +235,39 @@ async fn a_caller_that_leaves_while_it_sends_gives_both_back() {
     until("the memory is back", || load.body_bytes() == 0).await;
     until("the slot is back", || under_way(&gateway) == 0).await;
     assert!(upstream.seen().is_empty());
+}
+
+/// Else it would see a broken connection, and no `retry-after`.
+#[tokio::test]
+async fn a_refusal_reaches_a_caller_that_is_still_sending() {
+    let (upstream, gateway, key) = setup("parallel_per_key = 1").await;
+    let _paused = upstream.enqueue_paused(two_parts());
+    let _first = post(&gateway, &key, MESSAGES)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    let address = gateway.base.strip_prefix("http://").unwrap();
+    // More than the buffers of a connection hold.
+    let body = vec![b'x'; 20 << 20];
+    for (path, line) in [
+        (MESSAGES, "HTTP/1.1 429"),
+        ("/p/absent/v1/messages", "HTTP/1.1 404"),
+    ] {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nhost: {address}\r\nx-api-key: {key}\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+
+        let sent = stream.write_all(&body).await;
+
+        assert!(sent.is_ok(), "{path}: {sent:?}");
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with(line), "{path}: {reply}");
+    }
+    assert_eq!(gateway.state.load.body_bytes(), 0, "nothing of it is kept");
 }

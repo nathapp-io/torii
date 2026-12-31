@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `allow_paths` holds the gateway keys to some paths of a provider, such as
+  `["inference", "POST v1/audio"]`. Without it a key reaches every path, as
+  before, and torii says so at start and at `torii reload`.
+- `[load]` caps the requests that a key or a project may have under way, with
+  `parallel_per_key` and `parallel_per_project`. There is no cap by default.
+- The request bodies kept for another attempt take at most 512 MB together
+  (`load.body_memory_mb`). A body that finds no room is sent to one account, with
+  no retry.
+- A caller that is still sending its body when it is refused, by a limit for
+  example, gets the answer and not a broken connection.
+- An older version does not start with `allow_paths` or `[load]` in its config.
+
 - What does not have the form of a gateway key is refused with 401 without a
   read of the database.
 - At a terminal, `torii key replace`, `torii key delete` and

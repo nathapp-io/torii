@@ -19,6 +19,13 @@ listen = "127.0.0.1:8060"
 # wait_secs = 0       # go on serving this long after the signal; at most 3600
 # finish_secs = 3     # time the replies in flight have; from 1 to 86400
 
+# How much of the gateway one key may take at a time. The caps are not set by
+# default; the memory is the default:
+# [load]
+# parallel_per_key = 64      # requests under way; from 1 to 4096
+# parallel_per_project = 128 # the same for all keys of a project together
+# body_memory_mb = 512       # for bodies kept for another attempt; 32 to 65536
+
 # The web UI, on a port of its own. It is off unless enabled, takes a loopback
 # address by default, and `torii reload` opens, moves and closes it. These are
 # the defaults:
@@ -43,6 +50,8 @@ base_url = "https://example.test/zen/go/v1"
 #                            # openai-responses | opaque
 # auth = "mirror"            # mirror | bearer | x-api-key | header:<name> |
 #                            # chatgpt | none
+# allow_paths = ["inference"]  # what a gateway key may call: `inference`, or
+#                            # paths such as "POST v1/audio"; all when unset
 # idle_timeout_secs = 600    # cut a reply that stays silent this long
 # allow_insecure_http = false  # http is otherwise for loopback hosts only
 # Unset by default. When set, torii overwrites the caller's user-agent with it

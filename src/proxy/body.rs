@@ -17,6 +17,10 @@ use crate::wire::GatewayErrorKind;
 /// The largest body kept in memory for another attempt.
 const REPLAY_LIMIT: usize = 33_554_432;
 
+/// How long a refused request's body is still taken, and how long it may pause.
+const DISCARD_WAIT: Duration = Duration::from_secs(10);
+const DISCARD_PAUSE: Duration = Duration::from_millis(500);
+
 pub(super) enum RequestBody {
     /// `length` is absent when the caller declared none, so that each attempt
     /// uses the framing the caller used.
@@ -48,6 +52,23 @@ impl Streamed {
     pub(super) fn caller_failed(&self) -> bool {
         self.failed.load(Ordering::SeqCst)
     }
+}
+
+/// Takes the rest of a refused request's body and drops it, for a while. A
+/// caller that is still sending would find the connection closed otherwise,
+/// and not read the answer.
+pub(super) async fn discard(body: Body) {
+    let mut rest = body.into_data_stream();
+    let mut size = 0;
+    let all = async {
+        while let Ok(Some(Ok(part))) = tokio::time::timeout(DISCARD_PAUSE, rest.next()).await {
+            size += part.len();
+            if size > REPLAY_LIMIT {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(DISCARD_WAIT, all).await;
 }
 
 /// The answer when the caller's body breaks off or stalls.

@@ -914,10 +914,13 @@ tiers = [
 | `ui.enabled` | Whether the [Web UI](#web-ui) is served. Default `false`. |
 | `ui.listen` | The UI's address: loopback only by default, and not on the port of `listen`. `0.0.0.0` or `[::]` also works when `allow_non_loopback = true`. |
 | `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
+| `load.parallel_per_key`, `load.parallel_per_project` | How many requests one key, or all keys of one project together, may have under way; from 1 to 4096. No cap by default. See [Parallel requests](#parallel-requests). |
+| `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. |
 | `chatgpt.issuer` | The issuer a ChatGPT sign-in talks to. Default `https://auth.openai.com`. `http` or `https`, no user name, password, query or fragment; plain `http` only to a loopback host, and there is no `allow_insecure_http` for it. A trailing slash makes no difference. |
 | `base_url` | Where `/p/<id>/<rest>` goes: `<base_url>/<rest>`. `http` or `https`, no credentials, query or fragment. |
 | `wire` | `auto`, `anthropic-messages`, `openai-chat`, `openai-responses` or `opaque`. `auto` reads the path: `/messages`, `/chat/completions`, `/responses`, else `opaque`. It decides how usage is read and the shape of gateway errors. |
 | `auth` | How the account secret is sent: `mirror` (the header the caller used for its key), `bearer`, `x-api-key`, `header:<name>`, `chatgpt` or `none`. |
+| `allow_paths` | What a gateway key may call at this provider; see [Paths a key can reach](#paths-a-key-can-reach). Every path by default. |
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
 | `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body over 32 MB, which is streamed, that includes the whole upload. A reply that keeps coming has no overall deadline. |
@@ -956,6 +959,31 @@ the access token opens the whole ChatGPT account. torii sets `authorization` and
 `chatgpt-account-id`. An account whose kind does not fit the provider's `auth`
 (after a config change) is skipped and listed as `disabled`; reload the old
 config and it serves again.
+
+## Paths a key can reach
+
+An account's secret opens all of a provider's API: also stored files, batches and
+fine-tuning jobs, which may belong to other tools. By default a gateway key that
+may use the provider reaches all of that too, and torii warns of it at start and
+at each `torii reload`. Hold it to what your tools call:
+
+```toml
+[providers.openai]
+base_url = "https://api.openai.com"
+allow_paths = ["inference", "POST v1/audio"]
+```
+
+- `inference` is `POST` to `messages`, `messages/count_tokens`,
+  `chat/completions`, `responses`, `responses/input_tokens` and `embeddings`, and
+  `GET` of `models`: alone, or after a version or `openai`, as in
+  `v1/messages`, `api/v1/chat/completions` or `v1beta/openai/chat/completions`.
+- Any other entry is a path after `/p/<provider>/`, which allows it and what is
+  below it: `v1/audio` allows `v1/audio/speech` but not `v1/audiobooks`. With a
+  method and a space before it, it allows only that method.
+
+Anything else gets 403 before its body is read, and no account is used. A query
+plays no part. There is no warning for a provider with `auth = "none"`, nor for
+one with `auth = "chatgpt"`, which is held to the Codex paths in any case.
 
 ## Readiness and stopping
 
@@ -1128,7 +1156,9 @@ No reply from a provider disables an account. An account is disabled permanently
 only by the operator, or when its stored secret is unusable. Rest periods are
 kept in memory and end at a restart.
 
-A body larger than 32 MB is sent to one account only, with no retry.
+A body larger than 32 MB is sent to one account only, with no retry. So is one
+that comes while the kept bodies of other requests take all of
+`load.body_memory_mb`.
 
 A 401 from a `chatgpt` account may mean the access token was revoked early, so
 the request is sent once more: with a newer sign-in if one has been stored, else
@@ -1369,6 +1399,26 @@ warnings when they apply:
 
 `torii usage` shows how many successful requests had unknown usage.
 
+### Parallel requests
+
+With `[load]` in the config, a key or a project may have only so many requests
+under way:
+
+```toml
+[load]
+parallel_per_key = 64
+parallel_per_project = 128
+```
+
+A request is under way from when its key was accepted to the end of its reply,
+however that comes. One more is answered 429 with `retry-after: 1` and is not
+counted anywhere else. The place is taken before the limits above are checked, so
+the cap also bounds how far requests at the same moment can overshoot them.
+
+`torii reload` applies a new cap to the requests that come next and ends none that
+is under way. Each of several instances counts its own requests, so a key can have
+as many times the cap as there are instances.
+
 ### Stop on uncounted use
 
 By default, `uncounted` is `allow` on each key and project: missing usage or a
@@ -1519,13 +1569,18 @@ database, last):
 - a missing, unknown, disabled or deleted key, or one of a disabled project:
   401. What does not have the form of a gateway key is refused without a look
   at the database, so also while that cannot be reached;
-- a provider that the key or its project does not allow: 403; an unknown
-  provider: 404;
+- a provider that the key or its project does not allow, or a path that the
+  provider's `allow_paths` does not: 403; an unknown provider: 404;
+- more requests at a time than `[load]` allows: 429, with `retry-after: 1`;
 - a reached limit, or a key or project stopped by uncounted use with `refuse`:
   429, with `retry-after` until its window ends;
 - a database that cannot be reached or used, so that a key, a limit or an
   account cannot be read: 503. This can also follow an account that gave no
   reply.
+
+Such an answer is sent at once. When the key was a good one, torii goes on taking
+the body for up to 10 seconds and drops it, so that a caller that is still sending
+gets to read the answer.
 
 After 5 bad keys from one address within 60 seconds, each further one from that
 address waits 1 second for its 401, until 60 seconds pass without one. A valid

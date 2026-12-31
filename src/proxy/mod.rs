@@ -38,7 +38,7 @@ use attempt::{Outbound, forwarded_headers, with_user_agent};
 use body::RequestBody;
 use forward::{filter_response_headers, normalise_rest, upstream_url};
 use limit::{over_limit, too_many};
-pub use load::{Kept, Load, Slot};
+pub use load::Load;
 use record::{Recorder, RequestLog};
 use slowdown::DELAY;
 pub use slowdown::Slowdown;
@@ -191,6 +191,10 @@ pub async fn handle(
     match admitted.await {
         Ok(admitted) => relay(&state, admitted, wire, head, body, log).await,
         Err(answer) => {
+            // For who has a key, not for anyone.
+            if log.key_id.is_some() {
+                tokio::spawn(body::discard(body));
+            }
             let response = answer.into_response(wire);
             log.status = response.status().as_u16();
             response
