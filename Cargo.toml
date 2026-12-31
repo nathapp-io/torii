@@ -35,7 +35,7 @@ socket2 = "0.6.7"
 # Pinned: the store calls `PoolConnection::return_to_pool`, which sqlx hides.
 sqlx = { version = "=0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs-native-roots"] }
 thiserror = "2.0.24"
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "signal", "net", "time", "sync"] }
+tokio = { version = "1.55.0", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "net", "time", "sync"] }
 toml = "1.2.3"
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
