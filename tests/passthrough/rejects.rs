@@ -30,6 +30,23 @@ async fn rejects_missing_or_unknown_key_with_401() {
 }
 
 #[tokio::test]
+async fn a_malformed_key_is_refused_without_the_database() {
+    let (upstream, gateway, _) = setup("").await;
+    let url = gateway.url("/p/prov/models");
+    let rename = "ALTER TABLE gateway_keys RENAME TO gone";
+    gateway.db.execute(rename, rename).await;
+    let formed = format!("torii_{}", "a".repeat(43));
+
+    let malformed = status_and_body(client().get(&url).bearer_auth("torii_nope")).await;
+    let unknown = status_and_body(client().get(&url).bearer_auth(formed)).await;
+
+    assert_eq!(malformed.0, 401);
+    assert_eq!(malformed.1["error"]["type"], "gateway_unauthorized");
+    assert_eq!(unknown.0, 500);
+    assert!(upstream.seen().is_empty());
+}
+
+#[tokio::test]
 async fn rejects_disabled_key_with_401() {
     let (upstream, gateway, key) = setup("").await;
     let url = gateway.url("/p/prov/models");

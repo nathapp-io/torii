@@ -23,7 +23,7 @@ use axum::response::Response;
 use tokio::time::Instant;
 
 use crate::AppState;
-use crate::auth::{KeyHeader, extract_caller_key};
+use crate::auth::{KeyHeader, extract_caller_key, is_gateway_key};
 use crate::config::{AuthStyle, ProviderConfig, WireSetting};
 use crate::pool::session_key;
 use crate::store::{
@@ -233,7 +233,10 @@ async fn authenticate(
     headers: &HeaderMap,
 ) -> Result<(FoundKey, KeyHeader), Refusal> {
     let refused = || Refusal::new(GatewayErrorKind::Unauthorized, "invalid gateway key");
-    let presented = extract_caller_key(headers).ok_or_else(refused)?;
+    // Checked before the database is asked, so that garbage costs no read.
+    let presented = extract_caller_key(headers)
+        .filter(|presented| is_gateway_key(&presented.secret))
+        .ok_or_else(refused)?;
     let found = state
         .store
         .find_key(&presented.secret)

@@ -5,6 +5,8 @@ use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use crate::config::AuthStyle;
 
 const GATEWAY_KEY_PREFIX: &str = "torii_";
+/// The characters after the prefix: 32 random bytes as base64url.
+const GATEWAY_KEY_RANDOM: usize = 43;
 const GATEWAY_HEADER_PREFIX: &str = "x-torii-";
 const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 const X_GOOG_API_KEY: HeaderName = HeaderName::from_static("x-goog-api-key");
@@ -78,6 +80,15 @@ pub fn extract_caller_key(headers: &HeaderMap) -> Option<CallerKey> {
     Some(CallerKey {
         secret: secret.to_string(),
         header,
+    })
+}
+
+/// Whether `text` has the form of a gateway key. What has not is no key, and
+/// need not be looked up.
+pub fn is_gateway_key(text: &str) -> bool {
+    text.strip_prefix(GATEWAY_KEY_PREFIX).is_some_and(|random| {
+        let allowed = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+        random.len() == GATEWAY_KEY_RANDOM && random.bytes().all(allowed)
     })
 }
 
@@ -177,6 +188,23 @@ mod tests {
         let mut map = HeaderMap::new();
         assert_eq!(apply_credential(&mut map, &style, used, "sk-real"), Ok(()));
         map
+    }
+
+    #[test]
+    fn only_text_in_the_form_of_a_key_is_one() {
+        let random = "aZ0-_".repeat(9)[..43].to_string();
+        let cases = [
+            (format!("torii_{random}"), true),
+            (format!("torii_{}", &random[..42]), false),
+            (format!("torii_{random}a"), false),
+            (format!("torii_{}+", &random[..42]), false),
+            (format!("sk-{random}"), false),
+            (random, false),
+            (String::new(), false),
+        ];
+        for (text, is_key) in cases {
+            assert_eq!(is_gateway_key(&text), is_key, "{text}");
+        }
     }
 
     #[test]

@@ -1507,7 +1507,8 @@ database, last):
 - a gateway key in the query string, or in a header that would be forwarded:
   400;
 - a missing, unknown, disabled or deleted key, or one of a disabled project:
-  401;
+  401. What does not have the form of a gateway key is refused without a look
+  at the database, so also while that cannot be reached;
 - a provider that the key or its project does not allow: 403; an unknown
   provider: 404;
 - a reached limit, or a key or project stopped by uncounted use with `refuse`:

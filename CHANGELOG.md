@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- What does not have the form of a gateway key is refused with 401 without a
+  read of the database.
+
 - Keys and projects have an `uncounted` setting, `allow` by default. With
   `torii key uncounted <id> refuse` or `torii project uncounted <name> refuse`,
   a request that cannot count toward a token or cost limit stops further
