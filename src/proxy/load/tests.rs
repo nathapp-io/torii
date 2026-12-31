@@ -1,0 +1,89 @@
+use super::*;
+
+fn capped(key: Option<u32>, project: Option<u32>) -> LoadConfig {
+    LoadConfig {
+        parallel_per_key: key,
+        parallel_per_project: project,
+        body_memory: 100,
+    }
+}
+
+#[test]
+fn a_slot_is_free_again_when_it_is_dropped() {
+    let load = Arc::new(Load::default());
+    let two = capped(Some(2), None);
+    let first = load.enter(1, 9, &two).ok().unwrap();
+    let _second = load.enter(1, 9, &two).ok().unwrap();
+
+    assert_eq!(load.enter(1, 9, &two).err(), Some(Scope::Key(1)));
+    assert!(load.enter(2, 9, &two).is_ok(), "another key has its own");
+    assert_eq!(load.under_way(Scope::Key(1)), 2, "a refusal takes none");
+    drop(first);
+
+    assert!(load.enter(1, 9, &two).is_ok());
+}
+
+#[test]
+fn the_keys_of_a_project_share_its_cap() {
+    let load = Arc::new(Load::default());
+    let two = capped(None, Some(2));
+    let _one = load.enter(1, 9, &two).ok().unwrap();
+    let _other = load.enter(2, 9, &two).ok().unwrap();
+
+    assert_eq!(load.enter(3, 9, &two).err(), Some(Scope::Project(9)));
+    assert!(
+        load.enter(4, 8, &two).is_ok(),
+        "another project has its own"
+    );
+    // The key's own place was not taken by what its project refused.
+    assert_eq!(load.under_way(Scope::Key(3)), 0);
+}
+
+#[test]
+fn a_cap_that_comes_later_counts_what_is_under_way() {
+    let load = Arc::new(Load::default());
+    let slots: Vec<Slot> = (0..3)
+        .map(|_| load.enter(1, 9, &capped(None, None)).ok().unwrap())
+        .collect();
+
+    assert!(load.enter(1, 9, &capped(Some(2), None)).is_err());
+    drop(slots);
+    assert_eq!(load.under_way(Scope::Key(1)), 0);
+    assert_eq!(load.under_way(Scope::Project(9)), 0);
+}
+
+#[test]
+fn memory_is_taken_up_to_the_budget_and_given_back() {
+    let load = Arc::new(Load::default());
+    let mut one = load.kept(100);
+    let mut other = load.kept(100);
+
+    assert!(one.grow(60));
+    assert!(!other.grow(41), "more than is left");
+    assert_eq!(load.body_bytes(), 60, "a refusal takes nothing");
+    assert!(other.grow(40));
+    assert!(!one.grow(u64::MAX));
+    drop(one);
+    assert_eq!(load.body_bytes(), 40);
+    drop(other);
+
+    assert_eq!(load.body_bytes(), 0);
+}
+
+#[test]
+fn many_threads_never_pass_a_cap() {
+    let load = Arc::new(Load::default());
+    let cap = capped(Some(5), None);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..2000 {
+                    let slot = load.enter(1, 9, &cap);
+                    assert!(load.under_way(Scope::Key(1)) <= 5);
+                    drop(slot);
+                }
+            });
+        }
+    });
+    assert_eq!(load.under_way(Scope::Key(1)), 0);
+}

@@ -91,6 +91,8 @@ pub struct AppState {
     pub pool: Arc<Pool>,
     pub http: reqwest::Client,
     pub slowdown: Arc<proxy::Slowdown>,
+    /// What the requests under way take.
+    pub load: Arc<proxy::Load>,
     /// What this instance remembers about ChatGPT sign-ins.
     pub chatgpt: Arc<chatgpt::logins::ChatGptState>,
 }
@@ -319,6 +321,7 @@ async fn start(
         clock,
         http: http_client().context("cannot build the upstream client")?,
         slowdown: Arc::default(),
+        load: Arc::default(),
         chatgpt: Arc::default(),
     };
     let listen = state.config.listen;

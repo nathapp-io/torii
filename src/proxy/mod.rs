@@ -6,6 +6,7 @@ mod body;
 mod caller;
 pub mod forward;
 mod limit;
+mod load;
 mod record;
 mod slowdown;
 pub mod stream;
@@ -36,7 +37,8 @@ pub(crate) use attempt::fits;
 use attempt::{Outbound, forwarded_headers, with_user_agent};
 use body::RequestBody;
 use forward::{filter_response_headers, normalise_rest, upstream_url};
-use limit::over_limit;
+use limit::{over_limit, too_many};
+pub use load::{Kept, Load, Slot};
 use record::{Recorder, RequestLog};
 use slowdown::DELAY;
 pub use slowdown::Slowdown;
@@ -161,8 +163,15 @@ pub async fn handle(
         let rest = rest
             .map_err(|_| Refusal::new(GatewayErrorKind::BadRequest, "the path is not allowed"))?;
         reachable(provider, &head.method, &rest)?;
-        // Before the body is read or an account is touched.
+        // Before the body is read or an account is touched. The place is taken
+        // before the limits are checked, so that it also bounds how far
+        // requests at the same moment can pass them.
         let project_id = project.id;
+        let cap = &state.config.load;
+        match state.load.enter(key.id, project_id, cap) {
+            Ok(slot) => log.slot = Some(slot),
+            Err(scope) => return Err(Answer::Ready(too_many(wire, scope, cap))),
+        }
         if let Some(refused) =
             over_limit(&state, key.id, limits, uncounted_since, project, wire).await?
         {
@@ -323,7 +332,8 @@ async fn relay(
         .and_then(|value| record::tag(value.as_bytes(), KEY_MARKER));
     let declared_length = head.headers.contains_key(header::CONTENT_LENGTH);
     let idle = Duration::from_secs(provider.idle_timeout_secs);
-    let body = match RequestBody::read(body, declared_length, idle).await {
+    let kept = state.load.kept(state.config.load.body_memory);
+    let body = match RequestBody::read(body, declared_length, idle, kept).await {
         Ok(body) => body,
         Err(refusal) => {
             let response = gateway_error(wire, refusal.kind, refusal.message);
@@ -384,17 +394,4 @@ fn respond(reply: reqwest::Response, wire: Wire, recorder: Recorder) -> Response
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::Cause;
-
-    #[test]
-    fn an_unusable_database_refuses_and_any_other_failure_is_the_gateways() {
-        let unavailable = Refusal::from(StoreError::Unavailable(Cause::TimedOut));
-        let failed = Refusal::from(StoreError::Poisoned);
-
-        assert_eq!(unavailable.kind, GatewayErrorKind::StoreUnavailable);
-        assert_eq!(unavailable.message, UNAVAILABLE_MESSAGE);
-        assert_eq!(failed.kind, GatewayErrorKind::Internal);
-    }
-}
+mod tests;

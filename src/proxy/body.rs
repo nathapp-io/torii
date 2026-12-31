@@ -1,5 +1,5 @@
 //! The caller's body: held in memory so it can be sent to another account, or,
-//! past the limit, streamed to one account only.
+//! past the limit or without memory for it, streamed to one account only.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +11,7 @@ use futures_util::{StreamExt, stream};
 use reqwest::RequestBuilder;
 
 use super::Refusal;
+use super::load::Kept;
 use crate::wire::GatewayErrorKind;
 
 /// The largest body kept in memory for another attempt.
@@ -19,12 +20,17 @@ const REPLAY_LIMIT: usize = 33_554_432;
 pub(super) enum RequestBody {
     /// `length` is absent when the caller declared none, so that each attempt
     /// uses the framing the caller used.
-    Replayable { bytes: Bytes, length: Option<u64> },
+    Replayable {
+        bytes: Bytes,
+        length: Option<u64>,
+        kept: Kept,
+    },
     /// Too large to keep: what was already read, then the rest.
     Once {
         read: Vec<Bytes>,
         rest: BodyDataStream,
         length: Option<u64>,
+        kept: Kept,
     },
     /// A request without a body must not gain one.
     Absent,
@@ -51,11 +57,13 @@ pub(super) fn unreadable() -> Refusal {
 }
 
 impl RequestBody {
-    /// Reads the body, up to the limit, waiting at most `idle` for each part.
+    /// Reads the body, up to the limit and as far as `kept` has memory for it,
+    /// waiting at most `idle` for each part.
     pub(super) async fn read(
         body: Body,
         declared_length: bool,
         idle: Duration,
+        mut kept: Kept,
     ) -> Result<RequestBody, Refusal> {
         let length = body.size_hint().exact();
         if length == Some(0) && !declared_length {
@@ -65,22 +73,36 @@ impl RequestBody {
         let oversize = |size: u64| size > REPLAY_LIMIT as u64;
         if length.is_some_and(oversize) {
             let read = Vec::new();
-            return Ok(RequestBody::Once { read, rest, length });
+            return Ok(RequestBody::Once {
+                read,
+                rest,
+                length,
+                kept,
+            });
         }
-        let mut kept = Vec::new();
+        let mut whole = Vec::new();
         while let Some(chunk) = tokio::time::timeout(idle, rest.next())
             .await
             .map_err(|_| unreadable())?
         {
             let chunk = chunk.map_err(|_| unreadable())?;
-            if kept.len() + chunk.len() > REPLAY_LIMIT {
-                let read = vec![Bytes::from(kept), chunk];
-                return Ok(RequestBody::Once { read, rest, length });
+            if whole.len() + chunk.len() > REPLAY_LIMIT || !kept.grow(chunk.len() as u64) {
+                let read = [Bytes::from(whole), chunk];
+                return Ok(RequestBody::Once {
+                    read: read.into_iter().filter(|part| !part.is_empty()).collect(),
+                    rest,
+                    length,
+                    kept,
+                });
             }
-            kept.extend_from_slice(&chunk);
+            whole.extend_from_slice(&chunk);
         }
-        let bytes = Bytes::from(kept);
-        Ok(RequestBody::Replayable { bytes, length })
+        let bytes = Bytes::from(whole);
+        Ok(RequestBody::Replayable {
+            bytes,
+            length,
+            kept,
+        })
     }
 
     /// Whether the body can go to the same account a second time.
@@ -99,16 +121,38 @@ impl RequestBody {
                 *self = RequestBody::Absent;
                 (request, None)
             }
-            RequestBody::Replayable { bytes, length } => {
+            RequestBody::Replayable {
+                bytes,
+                length,
+                kept,
+            } => {
                 *self = RequestBody::Replayable {
                     bytes: bytes.clone(),
                     length,
+                    kept,
                 };
                 (replay(request, bytes, length), None)
             }
-            RequestBody::Once { read, rest, length } => {
+            RequestBody::Once {
+                read,
+                rest,
+                length,
+                kept,
+            } => {
                 let failed = Arc::new(AtomicBool::new(false));
-                let request = stream_once(request, read, rest, length, failed.clone());
+                let noted = failed.clone();
+                let whole =
+                    stream::iter(read.into_iter().map(Ok))
+                        .chain(rest)
+                        .inspect(move |part| {
+                            // Until all is sent, for what was read before.
+                            let _kept = &kept;
+                            if part.is_err() {
+                                noted.store(true, Ordering::SeqCst);
+                            }
+                        });
+                let body = reqwest::Body::wrap_stream(whole);
+                let request = framed(request, length).body(body);
                 (request, Some(Streamed { failed }))
             }
             RequestBody::Spent => (request, None),
@@ -134,22 +178,4 @@ fn replay(request: RequestBuilder, bytes: Bytes, length: Option<u64>) -> Request
             request.body(reqwest::Body::wrap_stream(whole))
         }
     }
-}
-
-/// Streams what was read and then the rest, noting in `failed` a broken body.
-fn stream_once(
-    request: RequestBuilder,
-    read: Vec<Bytes>,
-    rest: BodyDataStream,
-    length: Option<u64>,
-    failed: Arc<AtomicBool>,
-) -> RequestBuilder {
-    let whole = stream::iter(read.into_iter().map(Ok))
-        .chain(rest)
-        .inspect(move |part| {
-            if part.is_err() {
-                failed.store(true, Ordering::SeqCst);
-            }
-        });
-    framed(request, length).body(reqwest::Body::wrap_stream(whole))
 }

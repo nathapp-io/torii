@@ -8,6 +8,7 @@ use axum::http::{Method, StatusCode};
 use tokio::time::Instant;
 
 use super::RequestMeta;
+use super::load::Slot;
 use super::stream::Finished;
 use crate::AppState;
 use crate::store::{LedgerRow, cost};
@@ -34,6 +35,8 @@ pub(super) struct RequestLog {
     pub(super) status: u16,
     /// How many accounts the request was sent to.
     attempts: u32,
+    /// Here, as this lives as long as the request: to the end of the reply.
+    pub(super) slot: Option<Slot>,
 }
 
 impl RequestLog {
@@ -52,6 +55,7 @@ impl RequestLog {
             wire,
             status: CALLER_GONE,
             attempts: 0,
+            slot: None,
         }
     }
 
