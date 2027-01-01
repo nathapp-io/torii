@@ -43,7 +43,7 @@ use authenticate::{Denied, authenticate, slow_down};
 use body::RequestBody;
 use forward::{filter_response_headers, normalise_rest, upstream_url};
 use limit::{over_limit, too_many};
-pub use load::Load;
+pub use load::{Kept, Load};
 use reach::reachable;
 use record::{Recorder, RequestLog};
 pub use slowdown::Slowdown;
@@ -352,9 +352,10 @@ async fn relay(
         headers: with_user_agent(provider, headers),
         session: session_key(&head.headers),
     };
+    let key_id = caller.key.id;
     // From here on the request is recorded, however it ends.
     let meta = RequestMeta {
-        key_id: caller.key.id,
+        key_id,
         project_id: caller.project_id,
         tag,
         provider: provider.id.clone(),
@@ -365,7 +366,11 @@ async fn relay(
     match checked::run(state, &outbound, body, recorder.attempts()).await {
         Ok((reply, account_id)) => {
             recorder.answered(account_id, reply.status());
-            respond(reply, wire, recorder)
+            let load = &state.config.load;
+            let kept = state
+                .load
+                .for_reply(key_id, load.reply_memory(), load.reply_share());
+            respond(reply, wire, recorder, kept)
         }
         Err(refusal) => {
             let response = gateway_error(wire, refusal.kind, refusal.message);
@@ -376,7 +381,7 @@ async fn relay(
 }
 
 /// The reply's status and headers as received, and its body relayed.
-fn respond(reply: reqwest::Response, wire: Wire, recorder: Recorder) -> Response {
+fn respond(reply: reqwest::Response, wire: Wire, recorder: Recorder, kept: Kept) -> Response {
     let status = reply.status();
     let mut headers = reply.headers().clone();
     let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
@@ -384,7 +389,8 @@ fn respond(reply: reqwest::Response, wire: Wire, recorder: Recorder) -> Response
         wire,
         text(header::CONTENT_TYPE),
         text(header::CONTENT_ENCODING),
-    );
+    )
+    .within(kept);
     filter_response_headers(&mut headers);
     let body = tee_body(reply, tap, move |finished: Finished| {
         recorder.ended(finished);

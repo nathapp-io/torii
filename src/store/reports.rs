@@ -9,6 +9,9 @@ use super::ledger::millis;
 use super::{Backend, GroupBy, KeyUse, ReportRow, Step, StepRow, Store, StoreError};
 
 pub(super) const AT_ONCE: usize = 2;
+/// How many tags or models of a history have rows of their own. Callers choose
+/// the first and providers the second, so there may be any number of either.
+pub(super) const MOST_GROUPS: u32 = 200;
 /// How long a report waits for its turn. The CLI waits longer than this and
 /// the report together.
 pub(crate) const TURN_WAIT: Duration = Duration::from_secs(20);
@@ -35,7 +38,8 @@ impl Store {
 
     /// `report` split by `step`, ordered by group name and then time. Steps
     /// without a request are left out. Of the keys that are in `project` now,
-    /// deleted ones included, when it is given.
+    /// deleted ones included, when it is given. All but the `MOST_GROUPS` most
+    /// used tags or models are one group, whose name is empty.
     pub async fn history(
         &self,
         by: GroupBy,

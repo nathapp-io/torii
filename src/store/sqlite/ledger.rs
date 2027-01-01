@@ -5,7 +5,7 @@ use rusqlite::{Connection, Row, TransactionBehavior, params};
 
 use super::Sqlite;
 use super::uncounted::UNCOUNTED;
-use crate::store::ledger::{integer, millis};
+use crate::store::ledger::{integer, millis, most_used};
 use crate::store::queue::Queued;
 use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, Uncounted};
 
@@ -125,6 +125,10 @@ impl Sqlite {
              GROUP BY {key}{split}
              ORDER BY name, step"
         );
+        let sql = match step.is_some() && by.is_unbounded() {
+            true => most_used(&sql, ""),
+            false => sql,
+        };
         self.run(move |conn| {
             let mut statement = conn.prepare(&sql)?;
             let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {

@@ -377,3 +377,45 @@ async fn a_history_has_every_grouping_of_a_report() {
         assert_eq!(split.len(), groups, "{by:?}");
     }
 }
+
+/// Callers choose tags and providers name models, so there may be any number.
+#[tokio::test]
+async fn a_history_sums_up_all_but_the_most_used_tags_and_models() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let key = key_in(&store, "default", "a").await;
+    let day = Duration::from_secs(86_400);
+    for n in 0..MOST_GROUPS + 3 {
+        // The last three are used once, and one of them on another day.
+        for at in 0..if n < MOST_GROUPS { 2 } else { 1 } {
+            let name = (n > 0).then(|| format!("n{n:04}"));
+            store.record(LedgerRow {
+                at: UNIX_EPOCH + day * u32::from(at == 1 || n == MOST_GROUPS),
+                tag: name.clone(),
+                model: name,
+                ..used(key, Some(0.5))
+            });
+        }
+    }
+    assert!(store.flush(Duration::from_secs(30)).await);
+
+    for by in [GroupBy::Tag, GroupBy::Model] {
+        let rows = store
+            .history(by, UNIX_EPOCH, Step::Day, None)
+            .await
+            .unwrap();
+
+        let (rest, own): (Vec<_>, Vec<_>) = rows.iter().partition(|one| one.row.group.is_empty());
+        let rest: Vec<_> = rest
+            .iter()
+            .map(|one| (one.start, one.row.totals.requests, one.row.totals.cost_usd))
+            .collect();
+        assert_eq!(rest, [(UNIX_EPOCH, 2, 1.0), (UNIX_EPOCH + day, 1, 0.5)]);
+        assert_eq!(own.len(), 2 * MOST_GROUPS as usize);
+        // Having none counts as one of them.
+        assert_eq!(own[0].row.group, "-");
+        // The whole list is there for the command.
+        let all = store.report(by, UNIX_EPOCH).await.unwrap();
+        assert_eq!(all.len(), MOST_GROUPS as usize + 3);
+    }
+}

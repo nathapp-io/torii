@@ -121,9 +121,10 @@ spec:
               memory: 128Mi
             limits:
               cpu: "2"
-              # Twice what the kept request bodies may take, 512 MB unless
-              # `load.body_memory_mb` says otherwise: change both together.
-              memory: 1024Mi
+              # The kept request bodies may take 512 MB unless
+              # `load.body_memory_mb` says otherwise, replies half as much
+              # again, and as much is left for all else: change both together.
+              memory: 1280Mi
           volumeMounts:
             - name: config
               mountPath: /etc/torii/config

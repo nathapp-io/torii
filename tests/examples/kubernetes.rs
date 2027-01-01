@@ -96,7 +96,7 @@ fn kubernetes_example_holds_the_five_objects_and_no_secret() {
 
 /// The pod must not be ended for memory that its config lets it use.
 #[test]
-fn kubernetes_example_has_room_for_the_request_bodies_it_keeps() {
+fn kubernetes_example_has_room_for_the_bodies_and_replies_it_keeps() {
     let yaml = example();
     let config = Config::parse(&config_text()).unwrap();
 
@@ -105,7 +105,7 @@ fn kubernetes_example_has_room_for_the_request_bodies_it_keeps() {
     let mebibytes: u64 = memory.split("Mi").next().unwrap().parse().unwrap();
 
     assert!(
-        mebibytes << 20 >= config.load.body_memory + (256 << 20),
+        mebibytes << 20 >= config.load.body_memory + config.load.reply_memory() + (512 << 20),
         "{mebibytes} Mi"
     );
     assert!(yaml.contains("automountServiceAccountToken: false"));

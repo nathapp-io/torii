@@ -174,3 +174,31 @@ fn a_full_port_is_said_once_a_minute() {
     assert!(!full.say(start + Duration::from_secs(59)));
     assert!(full.say(start + Duration::from_secs(60)));
 }
+
+/// A caller needs no key to send one, and could hold its memory for as long as
+/// a head may take.
+#[tokio::test]
+async fn a_head_that_is_too_large_is_refused_before_its_end() {
+    let (address, _stop) = port(8, NEVER, NEVER).await;
+    let head = |bytes: usize| {
+        let line = format!("x-filler: {}\r\n", "y".repeat(4000));
+        format!(
+            "GET / HTTP/1.1\r\nhost: localhost\r\n{}",
+            line.repeat(bytes / line.len())
+        )
+    };
+    let mut large = TcpStream::connect(address).await.unwrap();
+    large.write_all(head(40_000).as_bytes()).await.unwrap();
+    large.write_all(b"\r\n").await.unwrap();
+    reply(&mut large).await;
+
+    let mut endless = TcpStream::connect(address).await.unwrap();
+    // The port may close before it has taken all of it.
+    let _ = endless.write_all(head(200_000).as_bytes()).await;
+
+    let mut said = Vec::new();
+    let read = tokio::time::timeout(PATIENCE, endless.read_to_end(&mut said)).await;
+    let read = read.expect("it waits for the end of the head");
+    let said = String::from_utf8_lossy(&said);
+    assert!(read.is_err() || said.starts_with("HTTP/1.1 431"), "{said}");
+}

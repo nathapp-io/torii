@@ -22,6 +22,11 @@ use unread::Unread;
 /// How often at most a full port is logged.
 const SAID_EVERY: Duration = Duration::from_secs(60);
 
+/// The most that is kept of a request's head before it ends, and of a body at a
+/// time. Far more than clients send, as anybody who reaches the port can have
+/// this much kept on every connection.
+const HEAD_BYTES: usize = 64 * 1024;
+
 /// What holds the connections of a port that whoever can reach it may fill.
 #[derive(Clone, Copy)]
 pub(crate) struct Bounds {
@@ -177,7 +182,8 @@ async fn connection(
     if let Some(bounds) = bounds {
         builder
             .timer(TokioTimer::new())
-            .header_read_timeout(bounds.head);
+            .header_read_timeout(bounds.head)
+            .max_buf_size(HEAD_BYTES);
     }
     let io = Unread::new(io, bounds.map(|bounds| bounds.unread));
     let mut served = pin!(builder.serve_connection(TokioIo::new(io), service));

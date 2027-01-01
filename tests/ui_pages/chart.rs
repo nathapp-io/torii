@@ -176,3 +176,26 @@ async fn only_the_most_used_rows_have_a_trend() {
         "{body}"
     );
 }
+
+/// A caller may send any number of tags, and the page has to stay one that a
+/// browser shows.
+#[tokio::test]
+async fn beyond_the_most_used_ones_tags_share_a_row() {
+    let browser = Browser::open().await;
+    let key = browser.key("default", "one-dev", &[]).await;
+    for tag in 0..205 {
+        let mut row = browser.row(key, Duration::ZERO);
+        row.tag = Some(format!("tag-{tag:03}"));
+        browser.record(if tag < 200 { 2 } else { 1 }, row).await;
+    }
+
+    let body = browser.page("usage?by=tag").await;
+
+    assert_eq!(body.matches("scope=\"row\">tag-").count(), 200);
+    assert!(row_of(&body, "all").starts_with("all others 5"), "{body}");
+    // Also though others have fewer requests than they have together.
+    let others = body.find("all others").unwrap();
+    assert!(body.rfind("scope=\"row\">tag-").unwrap() < others);
+    assert!(body.contains("Only the 200 most used have a row of their own."));
+    assert!(row_of(&body, "Total").starts_with("Total 405"), "{body}");
+}

@@ -3,14 +3,14 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use common::{Canned, FakeUpstream, TestGateway};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use torii::limits::parse_rule;
-use torii::store::Scope;
+use torii::store::{GroupBy, ReportRow, Scope};
 
 const MESSAGES: &str = "/p/prov/v1/messages";
 
@@ -270,4 +270,38 @@ async fn a_refusal_reaches_a_caller_that_is_still_sending() {
         assert!(reply.starts_with(line), "{path}: {reply}");
     }
     assert_eq!(gateway.state.load.body_bytes(), 0, "nothing of it is kept");
+}
+
+#[tokio::test]
+async fn a_reply_that_finds_no_memory_arrives_whole_and_its_use_is_unknown() {
+    let (upstream, gateway, key) = setup("body_memory_mb = 32").await;
+    let usage = r#"{"model":"m","usage":{"input_tokens":3,"output_tokens":4}}"#;
+    // More than a reply may take without room for it.
+    let text = format!("{}{usage}", " ".repeat(1 << 17));
+    let json = [("content-type", "application/json")];
+    let limit = 16 << 20;
+
+    for (taken, tokens) in [(0, 7), (limit, 0)] {
+        let mut others = gateway.state.load.for_reply(-1, limit, limit);
+        assert!(others.grow(taken));
+        let chunks = vec![text.as_bytes().to_vec()];
+        upstream.enqueue(Canned::new(200, &json, chunks));
+        let before = gateway
+            .store
+            .report(GroupBy::Key, UNIX_EPOCH)
+            .await
+            .unwrap();
+
+        let reply = post(&gateway, &key, MESSAGES).body("{}").send().await;
+
+        assert_eq!(reply.unwrap().text().await.unwrap(), text);
+        let after = gateway
+            .store
+            .report(GroupBy::Key, UNIX_EPOCH)
+            .await
+            .unwrap();
+        let sum = |rows: &[ReportRow]| rows.iter().map(|row| row.totals.tokens).sum::<u64>();
+        assert_eq!(sum(&after) - sum(&before), tokens);
+    }
+    assert_eq!(gateway.state.load.reply_bytes(), 0);
 }

@@ -727,10 +727,10 @@ Before you apply it, fit two things to your cluster:
   addresses. A provider or a database on another port is not reached until you add
   it. Name your callers' and your database's place there too. The policy does
   nothing in a cluster whose network plugin does not enforce policies.
-- **The limits.** A pod may take 1024 MiB of memory and 2 CPUs. Request bodies that
-  are kept for another attempt may take 512 MB of it. If you raise
-  `load.body_memory_mb`, raise the memory limit by as much, or the pod is killed
-  with the streams it has.
+- **The limits.** A pod may take 1280 MiB of memory and 2 CPUs. Request bodies that
+  are kept for another attempt may take 512 MB of it, and replies whose usage is
+  read 256 MB, beside the first 64 KB of each. If you raise `load.body_memory_mb`, raise the memory limit by one
+  and a half times as much, or the pod is killed with the streams it has.
 
 **The operator adds TLS in front, a PostgreSQL server and backups.** The
 example speaks plain HTTP to its callers. It reaches a database on another
@@ -1060,7 +1060,7 @@ tiers = [
 | `alerts.command` | The program that is told what needs you: a list with its absolute path and then its arguments. None by default. See [Alerts](#alerts). |
 | `alerts.limit_percent` | How full a limit is when it is first told of; from 1 to 99, by default 80. |
 | `load.parallel_per_key`, `load.parallel_per_project` | How many requests one key, or all keys of one project together, may have under way; from 1 to 4096. No cap by default. See [Parallel requests](#parallel-requests). |
-| `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. |
+| `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. Replies that are not streamed may take half as much again while their usage is read, beside the first 64 KB of each. |
 | `metrics.listen` | The address of the port for a collector, `127.0.0.1:8062` by default. Without a `[metrics]` table there is no such port (see [Metrics](#metrics)). A change needs a restart. |
 | `metrics.allow_non_loopback` | `true` allows an address that other machines reach. |
 | `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
@@ -1338,6 +1338,9 @@ kept in memory and end at a restart.
 A body larger than 32 MB is sent to one account only, with no retry. So is one
 that comes while the kept bodies of other requests take all of
 `load.body_memory_mb`.
+
+The headers of a request may take about 64 KB. More are answered with 431 and the
+connection is closed.
 
 A 401 from a `chatgpt` account may mean the access token was revoked early, so
 the request is sent once more: with a newer sign-in if one has been stored, else
@@ -1628,6 +1631,14 @@ warnings when they apply:
 - `provider <id> has no prices configured, so its usage will not count toward a
   cost limit, except for replies that say what was billed`
 
+A reply that is not streamed is read for its usage while it is no larger than 8 MB. One
+over 64 KB also needs memory, of which all replies together may take half of
+`load.body_memory_mb`, and those to one key a quarter of that, but at least 8 MB. Without
+it the reply arrives all the same, but its usage is not known. The log says so at most once
+a minute, and names one key whose reply found none. So a caller that takes many large
+replies slowly can leave some of its own uncounted, and one with several keys those of
+others too. `uncounted refuse` stops a key at such a reply.
+
 `torii usage` shows in `UNKNOWN_USAGE`, and the web UI under "No usage reported", how
 many requests may cost money but reported no tokens, such as speech or a stream that
 did not say. Token limits miss them, and so do cost limits unless the reply named its
@@ -1781,7 +1792,7 @@ of `127.0.0.1` and sign in again.
 | All projects | the requests, refusals and cost of today, and the accounts that are ready; what needs attention, such as reached limits, uncounted stops, expired and unused keys, many unknown keys and accounts that cannot be used; each project with its keys, requests today and shared limits; makes a project |
 | A project | its shared limits, keys, uncounted setting and stops with recovery commands, and usage by model; edits, disables, enables and deletes it; makes, edits, replaces, disables, enables and deletes keys |
 | Accounts | each account's state and use today; orders, disables, enables and deletes them |
-| Usage | a chart of requests, tokens or cost, and totals, for 24 hours, 7 or 30 days, by project, key, provider, account, model or tag |
+| Usage | a chart of requests, tokens or cost, and totals, for 24 hours, 7 or 30 days, by project, key, provider, account, model or tag. Of models and tags the 200 most used have a row each, and the others one together; `torii usage` lists all |
 
 The `#5` beside a key or an account is the id that commands take. A limit reads
 `unknown of $5` when requests were made and none of them could be counted toward

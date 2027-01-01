@@ -10,13 +10,17 @@ pub mod sse;
 
 use serde_json::Value;
 
+use crate::proxy::Kept;
 use crate::wire::Wire;
 use sse::SseSplitter;
 
 /// Some programs put it before text in UTF-8, where it means nothing.
 const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 /// The largest non-streamed reply that is read.
-const MAX_BODY_BYTES: usize = 8_388_608;
+pub(crate) const MAX_BODY_BYTES: usize = 8_388_608;
+/// What a reply may take of it whether or not there is memory left, so that only
+/// the use of large ones can go unread.
+const UNCOUNTED_BYTES: usize = 65_536;
 
 /// What a reply reported. `input` counts only tokens not read from cache.
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -47,6 +51,8 @@ pub struct UsageTap {
     mark: Option<usize>,
     reader: Reader,
     usage: Usage,
+    /// What the memory of a body is taken from; without it only its size counts.
+    kept: Option<Kept>,
 }
 
 impl UsageTap {
@@ -72,6 +78,15 @@ impl UsageTap {
             mark: Some(0),
             reader: reader.unwrap_or(|_, _| {}),
             usage: Usage::default(),
+            kept: None,
+        }
+    }
+
+    /// Has what is kept of the reply take its memory from `kept`.
+    pub fn within(self, kept: Kept) -> UsageTap {
+        UsageTap {
+            kept: Some(kept),
+            ..self
         }
     }
 
@@ -97,10 +112,12 @@ impl UsageTap {
                     }
                 }
             }
-            Source::Body(body) if body.len() + chunk.len() <= MAX_BODY_BYTES => {
-                body.extend_from_slice(chunk);
+            Source::Body(body) => {
+                if !keep(body, chunk, &mut self.kept) {
+                    self.source = Source::Unread;
+                    self.kept = None;
+                }
             }
-            Source::Body(_) => self.source = Source::Unread,
             Source::Unnamed | Source::Unread => {}
         }
     }
@@ -135,6 +152,29 @@ impl UsageTap {
         }
         chunk
     }
+}
+
+/// Adds `chunk` to what is kept of a body, unless that is too much. What is
+/// taken is the room it has, which grows by more than is needed at once.
+fn keep(body: &mut Vec<u8>, chunk: &[u8], kept: &mut Option<Kept>) -> bool {
+    let needed = body.len() + chunk.len();
+    if needed > MAX_BODY_BYTES {
+        return false;
+    }
+    if needed > body.capacity() {
+        let room = match body.is_empty() {
+            true => needed,
+            false => needed.max(2 * body.capacity()).min(MAX_BODY_BYTES),
+        };
+        let counted = |room: usize| room.saturating_sub(UNCOUNTED_BYTES);
+        let more = (counted(room) - counted(body.capacity())) as u64;
+        if more > 0 && kept.as_mut().is_some_and(|kept| !kept.grow(more)) {
+            return false;
+        }
+        body.reserve_exact(room - body.len());
+    }
+    body.extend_from_slice(chunk);
+    true
 }
 
 fn is_event_stream(content_type: &str) -> bool {
