@@ -247,8 +247,12 @@ docker exec "$name" grep -q '127.0.0.1' /var/lib/torii-a/told ||
 docker exec "$name" grep -q '{' /var/lib/torii-a/told || fail "the alert command was given no alert"
 docker exec "$name" sh -c \
     'printf "\n[providers.later]\nbase_url = \"http://127.0.0.1:8800\"\n" >> /etc/torii/a.toml'
-docker exec "$name" env TORII_HOME=/var/lib/torii-a /usr/local/bin/torii reload 2>&1 |
-    grep -q '^added: later$' || fail "a reload inside the unit did not take the new provider"
+# Kept first: `grep -q` stops reading at its match, and a command that has more to
+# say then fails.
+said=$(docker exec "$name" env TORII_HOME=/var/lib/torii-a /usr/local/bin/torii reload 2>&1) ||
+    fail "a reload inside the unit failed: $said"
+grep -q '^added: later$' <<< "$said" ||
+    fail "a reload inside the unit did not take the new provider: $said"
 echo "test-systemd: the unit is locked down, and alerts and a reload work in it"
 
 # --- replace both instances while requests and a long stream run -----------
