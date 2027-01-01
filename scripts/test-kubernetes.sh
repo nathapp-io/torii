@@ -174,6 +174,8 @@ config = config.replace("wait_secs = 10", "wait_secs = 2", 1)
 config = (
     config.rstrip("\n")
     + '\n\n[providers.fake]\nbase_url = "http://fake:8800"\nallow_insecure_http = true\n'
+    # Reached by the client, but not one of the ports the example opens.
+    + '\n[providers.closed]\nbase_url = "http://fake:8801"\nallow_insecure_http = true\n'
 )
 indented = "".join(
     "    " + line if line.strip() else line for line in config.splitlines(keepends=True)
@@ -189,6 +191,14 @@ plaintext = """\
               value: "true"
 """
 out = out.replace(probe, plaintext + probe)
+# The fake provider is not on the port that providers are on.
+https = """\
+    - to:
+        - ipBlock:
+"""
+if out.count(https) != 1:
+    sys.exit("the example has not one rule for the providers")
+out = out.replace(https, "    - ports:\n        - port: 8800\n" + https)
 sys.stdout.write(out)
 PY
 
@@ -256,6 +266,20 @@ spec:
         - name: examples
           mountPath: /examples
           readOnly: true
+    - name: closed
+      image: python:3-alpine
+      command: ["python3", "/examples/provider.py"]
+      env:
+        - name: PORT
+          value: "8801"
+      readinessProbe:
+        tcpSocket:
+          port: 8801
+        periodSeconds: 1
+      volumeMounts:
+        - name: examples
+          mountPath: /examples
+          readOnly: true
   volumes:
     - name: examples
       configMap:
@@ -269,8 +293,12 @@ spec:
   selector:
     app: fake
   ports:
-    - port: 8800
+    - name: open
+      port: 8800
       targetPort: 8800
+    - name: closed
+      port: 8801
+      targetPort: 8801
 ---
 apiVersion: v1
 kind: Pod
@@ -344,6 +372,22 @@ wait_until 60 service_answered || {
     fail "the Service did not answer 200"
 }
 echo "test-kubernetes: both pods are ready and the Service answered 200"
+
+# --- a pod holds no token of the cluster, and reaches only what it needs ----
+
+for pod in $(ready_pods); do
+    volumes=$(kube get pod "$pod" -o jsonpath='{.spec.volumes[*].name}')
+    case "$volumes" in
+    *kube-api-access*) fail "$pod holds a token for the cluster's API" ;;
+    esac
+done
+printf 'sk-closed\n' | kube exec -i "$pod" -- torii account add closed steady >/dev/null ||
+    fail "cannot add the account of the closed provider"
+code=$(status "http://fake:8801" POST /v1/models none)
+[ "$code" = 200 ] || fail "the closed port was answered $code to the client, not 200"
+code=$(status "http://torii:8060" POST /p/closed/v1/models "$key")
+[ "$code" = 502 ] || fail "torii was answered on a port that its network policy closes: $code"
+echo "test-kubernetes: the pods hold no token and reach no port that is not open to them"
 
 # --- AC-2 and AC-3: a rolling update to a second tag while steady.py runs ---
 

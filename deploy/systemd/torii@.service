@@ -29,10 +29,36 @@ TimeoutStopSec=3700
 # default, 1024, would allow only 256. `maxconn` in haproxy.cfg limits what
 # comes through the proxy, 1024 for both instances together.
 LimitNOFILE=16384
+# What torii has in memory are secrets, and the files it makes are its own.
+LimitCORE=0
+UMask=0077
+# It needs the network, its home and nothing else of the machine. All of this
+# holds for the command of `[alerts]` too: one that makes code while it runs,
+# as Node.js does, needs MemoryDenyWriteExecute taken out.
 NoNewPrivileges=true
+CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectHostname=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+PrivateDevices=true
 PrivateTmp=true
+RemoveIPC=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+# Anything else is refused, rather than ending torii with its streams.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

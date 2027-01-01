@@ -21,8 +21,19 @@ fn seal_round_trips_and_differs_each_time() {
     let b = k.seal(b"sk-real");
 
     assert_ne!(a, b);
-    assert_eq!(k.open(&a).unwrap(), b"sk-real");
-    assert_eq!(k.open(&b).unwrap(), b"sk-real");
+    assert_eq!(*k.open(&a).unwrap(), b"sk-real");
+    assert_eq!(*k.open(&b).unwrap(), b"sk-real");
+}
+
+#[test]
+fn the_key_and_what_it_opens_are_wiped_when_dropped() {
+    fn wiped<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+    let tmp = TempDir::new().unwrap();
+    let k = key_in(&tmp);
+
+    wiped(&*k.0);
+    wiped(&k.cipher());
+    wiped(&k.open(&k.seal(b"sk-real")).unwrap());
 }
 
 #[test]
@@ -50,7 +61,7 @@ fn key_file_is_0600_and_reused() {
         .mode();
 
     assert_eq!(mode & 0o777, 0o600);
-    assert_eq!(key_in(&tmp).open(&sealed).unwrap(), b"sk-real");
+    assert_eq!(*key_in(&tmp).open(&sealed).unwrap(), b"sk-real");
 }
 
 #[test]
@@ -87,8 +98,8 @@ fn read(content: &[u8]) -> Result<MasterKey, SecretError> {
 fn key_file_may_be_raw_or_base64() {
     // Raw bytes that are also valid text, and as base64 another length.
     for raw in [[0xa7; 32], *b"abcdefghijklmnopqrstuvwxyzABCDEF"] {
-        let sealed = MasterKey(raw).seal(b"sk-real");
-        let text = MasterKey(raw).to_base64();
+        let sealed = MasterKey::copied_from(&raw).unwrap().seal(b"sk-real");
+        let text = MasterKey::copied_from(&raw).unwrap().to_base64();
         assert_eq!(text.len(), 44);
         let lines = format!("{text}\n");
         let windows = format!("  {text}\r\n");
@@ -100,7 +111,7 @@ fn key_file_may_be_raw_or_base64() {
             windows.as_bytes(),
         ] {
             let key = read(content).unwrap();
-            assert_eq!(key.open(&sealed).unwrap(), b"sk-real");
+            assert_eq!(*key.open(&sealed).unwrap(), b"sk-real");
         }
     }
 }
@@ -173,14 +184,14 @@ fn a_symbolic_link_to_a_key_file_is_followed() {
 
     let key = MasterKey::load(&link).unwrap();
 
-    assert_eq!(key.open(&sealed).unwrap(), b"sk-real");
+    assert_eq!(*key.open(&sealed).unwrap(), b"sk-real");
 }
 
 #[test]
 fn a_key_given_in_place_of_its_path_is_not_shown() {
     // Its base64 is full of "/", as a path is.
     for raw in [[0xff; 32], [7; 32]] {
-        let text = MasterKey(raw).to_base64();
+        let text = MasterKey::copied_from(&raw).unwrap().to_base64();
 
         let bare = text.trim_end_matches('=').to_string();
         let url_safe = URL_SAFE.encode(raw);
@@ -207,7 +218,7 @@ fn a_key_given_in_place_of_its_path_is_not_shown() {
 #[test]
 fn url_safe_and_broken_up_base64_are_a_format_error() {
     let raw = [0xfb; 32];
-    let text = MasterKey(raw).to_base64();
+    let text = MasterKey::copied_from(&raw).unwrap().to_base64();
     let url_safe = URL_SAFE.encode(raw);
     assert_ne!(text, url_safe);
     let spaced = format!("{} {}", &text[..22], &text[22..]);

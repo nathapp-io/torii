@@ -11,6 +11,7 @@ pub mod chatgpt;
 pub mod cli;
 pub mod clock;
 pub mod config;
+pub mod core_dumps;
 mod cost;
 pub mod limits;
 pub mod live;

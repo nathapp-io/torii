@@ -1,6 +1,7 @@
 //! The caller's gateway key and the provider credential that replaces it.
 
 use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use zeroize::Zeroizing;
 
 use crate::config::AuthStyle;
 
@@ -128,7 +129,7 @@ pub fn apply_credential(
         AuthStyle::None => return Ok(()),
     };
     match header {
-        KeyHeader::Bearer => insert_sensitive(headers, header.name(), &format!("Bearer {secret}")),
+        KeyHeader::Bearer => insert_sensitive(headers, header.name(), &bearer(secret)),
         KeyHeader::XApiKey | KeyHeader::XGoogApiKey => {
             insert_sensitive(headers, header.name(), secret)
         }
@@ -143,7 +144,7 @@ pub fn apply_chatgpt(
     access_token: &str,
     account_id: &str,
 ) -> Result<(), CredentialError> {
-    let mut bearer = HeaderValue::from_str(&format!("Bearer {access_token}"))
+    let mut bearer = HeaderValue::from_str(&bearer(access_token))
         .map_err(|_| CredentialError::UnusableSecret)?;
     let mut account =
         HeaderValue::from_str(account_id).map_err(|_| CredentialError::UnusableSecret)?;
@@ -152,6 +153,11 @@ pub fn apply_chatgpt(
     headers.insert(AUTHORIZATION, bearer);
     headers.insert(CHATGPT_ACCOUNT_ID, account);
     Ok(())
+}
+
+/// The header's own copy cannot be wiped; this one is.
+fn bearer(secret: &str) -> Zeroizing<String> {
+    Zeroizing::new(["Bearer ", secret].concat())
 }
 
 fn insert_sensitive(

@@ -37,7 +37,7 @@ fn new_key(path: &Path) -> MasterKey {
 }
 
 fn opens(key: &MasterKey, check: &[u8]) -> bool {
-    key.open(check).is_ok_and(|plain| plain == CHECK)
+    key.open(check).is_ok_and(|plain| *plain == CHECK)
 }
 
 async fn stored(store: &Store) -> Option<Vec<u8>> {

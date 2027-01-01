@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use axum::extract::{Path, State};
 use axum::response::Json;
+use zeroize::Zeroizing;
 
 use super::{
     AccountInfo, ApiError, BY_CLI, Done, Input, NewAccount, NewOrder, NewSecret, check_name,
@@ -79,7 +80,7 @@ pub(super) async fn replace(
 pub(crate) async fn replace_secret(
     state: &AppState,
     id: i64,
-    secret: String,
+    secret: Zeroizing<String>,
     by: &'static str,
 ) -> Result<(), ApiError> {
     check_secret(&secret)?;

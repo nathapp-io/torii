@@ -104,7 +104,7 @@ pub(super) async fn test(
     let secret = state.master.open(&sealed).ok();
     let secret = secret.ok_or_else(|| ApiError::conflict(UNREADABLE))?;
     let (headers, sent_in) =
-        headers(provider, secret).ok_or_else(|| ApiError::conflict(UNUSABLE))?;
+        headers(provider, &secret).ok_or_else(|| ApiError::conflict(UNUSABLE))?;
 
     let request = state
         .http
@@ -136,7 +136,7 @@ pub(super) async fn test(
 
 /// The headers to send, and the name of the one with the secret; `None` when
 /// it cannot be sent.
-fn headers(provider: &ProviderConfig, secret: Vec<u8>) -> Option<(HeaderMap, String)> {
+fn headers(provider: &ProviderConfig, secret: &[u8]) -> Option<(HeaderMap, String)> {
     let anthropic = provider.wire == WireSetting::Fixed(Wire::AnthropicMessages);
     // `mirror` follows the caller's header, and here is no caller.
     let as_caller = match anthropic {
@@ -144,8 +144,8 @@ fn headers(provider: &ProviderConfig, secret: Vec<u8>) -> Option<(HeaderMap, Str
         false => KeyHeader::Bearer,
     };
     let mut headers = HeaderMap::new();
-    let secret = String::from_utf8(secret).ok()?;
-    apply_credential(&mut headers, &provider.auth, as_caller, &secret).ok()?;
+    let secret = std::str::from_utf8(secret).ok()?;
+    apply_credential(&mut headers, &provider.auth, as_caller, secret).ok()?;
     let sent_in = headers.keys().next()?.to_string();
     if sent_in == "x-api-key" {
         // That API answers nothing without it; others do not know it.

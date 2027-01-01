@@ -108,6 +108,11 @@ docker cp deploy/systemd/haproxy.cfg "$name":/etc/haproxy/haproxy.cfg
 docker cp scripts/examples/provider.py "$name":/opt/example/provider.py
 docker cp scripts/examples/steady.py "$name":/opt/example/steady.py
 example_tree 127.0.0.1:8071 > "$tmp/a.toml"
+# A command that resolves a name and writes a file, as one that sends may do.
+cat >> "$tmp/a.toml" <<'EOF'
+[alerts]
+command = ["/bin/sh", "-c", "getent ahosts localhost > /var/lib/torii-a/told && cat >> /var/lib/torii-a/told"]
+EOF
 example_tree 127.0.0.1:8072 > "$tmp/b.toml"
 docker cp "$tmp/a.toml" "$name":/etc/torii/a.toml
 docker cp "$tmp/b.toml" "$name":/etc/torii/b.toml
@@ -228,6 +233,23 @@ start_steady() {
         --stop-file /tmp/replaced > "$log" 2>&1 &
     steady_pid=$!
 }
+
+# --- the unit is locked down, and what torii does in it still works -------
+
+docker exec "$name" systemd-analyze security --no-pager --threshold=20 torii@a > "$tmp/security" 2>&1 || {
+    cat "$tmp/security" >&2
+    fail "systemd-analyze finds the unit open to more than it needs"
+}
+docker exec "$name" env TORII_HOME=/var/lib/torii-a /usr/local/bin/torii alerts test >/dev/null ||
+    fail "the alert command does not run inside the unit"
+docker exec "$name" grep -q '127.0.0.1' /var/lib/torii-a/told ||
+    fail "the alert command could not resolve a name"
+docker exec "$name" grep -q '{' /var/lib/torii-a/told || fail "the alert command was given no alert"
+docker exec "$name" sh -c \
+    'printf "\n[providers.later]\nbase_url = \"http://127.0.0.1:8800\"\n" >> /etc/torii/a.toml'
+docker exec "$name" env TORII_HOME=/var/lib/torii-a /usr/local/bin/torii reload 2>&1 |
+    grep -q '^added: later$' || fail "a reload inside the unit did not take the new provider"
+echo "test-systemd: the unit is locked down, and alerts and a reload work in it"
 
 # --- replace both instances while requests and a long stream run -----------
 

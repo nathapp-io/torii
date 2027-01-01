@@ -53,3 +53,23 @@ fn the_json_form_reads_back_the_same() {
     assert_eq!(back.expires_at, 1234);
     assert_eq!(back.obtained_at, 1200);
 }
+
+#[test]
+fn the_tokens_are_wiped() {
+    fn wiped_when_dropped<T: ZeroizeOnDrop>(_: &T) {}
+    let mut tokens = ChatGptTokens {
+        access_token: "a".into(),
+        refresh_token: "r".into(),
+        account_id: "acct".into(),
+        expires_at: 1234,
+        obtained_at: 1200,
+    };
+    wiped_when_dropped(&tokens);
+    wiped_when_dropped(&tokens.to_json());
+
+    tokens.zeroize();
+
+    assert_eq!(tokens.access_token, "");
+    assert_eq!(tokens.refresh_token, "");
+    assert_eq!(tokens.account_id, "");
+}

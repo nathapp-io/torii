@@ -1,6 +1,8 @@
 //! `serve` and the `torii serve` command against a temporary home directory.
 
 mod common;
+#[path = "serve/core.rs"]
+mod core;
 
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;

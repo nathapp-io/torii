@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use url::Url;
+use zeroize::Zeroizing;
 
 use super::tokens::{self, ChatGptTokens};
 use crate::clock::Clock;
@@ -81,7 +82,7 @@ pub fn join(base: &Url, path: &str) -> String {
 
 struct Reply {
     status: u16,
-    body: Vec<u8>,
+    body: Zeroizing<Vec<u8>>,
 }
 
 impl Reply {
@@ -120,7 +121,7 @@ impl Issuer<'_> {
         let work = async {
             let mut response = request.send().await?;
             let status = response.status().as_u16();
-            let mut body = Vec::new();
+            let mut body = Zeroizing::new(Vec::new());
             while let Some(chunk) = response.chunk().await? {
                 body.extend_from_slice(&chunk);
                 if body.len() > MAX_BODY {
@@ -245,8 +246,8 @@ impl Issuer<'_> {
             });
         }
         let unreadable = || IssuerError::Unreadable { step };
-        let body = reply.json().ok_or_else(unreadable)?;
-        let text = |name: &str| body.get(name)?.as_str().map(str::to_string);
+        let mut body = reply.json().ok_or_else(unreadable)?;
+        let mut text = |name: &str| taken(&mut body, name);
         let access_token = text("access_token").ok_or_else(unreadable)?;
         let refresh_token = text("refresh_token").ok_or_else(unreadable)?;
         let account_id = tokens::account_id(&access_token).ok_or(IssuerError::NoAccount)?;
@@ -287,10 +288,10 @@ impl Issuer<'_> {
             ) => return Refresh::Ended,
             _ => return Refresh::Failed,
         }
-        let Some(body) = reply.json() else {
+        let Some(mut body) = reply.json() else {
             return Refresh::Failed;
         };
-        let text = |name: &str| body.get(name)?.as_str().map(str::to_string);
+        let mut text = |name: &str| taken(&mut body, name);
         let Some(access_token) = text("access_token") else {
             return Refresh::Failed;
         };
@@ -302,6 +303,14 @@ impl Issuer<'_> {
             &body,
             clock,
         ))
+    }
+}
+
+/// The text `name` holds, moved out so that no copy of it stays in `body`.
+fn taken(body: &mut Value, name: &str) -> Option<String> {
+    match body.get_mut(name)?.take() {
+        Value::String(text) => Some(text),
+        _ => None,
     }
 }
 

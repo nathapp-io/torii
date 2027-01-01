@@ -28,6 +28,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::store::{AccountKind, StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
 pub use account_test::{Tested, Verdict};
@@ -164,14 +165,14 @@ pub struct Warnings {
 pub struct NewAccount {
     pub provider: String,
     pub name: String,
-    pub secret: String,
+    pub secret: Zeroizing<String>,
 }
 
 /// Deliberately not `Debug`: it holds a secret.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewSecret {
-    pub secret: String,
+    pub secret: Zeroizing<String>,
 }
 
 #[derive(Serialize, Deserialize)]

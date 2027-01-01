@@ -155,7 +155,7 @@ async fn every_change_is_finished_and_logged_for_a_caller_that_leaves() {
     let account = NewAccount {
         provider: "prov".to_string(),
         name: "one".to_string(),
-        secret: "sk-marker".to_string(),
+        secret: "sk-marker".to_string().into(),
     };
     let relabel = KeyEdit {
         label: Some("b".to_string()),
@@ -201,7 +201,7 @@ async fn every_change_is_finished_and_logged_for_a_caller_that_leaves() {
     let change = accounts::enable_account(state, 1, "cli");
     gateway.left(change, "account enabled account_id=1").await;
     let secret = "sk-marker-new".to_string();
-    let change = accounts::replace_secret(state, 1, secret, "cli");
+    let change = accounts::replace_secret(state, 1, secret.into(), "cli");
     gateway
         .left(change, "account secret replaced account_id=1")
         .await;

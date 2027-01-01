@@ -54,7 +54,7 @@ fn kubernetes_example_config_has_the_stopping_waits() {
 }
 
 #[test]
-fn kubernetes_example_holds_the_four_objects_and_no_secret() {
+fn kubernetes_example_holds_the_five_objects_and_no_secret() {
     let yaml = example();
 
     for kind in [
@@ -62,6 +62,7 @@ fn kubernetes_example_holds_the_four_objects_and_no_secret() {
         "kind: Deployment",
         "kind: Service",
         "kind: PodDisruptionBudget",
+        "kind: NetworkPolicy",
     ] {
         assert_eq!(
             yaml.matches(kind).count(),
@@ -91,6 +92,23 @@ fn kubernetes_example_holds_the_four_objects_and_no_secret() {
         "{}",
         test_script()
     );
+}
+
+/// The pod must not be ended for memory that its config lets it use.
+#[test]
+fn kubernetes_example_has_room_for_the_request_bodies_it_keeps() {
+    let yaml = example();
+    let config = Config::parse(&config_text()).unwrap();
+
+    let limits = yaml.split("limits:").nth(1).expect("no limits");
+    let memory = limits.split("memory: ").nth(1).expect("no memory limit");
+    let mebibytes: u64 = memory.split("Mi").next().unwrap().parse().unwrap();
+
+    assert!(
+        mebibytes << 20 >= config.load.body_memory + (256 << 20),
+        "{mebibytes} Mi"
+    );
+    assert!(yaml.contains("automountServiceAccountToken: false"));
 }
 
 #[test]

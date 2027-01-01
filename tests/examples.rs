@@ -316,6 +316,10 @@ fn systemd_example_unit_names_its_config_and_restarts_without_a_limit() {
     assert!(unit.contains("Restart=always"), "{unit}");
     // Enough for the most connections torii takes at once, 4096: a quarter.
     assert!(unit.contains("LimitNOFILE=16384"), "{unit}");
+    // What it writes is its own, and a crash leaves no secrets behind.
+    for line in ["UMask=0077", "LimitCORE=0", "ProtectSystem=strict"] {
+        assert!(unit.lines().any(|found| found == line), "{line}: {unit}");
+    }
 }
 
 #[test]

@@ -144,7 +144,7 @@ async fn check(
             unreadable += usize::from(key.open(&sealed).is_err());
         }
     }
-    let opens = |sealed: &[u8]| key.open(sealed).is_ok_and(|plain| plain == MASTER_CHECK);
+    let opens = |sealed: &[u8]| key.open(sealed).is_ok_and(|plain| *plain == MASTER_CHECK);
     let stored = match store.master_check().await? {
         Some(other) if !opens(&other) && !shared && accounts.is_empty() => {
             store.replace_master_check(&key.seal(MASTER_CHECK)).await?;

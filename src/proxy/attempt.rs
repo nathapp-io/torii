@@ -126,9 +126,9 @@ async fn credentialed(
         );
         return Ok(None);
     };
-    let applied = String::from_utf8(secret).ok().is_some_and(|secret| {
+    let applied = std::str::from_utf8(&secret).is_ok_and(|secret| {
         let auth = &outbound.provider.auth;
-        apply_credential(&mut headers, auth, outbound.used, &secret).is_ok()
+        apply_credential(&mut headers, auth, outbound.used, secret).is_ok()
     });
     if applied {
         return Ok(Some((headers, None, taken)));

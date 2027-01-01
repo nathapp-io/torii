@@ -579,6 +579,12 @@ The script exits 0 when both instances run the new version, 1 when they do not,
 and 2 for wrong usage. On stdout it prints one line for each step, such as
 `a: ready on 0.3.0`; on stderr why it failed, or its usage.
 
+The unit lets torii, and a command of [`[alerts]`](#alerts), reach the network and
+its own home, and little else: no other files to write, no devices, no capabilities.
+If such a command needs more, `systemctl edit torii@` adds it without a change to
+the unit. An instance that is installed already keeps its unit until you copy the
+new one and run `systemctl daemon-reload`.
+
 `scripts/test-systemd.sh` runs this example in a privileged container with
 systemd as its first process; it needs Docker and not a Linux machine.
 
@@ -663,8 +669,8 @@ the host.
 ### Kubernetes
 
 `deploy/kubernetes/torii.yaml` holds the example for Kubernetes: a ConfigMap, a
-Deployment of 2 replicas, a Service and a PodDisruptionBudget. The Deployment
-rolls one pod over at a time (`maxUnavailable: 0`, `maxSurge: 1`), so a rolling
+Deployment of 2 replicas, a Service, a PodDisruptionBudget and a NetworkPolicy.
+The Deployment rolls one pod over at a time (`maxUnavailable: 0`, `maxSurge: 1`), so a rolling
 update starts a new pod before it takes an old one away, and the
 PodDisruptionBudget keeps 1 pod serving during a disruption such as a node
 drain. Readiness asks `GET /readyz` and liveness `GET /healthz`. A stopping pod
@@ -708,7 +714,19 @@ read the key: torii refuses a master key that others can read. The pod runs
 unprivileged, without the possibility to gain privileges, with all capabilities
 dropped and a read-only root file system. An `emptyDir` is mounted on
 `/var/lib/torii`, which holds the home directory torii makes and owns, not the
-home directory itself.
+home directory itself. The pod gets no token for the cluster's API, which torii
+never calls.
+
+Before you apply it, fit two things to your cluster:
+
+- **The network policy.** Pods take callers on port 8060 only, and reach port 53
+  for names, 5432 for PostgreSQL and 443 for providers, but no link-local address.
+  A provider or a database on another port is not reached until you add it. Name
+  your callers' and your database's place there too. The policy does nothing in a
+  cluster whose network plugin does not enforce policies.
+- **The limits.** A pod may take 1024 MiB of memory and 2 CPUs. Request bodies that
+  are kept for another attempt may take 512 MB of it; raise the limit with
+  `load.body_memory_mb`, or the pod is killed with the streams it has.
 
 **The operator adds TLS in front, a PostgreSQL server and backups.** The
 example speaks plain HTTP to its callers. It reaches a database on another
@@ -785,6 +803,11 @@ new one. So keep the same key: if it is lost once there are accounts (on
 PostgreSQL, at any time), torii will not start on that database again until the
 key is reset, and the account secrets are gone. Keep a copy of the key, apart
 from the copies of the database.
+
+torii wipes the key, the secrets it opens and the tokens of sign-ins from its memory
+once it is done with them, and turns core dumps off for itself and what it starts.
+It cannot wipe the copies that the HTTP library makes to send a request. So whoever
+may read the memory of the running process, as root may, can still find secrets.
 
 A database from before it remembered its key may hold accounts that the key at
 hand opens none of. torii then starts, with a warning, and refuses
@@ -1792,8 +1815,9 @@ minute's, and are kept for 90 days. Of several instances, the list holds what th
 others have stored.
 
 After 5 bad keys from one address within 60 seconds, each further one from that
-address waits 1 second for its 401, until 60 seconds pass without one. A valid
-key is never delayed.
+address waits 1 second for its 401, until 60 seconds pass without one. At most 8
+wait at a time for one address, and any more are answered at once, so that they do
+not hold the connections that others need. A valid key is never delayed.
 
 That address is the one the connection comes from. When it is in
 `trusted_proxies`, torii reads `X-Forwarded-For` from the right instead, over

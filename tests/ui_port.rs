@@ -121,7 +121,7 @@ async fn forward(home: &Path, served: &Served) -> u16 {
     let account = NewAccount {
         provider: "prov".to_string(),
         name: "one".to_string(),
-        secret: "sk-one".to_string(),
+        secret: "sk-one".to_string().into(),
     };
     let added: Result<AccountInfo, _> = operator
         .send(hyper::Method::POST, "/accounts", &account)
