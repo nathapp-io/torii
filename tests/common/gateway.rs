@@ -13,6 +13,7 @@ use torii::config::Config;
 use torii::live::Live;
 use torii::paths::Home;
 use torii::pool::Pool;
+use torii::proxy::Retries;
 use torii::secret::MasterKey;
 use torii::store::Store;
 use torii::{AppState, Gateway, admin, build_app, http_client};
@@ -127,6 +128,8 @@ impl TestGateway {
             pool: pool.clone(),
             http: http_client().unwrap(),
             slowdown: Arc::default(),
+            // As many as a start gives, without the long waits.
+            retries: Retries(Arc::new([Duration::from_millis(20); 2])),
             load: Arc::default(),
             refusals: Arc::default(),
             attempts: Arc::default(),

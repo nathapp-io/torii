@@ -112,6 +112,8 @@ pub struct AppState {
     pub pool: Arc<Pool>,
     pub http: reqwest::Client,
     pub slowdown: Arc<proxy::Slowdown>,
+    /// The waits before a request is sent to the same account again.
+    pub retries: proxy::Retries,
     /// What the requests under way take.
     pub load: Arc<proxy::Load>,
     pub refusals: Arc<refusals::Refusals>,
@@ -393,6 +395,7 @@ async fn start(
         clock,
         http: http_client().context("cannot build the upstream client")?,
         slowdown: Arc::default(),
+        retries: Default::default(),
         load: Arc::default(),
         refusals: Arc::default(),
         attempts: Arc::default(),

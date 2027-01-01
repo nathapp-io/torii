@@ -65,7 +65,7 @@ pub fn classify_at(status: Option<StatusCode>, headers: &HeaderMap, now: SystemT
 
 /// `retry-after-ms`, else `retry-after` as seconds or a date. A value that is
 /// zero, negative, past or unreadable counts as absent.
-fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+pub(crate) fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
     let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     let number = |value: &str| value.trim().parse::<u64>().ok().filter(|&n| n > 0);
     let millis = text(RETRY_AFTER_MS)

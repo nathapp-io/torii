@@ -21,7 +21,10 @@ async fn failover_writes_one_row_for_the_answering_account() {
 async fn a_passed_on_upstream_error_writes_a_row() {
     for status in [400, 500] {
         let (upstream, gateway, key) = setup().await;
-        upstream.enqueue(Canned::new(status, &[], vec![b"no".to_vec()]));
+        // As often as a 500 is tried.
+        for _ in 0..3 {
+            upstream.enqueue(Canned::new(status, &[], vec![b"no".to_vec()]));
+        }
 
         assert_eq!(post(&gateway, &key, "/p/prov/v1/messages").await, status);
 

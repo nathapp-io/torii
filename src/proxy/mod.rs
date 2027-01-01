@@ -11,6 +11,7 @@ mod limit;
 mod load;
 mod reach;
 mod record;
+mod resend;
 mod slowdown;
 pub mod stream;
 mod unauthorized;
@@ -46,6 +47,7 @@ use limit::{over_limit, too_many};
 pub use load::{Kept, Load};
 use reach::reachable;
 use record::{Recorder, RequestLog};
+pub use resend::Retries;
 pub use slowdown::Slowdown;
 use stream::{Finished, tee_body};
 
@@ -351,6 +353,7 @@ async fn relay(
         method: head.method,
         headers: with_user_agent(provider, headers),
         session: session_key(&head.headers),
+        may_bill,
     };
     let key_id = caller.key.id;
     // From here on the request is recorded, however it ends.
@@ -363,7 +366,7 @@ async fn relay(
         may_bill,
     };
     let mut recorder = Recorder::new(state.clone(), log, meta, wire);
-    match checked::run(state, &outbound, body, recorder.attempts()).await {
+    match checked::run(state, &outbound, body, recorder.sends()).await {
         Ok((reply, account_id)) => {
             recorder.answered(account_id, reply.status());
             let load = &state.config.load;

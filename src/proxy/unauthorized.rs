@@ -6,8 +6,9 @@ use std::time::Duration;
 use axum::http::header::HeaderMap;
 
 use super::Refusal;
-use super::attempt::{Outbound, send};
+use super::attempt::{Failure, Outbound, send};
 use super::body::RequestBody;
+use super::resend::Sends;
 use crate::AppState;
 use crate::auth::apply_chatgpt;
 use crate::chatgpt::refresh::{self, Outcome, seconds};
@@ -36,8 +37,8 @@ pub(super) enum Retry {
     Stand,
     /// Go on to the next account; the 401 is the latest reply.
     Next,
-    /// The request was sent again and got no reply.
-    NoReply(Option<Taken>),
+    /// The request was sent again and got no reply, and why.
+    NoReply(Option<Taken>, Failure),
     /// The reply to the request sent again.
     Reply(reqwest::Response, Option<Taken>),
 }
@@ -55,7 +56,7 @@ pub(super) async fn retry(
     call: &Call<'_>,
     used: &[u8],
     body: &mut RequestBody,
-    attempts: &mut u32,
+    sends: &mut Sends,
 ) -> Result<Retry, Refusal> {
     let (headers, taken) = match ready(call, used).await? {
         Ready::Send(headers, taken) => (headers, taken),
@@ -69,12 +70,12 @@ pub(super) async fn retry(
         .request(outbound.method.clone(), outbound.url.clone())
         .headers(headers);
     let (request, _) = body.attach(request);
-    *attempts += 1;
+    sends.count += 1;
     let host = outbound.url.host_str().map(str::to_string);
     let (provider, id) = (outbound.provider.id.as_str(), call.account.id);
     match send(call.state, request, host, call.idle, None, provider, id).await {
         Ok(reply) => Ok(Retry::Reply(reply, taken)),
-        Err(_) => Ok(Retry::NoReply(taken)),
+        Err(failure) => Ok(Retry::NoReply(taken, failure)),
     }
 }
 

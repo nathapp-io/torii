@@ -94,9 +94,14 @@ pub struct FakeUpstream {
 
 impl FakeUpstream {
     pub async fn start() -> Self {
+        FakeUpstream::start_on(([127, 0, 0, 1], 0).into()).await
+    }
+
+    /// `start` on an address that the test chose.
+    pub async fn start_on(address: SocketAddr) -> Self {
         let shared = Arc::new(Shared::default());
         let app = Router::new().fallback(answer).with_state(shared.clone());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind(address).await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         FakeUpstream { addr, shared }
