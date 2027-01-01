@@ -129,7 +129,7 @@ async fn a_version_3_database_keeps_its_data_and_gains_the_later_steps() {
     assert_eq!(store.list_accounts(None).await.unwrap().len(), 1);
     let totals = store.totals(&[(Scope::Key(1), UNIX_EPOCH)]).await.unwrap();
     assert_eq!(totals[0].requests, 1);
-    assert_eq!(pragma::<i64>(&store, "user_version"), 11);
+    assert_eq!(pragma::<i64>(&store, "user_version"), 12);
 }
 
 #[tokio::test]
@@ -169,7 +169,7 @@ async fn a_version_5_database_keeps_its_accounts_and_takes_claims() {
     let store = Store::open(&path).await.unwrap();
 
     assert_eq!(store.list_accounts(None).await.unwrap().len(), 1);
-    assert_eq!(pragma::<i64>(&store, "user_version"), 11);
+    assert_eq!(pragma::<i64>(&store, "user_version"), 12);
     assert!(store.claim_refresh(1, "a", 10, 20).await.unwrap());
     assert!(!store.claim_refresh(1, "b", 11, 21).await.unwrap());
 }
@@ -198,21 +198,21 @@ async fn a_ledger_uid_names_one_row_and_may_be_absent() {
 async fn a_newer_database_opens_while_it_is_marked_compatible() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("gateway.db");
-    newer_database(&path, 12, Some("5")).await;
+    newer_database(&path, 13, Some("5")).await;
 
     assert!(Store::open(&path).await.is_ok());
-    assert_eq!(user_version(&path), 12);
+    assert_eq!(user_version(&path), 13);
 }
 
 #[tokio::test]
 async fn a_newer_database_marked_incompatible_is_refused() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("gateway.db");
-    newer_database(&path, 12, Some("12")).await;
+    newer_database(&path, 13, Some("13")).await;
 
     assert!(matches!(
         Store::open(&path).await,
-        Err(StoreError::NewerSchema(12))
+        Err(StoreError::NewerSchema(13))
     ));
 }
 
@@ -221,10 +221,10 @@ async fn a_newer_database_without_a_readable_mark_is_refused() {
     for oldest in [None, Some("soon")] {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("gateway.db");
-        newer_database(&path, 12, oldest).await;
+        newer_database(&path, 13, oldest).await;
 
         assert!(
-            matches!(Store::open(&path).await, Err(StoreError::NewerSchema(12))),
+            matches!(Store::open(&path).await, Err(StoreError::NewerSchema(13))),
             "{oldest:?}"
         );
     }
@@ -234,14 +234,14 @@ async fn a_newer_database_without_a_readable_mark_is_refused() {
 async fn a_newer_database_without_the_table_of_the_mark_is_refused() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("gateway.db");
-    newer_database(&path, 12, Some("5")).await;
+    newer_database(&path, 13, Some("5")).await;
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch("DROP TABLE meta").unwrap();
     drop(conn);
 
     let result = Store::open(&path).await;
 
-    assert!(matches!(result, Err(StoreError::NewerSchema(12))));
+    assert!(matches!(result, Err(StoreError::NewerSchema(13))));
 }
 
 /// Overwrites the page that holds the rows of `meta`.
@@ -264,7 +264,7 @@ fn damage_the_mark(path: &Path) {
 async fn a_damaged_mark_is_a_database_error_not_a_newer_schema() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("gateway.db");
-    newer_database(&path, 12, Some("5")).await;
+    newer_database(&path, 13, Some("5")).await;
     damage_the_mark(&path);
 
     let result = Store::open(&path).await;

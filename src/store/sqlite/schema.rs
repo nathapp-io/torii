@@ -136,6 +136,54 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
         count      INTEGER NOT NULL,
         PRIMARY KEY (hour, account_id, came, step)
     ) WITHOUT ROWID;",
+    // 12: the sums of each key's ledger rows by UTC day (days since 1970), which
+    // limits are checked against, filled from the rows there are. The trigger
+    // keeps them for an older version too, so that they stay right when it
+    // stores rows; so `oldest_compatible` stays 5. Nothing takes a row off
+    // again: those that are deleted are of days that no limit asks about.
+    "CREATE TABLE key_days (
+        key_id           INTEGER NOT NULL,
+        day              INTEGER NOT NULL,
+        requests         INTEGER NOT NULL,
+        tokens           REAL    NOT NULL,
+        cost_usd         REAL    NOT NULL,
+        uncounted_tokens INTEGER NOT NULL,
+        uncounted_cost   INTEGER NOT NULL,
+        unpriced         INTEGER NOT NULL,
+        PRIMARY KEY (key_id, day)
+    ) WITHOUT ROWID;
+    INSERT INTO key_days
+    SELECT key_id, at / 86400000, COUNT(*),
+        TOTAL(input_tokens) + TOTAL(output_tokens)
+            + TOTAL(cache_read_tokens) + TOTAL(cache_write_tokens),
+        TOTAL(cost_usd),
+        COUNT(*) FILTER (WHERE billable = 1 AND COALESCE(input_tokens, output_tokens,
+            cache_read_tokens, cache_write_tokens) IS NULL),
+        COUNT(*) FILTER (WHERE billable = 1 AND cost_usd IS NULL),
+        COUNT(*) FILTER (WHERE billable = 1 AND cost_usd IS NULL
+            AND COALESCE(input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens) IS NOT NULL)
+    FROM ledger GROUP BY key_id, at / 86400000;
+    CREATE TRIGGER ledger_to_key_days AFTER INSERT ON ledger BEGIN
+        INSERT INTO key_days
+        VALUES (NEW.key_id, NEW.at / 86400000, 1,
+            0.0 + COALESCE(NEW.input_tokens, 0) + COALESCE(NEW.output_tokens, 0)
+                + COALESCE(NEW.cache_read_tokens, 0) + COALESCE(NEW.cache_write_tokens, 0),
+            COALESCE(NEW.cost_usd, 0.0),
+            NEW.billable IS 1 AND COALESCE(NEW.input_tokens, NEW.output_tokens,
+                NEW.cache_read_tokens, NEW.cache_write_tokens) IS NULL,
+            NEW.billable IS 1 AND NEW.cost_usd IS NULL,
+            NEW.billable IS 1 AND NEW.cost_usd IS NULL
+                AND COALESCE(NEW.input_tokens, NEW.output_tokens,
+                    NEW.cache_read_tokens, NEW.cache_write_tokens) IS NOT NULL)
+        ON CONFLICT (key_id, day) DO UPDATE SET
+            requests = requests + excluded.requests,
+            tokens = tokens + excluded.tokens,
+            cost_usd = cost_usd + excluded.cost_usd,
+            uncounted_tokens = uncounted_tokens + excluded.uncounted_tokens,
+            uncounted_cost = uncounted_cost + excluded.uncounted_cost,
+            unpriced = unpriced + excluded.unpriced;
+    END;",
 ];
 
 /// The step from which a version knows secrets tied to their accounts.

@@ -8,7 +8,8 @@ use crate::store::{Backend, Store, StoreError};
 impl Store {
     /// Deletes at most `most` rows from before `before`, the oldest first, and
     /// returns how many it did. The newest row of each key stays, as it tells
-    /// when the key was last used.
+    /// when the key was last used. The sums of whole days before `before` go at
+    /// once: no limit asks about them.
     pub(crate) async fn prune_ledger(
         &self,
         before: SystemTime,

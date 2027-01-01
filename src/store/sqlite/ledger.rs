@@ -5,6 +5,7 @@ use rusqlite::{Connection, Row, TransactionBehavior, params};
 
 use super::Sqlite;
 use super::uncounted::UNCOUNTED;
+use crate::store::days::{Dialect, OF_TOTALS, PAIRS_AT_ONCE, Part, add_up, statement};
 use crate::store::ledger::{integer, millis, most_used};
 use crate::store::queue::Queued;
 use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, Uncounted};
@@ -14,6 +15,16 @@ pub(in crate::store) const TOTALS: &str = "COUNT(*),
     TOTAL(l.input_tokens) + TOTAL(l.output_tokens)
         + TOTAL(l.cache_read_tokens) + TOTAL(l.cache_write_tokens),
     TOTAL(l.cost_usd)";
+
+/// The uids are a JSON list. The order of the join keeps the planner from
+/// reading every row since the start for the few that are left out.
+pub(in crate::store) const DIALECT: Dialect = Dialect {
+    parameter: '?',
+    // Rows from before there were uids have none.
+    kept: "(l.uid IS NULL OR l.uid NOT IN (SELECT value FROM json_each(?1)))",
+    left_out: "json_each(?1) e CROSS JOIN ledger l WHERE l.uid = e.value",
+    sum: |column| format!("TOTAL(l.{column})"),
+};
 
 /// What a report reads after `TOTALS`, to tell how much of a cost is missing.
 /// The limit check has no use for it.
@@ -44,32 +55,40 @@ impl Sqlite {
         of: Vec<(Scope, i64)>,
         except: Vec<String>,
     ) -> Result<Vec<Totals>, StoreError> {
-        let except = serde_json::to_string(&except)?;
+        let sums = self.sums(of, except, OF_TOTALS, TOTALS).await?;
+        Ok(sums.into_iter().map(Totals::of).collect())
+    }
+
+    /// The sums of each scope since its start time, of the three columns that
+    /// are `days` in the sums and `rows` in the ledger.
+    pub(super) async fn sums(
+        &self,
+        of: Vec<(Scope, i64)>,
+        except: Vec<String>,
+        days: &'static str,
+        rows: &'static str,
+    ) -> Result<Vec<[f64; 3]>, StoreError> {
+        let uids = serde_json::to_string(&except)?;
         self.run(move |conn| {
-            let mut values = vec![Value::from(except)];
-            // One select for each pair, numbered to keep their order.
-            let selects: Vec<String> = of
-                .into_iter()
-                .enumerate()
-                .map(|(n, (scope, since))| {
-                    let id_at = values.len() + 1;
-                    let (of_scope, id) = scope.condition(&format!("?{id_at}"));
-                    values.extend([Value::from(id), Value::from(since)]);
-                    let start = id_at + 1;
-                    // Rows from before there were uids have none.
-                    format!(
-                        "SELECT {n} AS n, {TOTALS} FROM ledger l
-                         WHERE {of_scope} AND l.at >= ?{start}
-                             AND (l.uid IS NULL
-                                 OR l.uid NOT IN (SELECT value FROM json_each(?1)))"
-                    )
-                })
-                .collect();
-            let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
-            let mut statement = conn.prepare(&sql)?;
-            let rows =
-                statement.query_map(rusqlite::params_from_iter(values), |row| totals(row, 1))?;
-            Ok(rows.collect::<Result<_, _>>()?)
+            // Every batch sees the same rows, so that order and uids stay true.
+            let tx = conn.transaction()?;
+            let mut result = Vec::with_capacity(of.len());
+            for batch in of.chunks(PAIRS_AT_ONCE) {
+                let (sql, values) = statement(&DIALECT, batch, !except.is_empty(), days, rows);
+                let values = values.into_iter().map(Value::from);
+                let values = std::iter::once(Value::from(uids.clone())).chain(values);
+                let mut statement = tx.prepare(&sql)?;
+                let parts = statement.query_map(rusqlite::params_from_iter(values), |row| {
+                    Ok(Part {
+                        sums: [row.get(0)?, row.get(1)?, row.get(2)?],
+                        of: row.get(3)?,
+                        less: row.get(4)?,
+                    })
+                })?;
+                result.extend(add_up(batch.len(), parts.collect::<Result<_, _>>()?));
+            }
+            tx.commit()?;
+            Ok(result)
         })
         .await
     }

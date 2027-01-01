@@ -104,6 +104,12 @@
 - The usage of models and tags in the web UI has a row for each of the 200 most used, and
   one for the others together. A caller that sends many tags could make a page of 100 MB.
   `torii usage` still lists all.
+- The check of a limit takes no longer the more requests a key or project has made. It
+  reads sums for each key and day, which the database keeps, in place of every request
+  since the start of the window; on SQLite all other requests waited meanwhile. Where
+  `uncounted refuse` is set, the later requests of the day it was set on are still
+  read. The first start adds up the usage there is, which takes a second or two for a million
+  requests. An older version goes on using the database, and keeps the sums right.
 
 ## 0.2.0 - 2026-12-30
 
