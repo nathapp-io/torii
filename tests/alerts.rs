@@ -2,6 +2,8 @@
 
 #[path = "alerts/accounts.rs"]
 mod accounts;
+#[path = "alerts/again.rs"]
+mod again;
 #[path = "alerts/check.rs"]
 mod check;
 mod common;
@@ -178,29 +180,6 @@ async fn what_cannot_be_read_holds_nothing_else_up() {
     let said = told.over(4).await;
 
     assert_eq!(said.len(), 1, "{said:?}");
-}
-
-#[tokio::test]
-async fn a_command_that_fails_is_tried_once_more() {
-    // Fails the first time, and always for the second alert.
-    let line =
-        "t=$(cat); [ -e \"$0.once\" ] || { touch \"$0.once\"; exit 1; }; echo \"$t\" >> \"$0\"";
-    let mut told = Told::by(line, "").await;
-    told.gateway.account("prov", "main", "secret").await;
-    told.rest(1, HOUR);
-    // Seen now, and told after two minutes.
-    assert!(told.texts().await.is_empty());
-    assert!(told.over(2).await.is_empty());
-
-    assert_eq!(told.over(1).await.len(), 1);
-    assert!(told.over(3).await.is_empty());
-
-    let mut never = Told::by("cat >/dev/null; echo x >> \"$0.tries\"; exit 1", "").await;
-    never.gateway.account("prov", "main", "secret").await;
-    never.rest(1, HOUR);
-    never.over(10).await;
-    let tries = std::fs::read_to_string(never.file.with_extension("tries")).unwrap();
-    assert_eq!(tries.lines().count(), 2);
 }
 
 #[tokio::test]

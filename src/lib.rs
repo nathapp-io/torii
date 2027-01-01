@@ -15,6 +15,7 @@ pub mod config;
 pub mod core_dumps;
 mod cost;
 mod hourly;
+mod jobs;
 pub mod limits;
 pub mod live;
 pub mod log_file;
@@ -66,10 +67,12 @@ use axum::routing::{any, get};
 use axum::{Extension, Router};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 
 use clock::{Clock, SystemClock};
 use config::{Config, StopConfig};
+use jobs::keep_doing;
 pub use live::Gateway;
 use live::Live;
 use paths::Home;
@@ -225,11 +228,7 @@ pub async fn serve_with(
     let (refusals, attempts) = (state.refusals.clone(), state.attempts.clone());
     let clock = state.clock.clone();
     // Ends with this future.
-    let mut storing = tokio::task::JoinSet::new();
-    storing.spawn(refusals::keep_storing(state.clone()));
-    storing.spawn(attempts::keep_storing(state.clone()));
-    storing.spawn(retention::keep_pruning(state.clone(), live.clone()));
-    storing.spawn(alerts::keep_looking(state.clone(), live.clone()));
+    let _jobs = start_jobs(&state, &live);
     let gateway = Gateway::new(state, live.clone());
     let stopping = gateway.stopping().clone();
     let ui = gateway.ui().clone();
@@ -340,6 +339,29 @@ pub async fn serve_with(
         tracing::error!("stopping before the refresh of a sign-in had ended");
     }
     Ok(())
+}
+
+/// What goes on in the background until the set is dropped.
+fn start_jobs(state: &AppState, live: &Arc<Live>) -> JoinSet<()> {
+    let mut jobs = JoinSet::new();
+    let of = state.clone();
+    jobs.spawn(keep_doing(
+        "storing the counts of refused requests",
+        move || refusals::keep_storing(of.clone()),
+    ));
+    let of = state.clone();
+    jobs.spawn(keep_doing("storing the counts of attempts", move || {
+        attempts::keep_storing(of.clone())
+    }));
+    let (of, config) = (state.clone(), live.clone());
+    jobs.spawn(keep_doing("deleting old usage", move || {
+        retention::keep_pruning(of.clone(), config.clone())
+    }));
+    let (of, config) = (state.clone(), live.clone());
+    jobs.spawn(keep_doing("alerts", move || {
+        alerts::keep_looking(of.clone(), config.clone())
+    }));
+    jobs
 }
 
 /// The steps of a start that may have to wait: the database, the master key and

@@ -110,6 +110,11 @@
   `uncounted refuse` is set, the later requests of the day it was set on are still
   read. The first start adds up the usage there is, which takes a second or two for a million
   requests. An older version goes on using the database, and keeps the sums right.
+- An alert whose program fails is tried again until it is told, for as long as what it tells
+  of lasts. It was given up after the second time, and not told again. Only what was told
+  counts toward the 20 in an hour.
+- A background job that ends unexpectedly, such as the one that looks for alerts, is logged
+  as an error and begins anew a minute later. It was gone until the next restart.
 
 ## 0.2.0 - 2026-12-30
 
