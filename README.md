@@ -2112,7 +2112,9 @@ There may be more events and fields later.
 It is run without a shell, one alert at a time. If it takes longer than 10 seconds, it is
 ended with all that it started. Of torii's environment it gets `PATH` and `HOME` only. What it
 prints is not kept. When it cannot be run or ends with another code than 0, the log says
-so, and it is run once more a minute later. torii refuses to run a program that other
+so, and the alert is tried again for as long as what it tells of lasts: after 1, 2, 4 and 8
+minutes, and then every 15. What is over by then is not told. Another alert that comes
+meanwhile, or another `command` in the config, is tried at the next look. torii refuses to run a program that other
 users of the machine may change, or whose folder, or one above it, they may; this is not
 checked for a script that is given as an argument.
 

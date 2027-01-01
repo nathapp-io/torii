@@ -51,40 +51,84 @@ impl Seen {
     }
 }
 
+/// What has changed about what is to be told, each with the id of its problem.
+pub(super) enum News {
+    /// To be told, in place of what was to be told of it so far.
+    Tell(String, Alert),
+    /// No longer to be told.
+    Drop(String),
+}
+
 struct Known {
     kind: Kind,
     since: SystemTime,
     until: Option<SystemTime>,
-    /// The form that was told.
+    /// The form that was last given out to be told.
+    given: Option<&'static str>,
+    /// The form that was told last: what the operator knows.
     told: Option<&'static str>,
+    /// It is over, which was given out to be told.
+    over: bool,
 }
 
-/// The problems there are. It is kept in memory, so a new start tells of those
-/// that are left once more.
+/// The problems there are, and those whose end was not told yet. It is kept in
+/// memory, so a new start tells of those that are left once more.
 #[derive(Default)]
 pub(super) struct Watch {
     known: HashMap<String, Known>,
 }
 
 impl Watch {
+    /// Notes that what was given out of the problem is not to be told. It is not
+    /// given out again while the problem lasts.
+    pub fn was_held_back(&mut self, id: &str) {
+        if self.known.get(id).is_some_and(|known| known.over) {
+            self.known.remove(id);
+        }
+    }
+
+    /// Notes that what was given out of the problem was told.
+    pub fn was_told(&mut self, id: &str) {
+        match self.known.get_mut(id) {
+            Some(known) if known.over => {
+                self.known.remove(id);
+            }
+            Some(known) => known.told = known.given,
+            None => {}
+        }
+    }
+
     /// What is to be told at `now`.
-    pub fn step(&mut self, now: SystemTime, mut seen: Seen) -> Vec<Alert> {
-        let mut alerts = Vec::new();
+    pub fn step(&mut self, now: SystemTime, mut seen: Seen) -> Vec<News> {
+        let mut news = Vec::new();
         let mut there = HashSet::new();
         for problem in seen.problems {
             let known = self.known.entry(problem.id.clone()).or_insert(Known {
                 kind: seen.kind,
                 since: now,
                 until: None,
+                given: None,
                 told: None,
+                over: false,
             });
+            if known.over {
+                // Back before its end was told, so that is no longer to be.
+                (known.over, known.since) = (false, now);
+                known.given = known.told;
+                news.push(News::Drop(problem.id.clone()));
+            }
             known.until = problem.until;
             // A clock that was set back must not put it off.
             known.since = known.since.min(now);
             let lasted = now.duration_since(known.since).unwrap_or_default();
-            if known.told != Some(problem.form) && !problem.quiet && lasted >= problem.after {
-                known.told = Some(problem.form);
-                alerts.push(problem.alert);
+            if known.given != known.told && known.told == Some(problem.form) {
+                // As it was told, and no longer as it was to be told since.
+                known.given = known.told;
+                news.push(News::Drop(problem.id.clone()));
+            }
+            if known.given != Some(problem.form) && !problem.quiet && lasted >= problem.after {
+                known.given = Some(problem.form);
+                news.push(News::Tell(problem.id.clone(), problem.alert));
             }
             there.insert(problem.id);
         }
@@ -92,16 +136,27 @@ impl Watch {
             if known.kind != seen.kind || there.contains(id) {
                 return true;
             }
-            let ends_later = known.until.is_some_and(|until| until > now);
-            if known.told.is_some() && (ends_later || seen.unproven.contains(id)) {
+            if known.given.is_some() && seen.unproven.contains(id) {
                 return true;
             }
-            if known.told.is_some() {
-                alerts.extend(seen.well.remove(id));
+            let well = seen.well.remove(id);
+            if known.over && well.is_some() {
+                return true;
             }
-            false
+            // What was given out and not told is so no longer.
+            let waits = known.given != known.told || known.over;
+            known.given = known.told;
+            let ends_later = known.until.is_some_and(|until| until > now);
+            let well = well.filter(|_| known.told.is_some() && !ends_later);
+            known.over = well.is_some();
+            match well {
+                Some(alert) => news.push(News::Tell(id.clone(), alert)),
+                None if waits => news.push(News::Drop(id.clone())),
+                None => {}
+            }
+            known.over || (known.told.is_some() && ends_later)
         });
-        alerts
+        news
     }
 }
 

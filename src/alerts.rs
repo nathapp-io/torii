@@ -20,7 +20,7 @@ use crate::calendar::rfc3339;
 use crate::live::Live;
 use look::Listed;
 pub(crate) use run::Fault;
-use watch::{Seen, Watch};
+use watch::{News, Seen, Watch};
 
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// Limits read the ledger, for which requests may wait meanwhile.
@@ -33,6 +33,14 @@ const WITHIN: Duration = Duration::from_secs(10);
 const HOUR: Duration = Duration::from_secs(3600);
 /// How many are told in an hour. A broken database or network can raise many.
 const AN_HOUR: usize = 20;
+/// The event, and the id, of how many were not.
+const HELD_BACK: &str = "held_back";
+
+/// How soon a command that failed is run again; twice as long each further time.
+const AGAIN_AFTER: Duration = LOOK_EVERY;
+const AGAIN_AT_LEAST_EVERY: Duration = Duration::from_secs(15 * 60);
+/// Enough to reach that.
+const MOST_DOUBLED: u32 = 4;
 
 /// Held while the command runs, so that it runs once at a time.
 pub type Turn = tokio::sync::Mutex<()>;
@@ -97,25 +105,34 @@ pub(crate) async fn test(state: &AppState) -> Option<Result<(), Fault>> {
 }
 
 struct Waiting {
+    /// Of the problem it is about.
+    id: String,
     alert: Alert,
+    /// Whether it waits since a command failed.
     tried: bool,
 }
 
 /// What was seen and told so far.
 #[derive(Default)]
 pub struct Alerting {
-    on: bool,
+    /// The one in use; none while there are no alerts.
+    command: Option<Vec<String>>,
     watch: Watch,
     limits_from: Option<SystemTime>,
+    /// Those that were not tried yet come first.
     waiting: VecDeque<Waiting>,
-    /// When the command was run, in the last hour.
-    runs: VecDeque<SystemTime>,
+    /// When something was told, in the last hour.
+    told: VecDeque<SystemTime>,
     held_back: usize,
+    /// How often the command has failed since it last worked.
+    failures: u32,
+    /// What it failed for is not tried before then.
+    again_from: Option<SystemTime>,
 }
 
 impl Alerting {
     pub fn is_on(&self) -> bool {
-        self.on
+        self.command.is_some()
     }
 
     /// Looks at what there is now, and tells what is new.
@@ -124,7 +141,10 @@ impl Alerting {
             *self = Alerting::default();
             return;
         };
-        self.on = true;
+        if self.command.as_ref() != Some(command) {
+            self.command = Some(command.clone());
+            (self.failures, self.again_from) = (0, None);
+        }
         self.see(state).await;
         self.tell(state, command).await;
     }
@@ -137,7 +157,10 @@ impl Alerting {
         seen.push(look::unknown_keys(state).await);
         if let Ok(listed) = Listed::read(state).await {
             seen.push(Ok(look::expiries(&listed, now)));
-            if self.limits_from.is_none_or(|from| is_due(from, now)) {
+            if self
+                .limits_from
+                .is_none_or(|from| is_due(from, now, LIMITS_AT_LEAST_EVERY))
+            {
                 let began = Instant::now();
                 let percent = state.config.alerts.limit_percent;
                 seen.push(look::limits(state, &listed, percent).await);
@@ -147,57 +170,111 @@ impl Alerting {
             }
         }
         for seen in seen.into_iter().flatten() {
-            let new = self.watch.step(now, seen).into_iter();
-            self.waiting.extend(new.map(|alert| Waiting {
-                alert,
-                tried: false,
-            }));
+            for news in self.watch.step(now, seen) {
+                let (News::Tell(id, _) | News::Drop(id)) = &news;
+                self.waiting.retain(|waiting| waiting.id != *id);
+                if let News::Tell(id, alert) = news {
+                    let tried = false;
+                    let waiting = Waiting { id, alert, tried };
+                    self.waiting.insert(self.untried(), waiting);
+                }
+            }
         }
+    }
+
+    fn untried(&self) -> usize {
+        self.waiting.iter().take_while(|one| !one.tried).count()
     }
 
     async fn tell(&mut self, state: &AppState, command: &[String]) {
         let now = state.clock.now();
         while self
-            .runs
+            .told
             .front()
             .is_some_and(|at| now.duration_since(*at).is_ok_and(|ago| ago >= HOUR) || *at > now)
         {
-            self.runs.pop_front();
+            self.told.pop_front();
         }
-        while self.waiting.len() > AN_HOUR.saturating_sub(self.runs.len()) {
-            self.waiting.pop_back();
-            self.held_back += 1;
+        if self.waiting.is_empty() {
+            (self.failures, self.again_from) = (0, None);
         }
-        while let Some(Waiting { alert, tried }) = self.waiting.pop_front() {
-            self.runs.push_back(now);
-            let event = alert.event;
-            if let Err(error) = tell(state, command, alert.clone()).await {
-                tracing::warn!(event, %error, again = !tried, "an alert was not told");
-                if !tried {
-                    self.waiting.push_front(Waiting { alert, tried: true });
-                }
-                // The others would most likely fail too, each after a while.
+        if self.held_back > 0 && self.told.len() < AN_HOUR {
+            self.wait_to_say_how_many();
+        }
+        // A new one may be of help now, and does not wait for the others.
+        let waits = |from| !is_due(from, now, AGAIN_AT_LEAST_EVERY);
+        if self.untried() == 0 && self.again_from.is_some_and(waits) {
+            return;
+        }
+        while let Some(mut next) = self.waiting.pop_front() {
+            if self.told.len() >= AN_HOUR {
+                self.waiting.push_front(next);
+                self.hold_back();
                 return;
             }
-        }
-        if self.held_back > 0 && self.runs.len() < AN_HOUR {
-            self.runs.push_back(now);
-            let text = format!(
-                "{} more alerts were held back, as there were too many in an hour.",
-                self.held_back
-            );
-            match tell(state, command, Alert::new("held_back", text)).await {
-                Ok(()) => self.held_back = 0,
-                Err(error) => tracing::warn!(event = "held_back", %error, "an alert was not told"),
+            if next.id == HELD_BACK {
+                let text = format!(
+                    "{} more alerts were held back, as there were too many in an hour.",
+                    self.held_back
+                );
+                next.alert = Alert::new(HELD_BACK, text);
             }
+            if !self.run(state, command, next.alert.clone()).await {
+                // Last, so that one that always fails does not hold up others.
+                self.waiting.push_back(next);
+                // They would most likely fail too, each after a while.
+                self.waiting.iter_mut().for_each(|one| one.tried = true);
+                return;
+            }
+            if next.id == HELD_BACK {
+                self.held_back = 0;
+            }
+            self.watch.was_told(&next.id);
         }
+    }
+
+    /// Has the number of those held back be told after what waits already.
+    fn wait_to_say_how_many(&mut self) {
+        if !self.waiting.iter().any(|one| one.id == HELD_BACK) {
+            self.waiting.push_back(Waiting {
+                id: HELD_BACK.to_string(),
+                alert: Alert::new(HELD_BACK, String::new()),
+                tried: !self.waiting.is_empty(),
+            });
+        }
+    }
+
+    /// Lets go of all that waits, of which only the number will be told.
+    fn hold_back(&mut self) {
+        for one in self.waiting.drain(..).filter(|one| one.id != HELD_BACK) {
+            self.watch.was_held_back(&one.id);
+            self.held_back += 1;
+        }
+    }
+
+    /// Whether the alert was told. If not, the next try waits, ever longer.
+    async fn run(&mut self, state: &AppState, command: &[String], alert: Alert) -> bool {
+        let event = alert.event;
+        let now = state.clock.now();
+        let Err(error) = tell(state, command, alert).await else {
+            self.told.push_back(now);
+            (self.failures, self.again_from) = (0, None);
+            return true;
+        };
+        let rest = AGAIN_AFTER * 2u32.pow(self.failures.min(MOST_DOUBLED));
+        let rest = rest.min(AGAIN_AT_LEAST_EVERY);
+        self.failures += 1;
+        self.again_from = now.checked_add(rest);
+        let minutes = rest.as_secs() / 60;
+        tracing::warn!(event, %error, again_in_minutes = minutes, "an alert was not told");
+        false
     }
 }
 
 /// Also when the clock was set back, after which `from` may be far away.
-fn is_due(from: SystemTime, now: SystemTime) -> bool {
+fn is_due(from: SystemTime, now: SystemTime, at_least_every: Duration) -> bool {
     let ahead = from.duration_since(now).unwrap_or_default();
-    ahead.is_zero() || ahead > LIMITS_AT_LEAST_EVERY
+    ahead.is_zero() || ahead > at_least_every
 }
 
 /// Looks every minute, by the config in use then, until it is dropped.
@@ -228,7 +305,7 @@ mod tests {
             (now + LIMITS_AT_LEAST_EVERY, false),
             (now + 5 * HOUR, true),
         ] {
-            assert_eq!(is_due(from, now), due, "{from:?}");
+            assert_eq!(is_due(from, now, LIMITS_AT_LEAST_EVERY), due, "{from:?}");
         }
     }
 }

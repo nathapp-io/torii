@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{Kind, Problem, Seen, Watch};
+use super::{Kind, News, Problem, Seen, Watch};
 use crate::alerts::Alert;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -42,9 +42,26 @@ fn well(id: &str) -> Seen {
     }
 }
 
+/// What is to be told, all of which then is.
 fn told(watch: &mut Watch, now: SystemTime, seen: Seen) -> Vec<String> {
-    let alerts = watch.step(now, seen);
-    alerts.into_iter().map(|alert| alert.text).collect()
+    let mut texts = Vec::new();
+    for news in watch.step(now, seen) {
+        if let News::Tell(id, alert) = news {
+            watch.was_told(&id);
+            texts.push(alert.text);
+        }
+    }
+    texts
+}
+
+/// What is to be told or no longer so, when nothing can be told.
+fn untold(watch: &mut Watch, now: SystemTime, seen: Seen) -> Vec<String> {
+    let news = watch.step(now, seen).into_iter();
+    news.map(|news| match news {
+        News::Tell(_, alert) => alert.text,
+        News::Drop(id) => format!("drop {id}"),
+    })
+    .collect()
 }
 
 #[test]
@@ -188,4 +205,65 @@ fn a_problem_that_becomes_another_is_told_again() {
 
     assert_eq!(told(&mut watch, at(11), seen(vec![worse()])).len(), 1);
     assert!(told(&mut watch, at(12), seen(vec![worse()])).is_empty());
+}
+
+#[test]
+fn what_is_over_before_it_was_told_is_told_no_more() {
+    for over in [well("a"), seen(Vec::new())] {
+        let mut watch = Watch::default();
+        untold(&mut watch, at(0), seen(vec![problem("a")]));
+        assert_eq!(
+            untold(&mut watch, at(10), seen(vec![problem("a")])),
+            ["a is bad"]
+        );
+        assert!(untold(&mut watch, at(11), seen(vec![problem("a")])).is_empty());
+
+        assert_eq!(untold(&mut watch, at(12), over), ["drop a"]);
+    }
+}
+
+/// The operator knows of it, though not how it stood last.
+#[test]
+fn what_was_told_in_an_earlier_form_is_told_to_be_over() {
+    let mut watch = Watch::default();
+    told(&mut watch, at(0), seen(vec![problem("a")]));
+    told(&mut watch, at(10), seen(vec![problem("a")]));
+    let worse = Problem {
+        form: "worse",
+        ..problem("a")
+    };
+    assert_eq!(untold(&mut watch, at(11), seen(vec![worse])), ["a is bad"]);
+
+    assert_eq!(untold(&mut watch, at(12), well("a")), ["a is well"]);
+}
+
+#[test]
+fn what_is_again_as_it_was_told_is_not_told_twice() {
+    let mut watch = Watch::default();
+    told(&mut watch, at(0), seen(vec![problem("a")]));
+    told(&mut watch, at(10), seen(vec![problem("a")]));
+    let worse = Problem {
+        form: "worse",
+        ..problem("a")
+    };
+    untold(&mut watch, at(11), seen(vec![worse]));
+
+    let back = untold(&mut watch, at(12), seen(vec![problem("a")]));
+    assert_eq!(back, ["drop a"]);
+    assert!(untold(&mut watch, at(13), seen(vec![problem("a")])).is_empty());
+}
+
+/// Only their number is told, so nobody knows which they were.
+#[test]
+fn the_end_of_what_was_held_back_is_not_told() {
+    let mut watch = Watch::default();
+    untold(&mut watch, at(0), seen(vec![problem("a")]));
+    assert_eq!(
+        untold(&mut watch, at(10), seen(vec![problem("a")])).len(),
+        1
+    );
+    watch.was_held_back("a");
+
+    assert!(untold(&mut watch, at(11), seen(vec![problem("a")])).is_empty());
+    assert_eq!(untold(&mut watch, at(12), well("a")), ["drop a"]);
 }
