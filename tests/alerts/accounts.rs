@@ -3,6 +3,8 @@
 use std::time::Duration;
 
 use torii::pool::Outcome;
+use torii::sealer::Owner;
+use torii::store::AccountKind;
 
 use super::told::Told;
 use super::{HOUR, MINUTE};
@@ -221,4 +223,36 @@ async fn a_key_refused_with_403_is_told() {
     assert!(told.over(4).await.is_empty());
     told.serve(1);
     assert_eq!(told.texts().await, ["Account one of prov works again."]);
+}
+
+/// No request reaches the provider, so no failed one tells of it.
+#[tokio::test]
+async fn a_sign_in_whose_refresh_never_ended_is_told() {
+    let more = "[providers.codex]\nbase_url = \"http://127.0.0.1:1\"\nauth = \"chatgpt\"";
+    let mut told = Told::by("cat >> \"$0\"; echo >> \"$0\"", more).await;
+    let state = told.gateway.state.clone();
+    let owner = Owner {
+        kind: AccountKind::ChatGpt,
+        provider: "codex",
+        name: "one",
+    };
+    let sealed = state.master.seal(owner, b"{}");
+    let check = state.master_check.as_deref();
+    let store = &state.store;
+    let signed = store.sign_in_account("codex", "one", &sealed, check).await;
+    let id = signed.unwrap().id;
+    assert!(store.claim_refresh(id, "gone", 1, 2).await.unwrap());
+    assert!(store.fence_refresh(id, "gone", &sealed, 1).await.unwrap());
+
+    // One of another instance may be under way.
+    assert!(told.over(1).await.is_empty());
+    let said = told.over(2).await;
+
+    assert_eq!(said.len(), 1, "{said:?}");
+    let start =
+        "Provider codex has no working account, so its requests may fail. Account one: Stuck";
+    assert!(said[0].starts_with(start), "{said:?}");
+    assert!(said[0].contains("torii account login"), "{said:?}");
+    store.release_refresh(id, "gone").await.unwrap();
+    assert_eq!(told.over(1).await, ["Provider codex works again."]);
 }

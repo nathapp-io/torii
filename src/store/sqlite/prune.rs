@@ -19,7 +19,7 @@ impl Sqlite {
         before: i64,
         most: u32,
     ) -> Result<u64, StoreError> {
-        self.run(move |conn| Ok(conn.execute(PRUNE, params![before, most])? as u64))
+        self.run_at_once(move |conn| Ok(conn.execute(PRUNE, params![before, most])? as u64))
             .await
     }
 }

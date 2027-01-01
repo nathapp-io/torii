@@ -1,6 +1,6 @@
 //! The SQL of sign-ins and refresh claims.
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::{Sqlite, check};
 use crate::store::accounts::CHATGPT_KIND;
@@ -41,10 +41,7 @@ impl Sqlite {
                 Err(error) => return Err(error.into()),
             };
             // A new sign-in supersedes a refused or unresolved exchange.
-            tx.execute(
-                "DELETE FROM refresh_claims WHERE account_id = ?1 AND until = 9223372036854775807",
-                [account.id],
-            )?;
+            remove_fence(&tx, account.id)?;
             tx.commit()?;
             Ok(account)
         })
@@ -69,6 +66,10 @@ impl Sqlite {
                  WHERE id = ?1 AND secret = ?2 AND deleted = 0",
                 params![id, old, new],
             )?;
+            // With the new tokens the exchange is settled, whoever ends now.
+            if changed > 0 {
+                remove_fence(&tx, id)?;
+            }
             tx.commit()?;
             Ok(changed > 0)
         })
@@ -174,4 +175,13 @@ impl Sqlite {
         })
         .await
     }
+}
+
+/// Removes the account's fence or refusal; an ordinary claim stays.
+fn remove_fence(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM refresh_claims WHERE account_id = ?1 AND until = 9223372036854775807",
+        [id],
+    )?;
+    Ok(())
 }

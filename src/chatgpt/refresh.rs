@@ -86,9 +86,13 @@ pub struct Refreshes {
     /// Per account, the sealed secret a refresh failed for now from, and when
     /// by `Clock`: no other refresh of it is tried for a while.
     failed: Mutex<HashMap<i64, (Vec<u8>, SystemTime)>>,
-    /// Whether the end of `serve` has begun, and how many refreshes have
-    /// asked the issuer and not yet stored what it gave. One lock for both,
-    /// so a refresh either is counted before a stop or sees it.
+    /// Per account, the sealed secret whose fence outlasted a whole wait.
+    /// Whoever set it has most likely ended, so no request waits for it again
+    /// until it is seen to be gone.
+    abandoned: Mutex<HashMap<i64, Vec<u8>>>,
+    /// Whether the end of `serve` has begun, and how many refreshes may have a
+    /// fence that they have not tried to remove yet. One lock for both, so a
+    /// refresh either is counted before a stop or sees it.
     asking: Mutex<Asked>,
     asked: Notify,
 }
@@ -152,6 +156,33 @@ impl Refreshes {
             .contains(&(id, from.to_vec()))
     }
 
+    /// Whether a refresh of the account is under way in this instance.
+    pub(crate) fn is_running(&self, id: i64) -> bool {
+        self.running().contains_key(&id)
+    }
+
+    fn abandoned(&self) -> MutexGuard<'_, HashMap<i64, Vec<u8>>> {
+        self.abandoned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remembers that the fence of this secret was waited for in vain.
+    fn note_abandoned(&self, id: i64, from: &[u8]) {
+        self.abandoned().insert(id, from.to_vec());
+    }
+
+    /// The account has no fence now: a later one is waited for.
+    fn forget_abandoned(&self, id: i64) {
+        self.abandoned().remove(&id);
+    }
+
+    fn is_abandoned(&self, id: i64, from: &[u8]) -> bool {
+        self.abandoned()
+            .get(&id)
+            .is_some_and(|secret| secret == from)
+    }
+
     /// From now on no refresh asks the issuer.
     pub fn stop(&self) {
         self.asked().stopping = true;
@@ -161,8 +192,8 @@ impl Refreshes {
         self.asking.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Counts a refresh that is about to ask the issuer; `None` once a stop
-    /// has begun.
+    /// Counts a refresh that is about to set its fence and ask the issuer;
+    /// `None` once a stop has begun.
     fn begin_asking(&self) -> Option<Asking<'_>> {
         let mut asked = self.asked();
         if asked.stopping {
@@ -173,7 +204,8 @@ impl Refreshes {
     }
 
     /// Waits for the refreshes that have asked the issuer to store what they
-    /// got, for at most `within`. False when some have not.
+    /// got and remove their fence, for at most `within`. False when some have
+    /// not.
     pub async fn settled(&self, within: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + within;
         loop {
@@ -188,7 +220,7 @@ impl Refreshes {
     }
 }
 
-/// Counts a refresh that asks the issuer until it is dropped.
+/// Counts a refresh from before its fence until it is dropped.
 struct Asking<'a>(&'a Refreshes);
 
 impl Drop for Asking<'_> {

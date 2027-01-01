@@ -3,17 +3,10 @@
 use super::*;
 use torii::chatgpt::refresh::{Outcome, refresh};
 
-#[tokio::test]
-async fn a_failed_release_after_storing_tokens_is_reconciled_after_recovery() {
-    release_after_recovery(true).await;
-}
-
+/// New tokens are stored and the fence removed in one step, so only a refresh
+/// that stored none has a release that can fail.
 #[tokio::test]
 async fn a_failed_release_after_a_temporary_failure_is_reconciled_after_recovery() {
-    release_after_recovery(false).await;
-}
-
-async fn release_after_recovery(renew: bool) {
     let s = setup().await;
     let old = sign_in(&s.gateway, &s.issuer, "old", 3600).await;
     let accounts = s.gateway.store.list_accounts(None).await.unwrap();
@@ -32,24 +25,14 @@ async fn release_after_recovery(renew: bool) {
          FOR EACH ROW EXECUTE FUNCTION refuse_release();",
         )
         .await;
-    let new = jwt("new");
-    s.issuer.enqueue(if renew {
-        renewed(&new, "r-new")
-    } else {
-        reply(503, json!({}))
-    });
+    s.issuer.enqueue(reply(503, json!({})));
 
     assert_eq!(
         refresh(&s.gateway.state, &account, &sealed, tokens).await,
-        if renew {
-            Outcome::Renewed
-        } else {
-            Outcome::FailedForNow
-        }
+        Outcome::FailedForNow
     );
     assert!(s.gateway.store.account_state(id).await.unwrap().unwrap().2);
-    let expected = if renew { new } else { old };
-    assert_eq!(stored(&s.gateway).await.unwrap().access_token, expected);
+    assert_eq!(stored(&s.gateway).await.unwrap().access_token, old);
     assert!(s.upstream.seen().is_empty());
 
     // The claim's ordinary expiry does not remove a fence. Recovery must
@@ -73,7 +56,7 @@ async fn release_after_recovery(renew: bool) {
         "release was not reconciled after database recovery"
     );
     assert_eq!(send(&s.gateway, &s.key).await, 200);
-    assert_eq!(bearers(&s.upstream), [format!("Bearer {expected}")]);
+    assert_eq!(bearers(&s.upstream), [format!("Bearer {old}")]);
     assert_eq!(refreshes(&s.issuer), 1);
 }
 

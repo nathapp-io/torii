@@ -1291,7 +1291,9 @@ header: each stays where it is until that account rests, is disabled, or the
 binding has been idle for an hour.
 
 An account whose stored secret the master key does not open is listed as
-`unreadable`, and `serve` logs how many there are.
+`unreadable`, and `serve` logs how many there are. A ChatGPT account whose sign-in
+was left by a refresh that did not finish is listed as `stuck` (see
+[Refreshing a ChatGPT sign-in](#refreshing-a-chatgpt-sign-in)).
 
 ## Account switching
 
@@ -1402,17 +1404,20 @@ them.
 - One refresh of an account runs at a time. Requests that need it meanwhile wait
   for it and use its tokens. Instances on one PostgreSQL database share a claim
   for 90 seconds; an instance that waits for another's claim looks again every
-  250 ms for up to 30 seconds. Before asking the issuer, the holder durably
+  250 ms for up to 30 seconds. A fence that outlasts that wait is not waited for
+  again: later requests go on to the next account at once. Before asking the issuer, the holder durably
   fences the exact stored sign-in. This fence does not expire: peers cannot
   select its tokens or take over an unresolved issuer exchange. Ordinary claims
   that have not reached this step still expire after 90 seconds.
 - A refresh goes on when its caller leaves.
 - A sign-in stored while a refresh is under way wins over it.
+- The new tokens are stored and the fence removed in one step.
 - When the database refuses the new tokens, the write is tried again every
   second for up to 30 seconds. After that, or when the master key has changed,
   they are dropped and the account must be signed in again.
 - A stop waits up to 5 seconds, beside storing the last usage rows, for a
-  refresh that has asked the issuer; no refresh starts after a stop has begun.
+  refresh that has asked the issuer, until its fence is removed too; no refresh
+  starts after a stop has begun.
 - When the issuer refuses the refresh for good, the sign-in has ended: torii
   records that for every instance, disables the account and tries the next one.
   Every forwarding path also checks process-local refusal memory against the
@@ -1421,8 +1426,10 @@ them.
   both fail. Each write is tried for 30 seconds in the foreground, then any
   unfinished writes are retried every second in the background while this
   process lives. A replacement sign-in always wins over these writes.
-  A crash or an unreleasable fence leaves the sign-in unavailable, even after
-  database recovery; a restart does not reconcile it. The fence or refusal
+  A crash before the issuer's answer is stored, or an unreleasable fence,
+  leaves the sign-in unavailable, even after database recovery; a restart does
+  not reconcile it. The account is then listed as `stuck`, and told of by the
+  [alerts](#alerts). The fence or refusal
   record stays until a new sign-in replaces the secret; enabling the account
   does not clear it. Run `torii account login <provider> <name>` to recover.
   Requests that selected credentials before fencing may already be in flight.
@@ -1938,7 +1945,8 @@ keep_days = 400
 
 Then torii deletes the ledger rows that are older, when it starts, once an hour and
 after a `torii reload` that changes the number, a thousand at a time. A line in the
-log says how many. A reload that takes the number back ends a run under way. **What is deleted is gone**, but for a backup from before (see
+log says how many. When that fails, as while another program has the database locked, it
+is tried again a minute later. A reload that takes the number back ends a run under way. **What is deleted is gone**, but for a backup from before (see
 [Backup and restore](#backup-and-restore)): reports no longer count it, and `torii usage` says so when `--since` goes back
 further. The newest row of each key stays and is counted, however old it is, so that
 the listing still tells when the key was last used.
@@ -1962,8 +1970,8 @@ database, last):
 - methods other than GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS: 405;
 - paths with `..` or `.` segments, also with a parameter as in `..;x`, encoded
   slashes or over-encoded characters, doubled slashes or backslashes: 400;
-- a gateway key in the query string, or in a header that would be forwarded:
-  400;
+- a gateway key in the path, the query string, or a header that would be
+  forwarded: 400;
 - a missing, unknown, disabled, expired or deleted key, or one of a disabled
   project: 401. What does not have the form of a gateway key is refused without a look
   at the database, so also while that cannot be reached;
@@ -2067,7 +2075,7 @@ usage takes long: up to once an hour. It tells of:
 | `unknown_keys` | 20 or more requests came with a key that torii does not know, in this hour and the one before |
 | `held_back` | how many alerts were not told, as there were more than 20 in an hour |
 
-An account does not work while it rests or its secret cannot be opened, and when 3 or
+An account does not work while it rests, is `stuck` or its secret cannot be opened, and when 3 or
 more of its requests failed since its last good answer: with 401, 402, 429 or a status
 from 500, or with no answer. So a revoked key is told of once it was used three times,
 unless the provider refuses it with another status, such as 403. torii may still show

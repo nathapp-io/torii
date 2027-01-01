@@ -175,3 +175,25 @@ async fn an_expired_claim_cannot_be_fenced_even_by_its_former_holder() {
     assert!(!s.fence_refresh(id, "owner", b"one", 2000).await.unwrap());
     assert!(s.claim_refresh(id, "peer", 2000, 3000).await.unwrap());
 }
+
+#[tokio::test]
+async fn storing_the_new_tokens_removes_the_fence_of_their_refresh() {
+    let (_db, s) = store().await;
+    let check = s.keep_master_check(b"check").await.unwrap();
+    let account = s.sign_in_account("p", "n", b"one", Some(&check)).await;
+    let id = account.unwrap().id;
+    assert!(s.claim_refresh(id, "owner", 1000, 2000).await.unwrap());
+    assert!(s.fence_refresh(id, "owner", b"one", 1001).await.unwrap());
+
+    // One that stores nothing leaves it.
+    assert!(
+        !s.refreshed(id, b"other", b"two", Some(&check))
+            .await
+            .unwrap()
+    );
+    assert!(s.account_state(id).await.unwrap().unwrap().2);
+    assert!(s.refreshed(id, b"one", b"two", Some(&check)).await.unwrap());
+
+    let state = s.account_state(id).await.unwrap().unwrap();
+    assert_eq!(state, (true, b"two".to_vec(), false));
+}

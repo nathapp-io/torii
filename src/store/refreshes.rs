@@ -30,7 +30,9 @@ impl Store {
     }
 
     /// Replaces the secret while the stored one is still `old`, and says
-    /// whether it did. Nothing else about the account changes.
+    /// whether it did. The fence of the refresh goes with it, in one step, so
+    /// that no process can end between the two. Nothing else about the account
+    /// changes.
     pub async fn refreshed(
         &self,
         id: i64,

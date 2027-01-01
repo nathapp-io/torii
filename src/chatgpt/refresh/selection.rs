@@ -149,6 +149,9 @@ pub(crate) async fn selected(
         let Some((enabled, secret, fenced)) = state.store.account_state(id).await? else {
             return Ok(None);
         };
+        if !fenced {
+            state.chatgpt.refreshes.forget_abandoned(id);
+        }
         let ended = state.chatgpt.refreshes.locally_ended(id, &secret);
         if !enabled || !fenced || ended {
             return Ok(Some((enabled && !fenced && !ended, secret, taken)));
@@ -163,7 +166,12 @@ pub(crate) async fn selected(
         if let Some(done) = done {
             super::finished(done).await;
         } else {
+            let refreshes = &state.chatgpt.refreshes;
+            if refreshes.is_abandoned(id, &secret) {
+                return Ok(Some((false, secret, taken)));
+            }
             if tokio::time::Instant::now() >= deadline {
+                refreshes.note_abandoned(id, &secret);
                 return Ok(Some((false, secret, taken)));
             }
             tokio::time::sleep(super::WAIT_STEP).await;

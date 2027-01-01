@@ -20,7 +20,12 @@ pub(super) async fn run(
     if let Some(outcome) = claim(state, id, from, &holder).await {
         return outcome;
     }
-    let outcome = claimed(state, account, from, &holder, &tokens).await;
+    // Kept until the fence is removed, or that has failed: a stop waits for it.
+    let asking = state.chatgpt.refreshes.begin_asking();
+    let outcome = match asking {
+        Some(_) => claimed(state, account, from, &holder, &tokens).await,
+        None => Outcome::FailedForNow,
+    };
     if outcome == Outcome::Ended {
         state.chatgpt.refreshes.note_ended(id, from);
         let marked = mark_ended(state, id, from).await;
@@ -128,7 +133,14 @@ async fn claim(state: &AppState, id: i64, from: &[u8], holder: &str) -> Option<O
         if let Some(outcome) = changed(state, id, from).await {
             return Some(outcome);
         }
+        let refreshes = &state.chatgpt.refreshes;
+        if refreshes.is_abandoned(id, from) {
+            return Some(Outcome::FailedForNow);
+        }
         if Instant::now() >= deadline {
+            // Forgotten by `changed` where it is an ordinary claim, which runs
+            // out by itself.
+            refreshes.note_abandoned(id, from);
             tracing::warn!(account_id = id, "another instance kept the refresh claim");
             return Some(Outcome::FailedForNow);
         }
@@ -146,7 +158,12 @@ async fn changed(state: &AppState, id: i64, from: &[u8]) -> Option<Outcome> {
         // While a peer holds the pre-issuer fence, wait for its result rather
         // than forwarding or giving up immediately. Claim expiry is not proof
         // that the issuer exchange was safe to repeat.
-        Ok(Some((true, secret, _))) if secret == from => None,
+        Ok(Some((true, secret, fenced))) if secret == from => {
+            if !fenced {
+                state.chatgpt.refreshes.forget_abandoned(id);
+            }
+            None
+        }
         Ok(_) => Some(Outcome::Over),
         Err(error) => {
             tracing::warn!(account_id = id, %error, "cannot read the account to refresh");
@@ -180,9 +197,6 @@ async fn claimed(
             return Outcome::FailedForNow;
         }
     }
-    let Some(_asking) = state.chatgpt.refreshes.begin_asking() else {
-        return Outcome::FailedForNow;
-    };
     let issuer = Issuer {
         http: &state.http,
         base: &state.config.chatgpt.issuer,

@@ -23,6 +23,8 @@ pub(super) const UNKNOWN_PROVIDER: &str = "`provider` is not configured";
 const BY_OPERATOR: &str = "disabled by operator";
 pub(super) const UNREADABLE: &str = "stored secret could not be opened";
 pub(super) const NOT_FITTING: &str = "the provider's `auth` does not fit this account";
+const STUCK: &str = "a refresh of the sign-in did not finish or was refused; run `torii account \
+                     login` to sign in again";
 pub(crate) const NO_SECRET: &str = "the account has no secret";
 const SIGNED_IN: &str = "a ChatGPT account is signed in with `torii account login`";
 const SIGNED_IN_AGAIN: &str =
@@ -148,6 +150,8 @@ pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountIn
         ("unreadable", None, Some(UNREADABLE.to_string()))
     } else if !account.enabled {
         ("disabled", None, account.disabled_reason)
+    } else if is_stuck(state, &account).await? {
+        ("stuck", None, Some(STUCK.to_string()))
     } else if let Some(until) = state.pool.cooling_until(account.id) {
         let reason = state.pool.cooling_reason(account.id).map(reason_name);
         ("cooling", Some(rfc3339(until)), reason.map(String::from))
@@ -164,6 +168,20 @@ pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountIn
         enabled: account.enabled,
         kind: account.kind,
     })
+}
+
+/// Whether a ChatGPT sign-in cannot be used, as a refresh of it has neither
+/// ended nor is under way here. One in another instance looks the same for the
+/// moment that it takes.
+async fn is_stuck(state: &AppState, account: &Account) -> Result<bool, StoreError> {
+    let refreshes = &state.chatgpt.refreshes;
+    // Asked on both sides of the read, as one may end or begin meanwhile.
+    if account.kind != AccountKind::ChatGpt || refreshes.is_running(account.id) {
+        return Ok(false);
+    }
+    let found = state.store.account_state(account.id).await?;
+    let fenced = found.is_some_and(|(_, _, fenced)| fenced);
+    Ok(fenced && !refreshes.is_running(account.id))
 }
 
 fn reason_name(reason: CoolingReason) -> &'static str {
