@@ -161,3 +161,18 @@ fn a_key_is_short_from_a_refusal_until_half_its_share_is_free() {
     assert!(!load.for_reply(1, 100, 40).grow(21));
     assert!(!load.is_short(1));
 }
+
+#[test]
+fn what_a_refused_reply_gives_back_does_not_end_the_shortage() {
+    let load = Arc::new(Load::default());
+    let mut held = load.for_reply(1, 100, 40);
+    let mut refused = load.for_reply(1, 100, 40);
+    assert!(held.grow(20) && refused.grow(10));
+    assert!(!refused.grow(20));
+
+    drop(refused);
+    assert!(load.is_short(1), "the other still holds as much");
+
+    drop(held);
+    assert!(!load.is_short(1));
+}

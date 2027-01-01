@@ -111,6 +111,7 @@ impl Load {
             budget,
             share,
             bytes: 0,
+            refused: false,
         }
     }
 
@@ -170,12 +171,15 @@ pub struct Kept {
     /// The key it is for, and the most that all of that key may take.
     share: Option<(i64, u64)>,
     bytes: u64,
+    /// It asked for more than there was.
+    refused: bool,
 }
 
 impl Kept {
     /// Takes `more` bytes, or none and says so when they are not to be had.
     pub fn grow(&mut self, more: u64) -> bool {
         let took = self.take(more);
+        self.refused |= !took;
         if took {
             self.bytes += more;
         } else if self.memory().is_news(Instant::now()) {
@@ -239,7 +243,8 @@ impl Drop for Kept {
             let mut of_keys = memory.of_keys();
             if let Some(of) = of_keys.get_mut(&key) {
                 of.bytes -= self.bytes;
-                of.short &= of.bytes > share / 2;
+                // What a refused one gives back was there when it was refused.
+                of.short &= self.refused || of.bytes > share / 2;
                 if of.bytes == 0 {
                     of_keys.remove(&key);
                 }
