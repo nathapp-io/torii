@@ -201,6 +201,9 @@ pub async fn run(command: Command, home: &Home) -> ExitCode {
     if let Command::Backup(args) = command {
         return backup::run(args);
     }
+    if let Command::Alerts(alerts::AlertsCommand::Check(args)) = command {
+        return alerts::look(args, home).await;
+    }
     match dispatch(command, home).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

@@ -49,6 +49,10 @@ cat > "$CARGO_TARGET_DIR/release/torii" <<'END'
 case "$1" in
     --version) echo "torii 0.0.0" ;;
     backup) [ -z "$TORII_IS_OLD" ] ;;
+    alerts)
+        [ -z "$TORII_IS_OLD" ] || exit 2
+        [ "$3" = --help ] || [ -z "$CHECK_FAILS" ]
+        ;;
     *) exit 2 ;;
 esac
 END
@@ -73,6 +77,7 @@ esac
 
     const SERVICE: &str = "io.torii";
     const BACKUP: &str = "io.torii.backup";
+    const CHECK: &str = "io.torii.check";
 
     /// The home directory of a user, with stand-ins on the `PATH`.
     struct Mac {
@@ -246,6 +251,59 @@ esac
         assert!(!mac.plist(BACKUP).exists());
         assert!(!mac.plist(SERVICE).exists());
         assert!(mac.torii().join("config.toml").exists());
+    }
+
+    #[test]
+    fn a_check_runs_every_five_minutes_and_can_be_turned_off() {
+        let mac = Mac::installed();
+        let torii = mac.torii().join("bin/torii");
+
+        mac.does(&["check-on"]);
+        let alone = mac.job(CHECK);
+        mac.does(&["check-on", "/Volumes/a & b/torii backups"]);
+
+        assert_eq!(alone["ProgramArguments"], json!([torii, "alerts", "check"]));
+        let job = mac.job(CHECK);
+        let folder = "/Volumes/a & b/torii backups";
+        let words = json!([torii, "alerts", "check", "--backups", folder]);
+        assert_eq!(job["ProgramArguments"], words);
+        let home = json!({"TORII_HOME": mac.torii()});
+        assert_eq!(job["EnvironmentVariables"], home);
+        assert_eq!(job["StartInterval"], 300);
+        assert_eq!(job["StandardOutPath"], "/dev/null");
+        let log = json!(mac.torii().join("logs/check.log"));
+        assert_eq!(job["StandardErrorPath"], log);
+        assert_eq!(job["Label"], CHECK);
+        assert_eq!(mac.loaded(), [SERVICE, CHECK]);
+        mac.does(&["check-off"]);
+        mac.does(&["check-off"]);
+        assert_eq!(mac.loaded(), [SERVICE]);
+        assert!(!mac.plist(CHECK).exists());
+        mac.does(&["check-on"]);
+        mac.does(&["uninstall"]);
+        assert!(mac.loaded().is_empty() && !mac.plist(CHECK).exists());
+    }
+
+    #[test]
+    fn a_check_that_could_not_work_is_refused() {
+        let mac = Mac::new();
+        let run = |args: &[&str]| refusal(mac.command(args).output().unwrap());
+
+        assert!(run(&["check-on"]).contains("not installed"));
+        mac.does(&[]);
+        assert!(run(&["check-on", "backups"]).contains("absolute path"));
+        assert!(run(&["check-off", "/Volumes/other"]).contains("usage:"));
+        for (variable, says) in [
+            ("TORII_IS_OLD", "too old"),
+            ("CHECK_FAILS", "not turned on"),
+        ] {
+            let mut command = mac.command(&["check-on"]);
+            let said = refusal(command.env(variable, "yes").output().unwrap());
+            assert!(said.contains(says), "{said}");
+        }
+
+        assert_eq!(mac.loaded(), [SERVICE]);
+        assert!(!mac.plist(CHECK).exists());
     }
 
     #[test]

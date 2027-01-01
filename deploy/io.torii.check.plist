@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- A template: install-service.sh replaces __TORII_BIN__ and __HOME__ (the
+     torii home directory) for `check-on`, and adds the folder of the backups. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.torii.check</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__TORII_BIN__</string>
+        <string>alerts</string>
+        <string>check</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>TORII_HOME</key>
+        <string>__HOME__</string>
+    </dict>
+    <!-- Every five minutes, but not while the Mac sleeps. -->
+    <key>StartInterval</key>
+    <integer>300</integer>
+    <key>StandardOutPath</key>
+    <string>/dev/null</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/logs/check.log</string>
+</dict>
+</plist>
