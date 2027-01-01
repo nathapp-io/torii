@@ -12,6 +12,7 @@ use url::{Host, Url};
 use crate::wire::Wire;
 
 mod alerts;
+mod auth;
 mod chatgpt;
 mod file;
 mod ledger;
@@ -105,6 +106,8 @@ pub struct ProviderConfig {
     pub allow_paths: AllowPaths,
     /// Where `torii account test` sends its request, below `base_url`.
     pub test_path: Option<String>,
+    /// Whether an account goes out of use once its key is refused there.
+    pub disable_revoked: bool,
     /// Not from the file: a provider torii has without being told.
     pub built_in: bool,
 }
@@ -155,6 +158,7 @@ struct RawProvider {
     prices: HashMap<String, Price>,
     allow_paths: Option<Vec<String>>,
     test_path: Option<String>,
+    disable_revoked: Option<bool>,
 }
 
 impl Config {
@@ -304,7 +308,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
     };
     let auth = match raw.auth.as_deref() {
         None => AuthStyle::Mirror,
-        Some(value) => auth_style(value).ok_or_else(|| {
+        Some(value) => auth::auth_style(value).ok_or_else(|| {
             invalid(
                 "auth",
                 "must be mirror, bearer, x-api-key, header:<name>, chatgpt or none",
@@ -324,6 +328,8 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         .transpose()?;
     let allow_paths = paths::read(raw.allow_paths).map_err(|why| invalid("allow_paths", why))?;
     let test_path = test_path::read(raw.test_path).map_err(|why| invalid("test_path", why))?;
+    let disable_revoked = test_path::revoked(raw.disable_revoked, test_path.as_deref(), &auth)
+        .map_err(|why| invalid("disable_revoked", why))?;
     Ok(ProviderConfig {
         id,
         base_url,
@@ -334,6 +340,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         prices: raw.prices,
         allow_paths,
         test_path,
+        disable_revoked,
         built_in: false,
     })
 }
@@ -371,26 +378,6 @@ fn wire_setting(value: &str) -> Option<WireSetting> {
         _ => return None,
     };
     Some(WireSetting::Fixed(wire))
-}
-
-fn auth_style(value: &str) -> Option<AuthStyle> {
-    match value {
-        "mirror" => Some(AuthStyle::Mirror),
-        "bearer" => Some(AuthStyle::Bearer),
-        "x-api-key" => Some(AuthStyle::XApiKey),
-        "chatgpt" => Some(AuthStyle::ChatGpt),
-        "none" => Some(AuthStyle::None),
-        _ => value
-            .strip_prefix("header:")
-            .filter(|name| is_header_name(name))
-            .map(|name| AuthStyle::Header(name.to_string())),
-    }
-}
-
-/// An HTTP field name: a non-empty token (RFC 9110, section 5.6.2).
-fn is_header_name(name: &str) -> bool {
-    let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
-    !name.is_empty() && name.chars().all(token)
 }
 
 #[cfg(test)]

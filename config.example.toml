@@ -70,6 +70,8 @@ base_url = "https://example.test/zen/go/v1"
 # allow_paths = ["inference"]  # what a gateway key may call: `inference`, or
 #                            # paths such as "POST v1/audio"; all when unset
 # test_path = "models"       # what `torii account test` asks for, below base_url
+# disable_revoked = true     # take an account out of use once its key is refused;
+#                            # needs test_path; false when unset
 # idle_timeout_secs = 600    # cut a reply that stays silent this long
 # allow_insecure_http = false  # http is otherwise for loopback hosts only
 # Unset by default. When set, torii overwrites the caller's user-agent with it

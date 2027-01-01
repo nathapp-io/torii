@@ -83,7 +83,7 @@ fn every_setting_is_compared_and_listed_in_order() {
     let new = Config::parse(
         "[providers.p]\nbase_url = \"https://b.test\"\nwire = \"opaque\"\n\
              auth = \"bearer\"\nidle_timeout_secs = 5\nuser_agent = \"x/1\"\n\
-             test_path = \"v1/models\"\n\
+             test_path = \"v1/models\"\ndisable_revoked = true\n\
              [providers.p.prices]\nm = { input = 1.0, output = 1.0 }",
     )
     .unwrap();
@@ -98,6 +98,7 @@ fn every_setting_is_compared_and_listed_in_order() {
         "user_agent",
         "prices",
         "test_path",
+        "disable_revoked",
     ];
     assert_eq!(settings, expected);
 }
