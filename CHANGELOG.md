@@ -77,6 +77,9 @@
   at the provider until it is revoked there. A version from before this one
   shows a deleted account as a disabled one under its name with `#` and its id;
   the README says what to do before you go back to one.
+- A rest for a spent quota lasts as long as the provider asks: a later `retry-after`
+  prolongs it, a 429 during the short rest after an error is no longer lost, and a
+  success of a request that was sent before the 429 does not end it.
 
 ## 0.2.0 - 2026-12-30
 

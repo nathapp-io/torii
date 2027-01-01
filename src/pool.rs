@@ -212,10 +212,11 @@ impl Pool {
     /// replaced in between is not taken to be the older one.
     pub fn taken(&self, account_id: i64) -> Taken {
         let cooling = self.cooling();
-        let clears = cooling.get(&account_id).map_or(0, |state| state.clears);
+        let state = cooling.get(&account_id);
         Taken {
             id: account_id,
-            clears,
+            clears: state.map_or(0, |state| state.clears),
+            quotas: state.map_or(0, |state| state.quotas),
         }
     }
 
@@ -236,11 +237,11 @@ impl Pool {
             state.failures = Some(Failures::one_more(state.failures, now));
         }
         match outcome {
+            // It was sent before the account ran out.
+            Outcome::Ok if state.is_spent_since(taken, now) => {}
             // An account that served a request is healthy, resting or not.
             Outcome::Ok => state.end(),
-            Outcome::Quota { retry_after } => {
-                state.strike(now, *retry_after, CoolingReason::Quota);
-            }
+            Outcome::Quota { retry_after } => state.quota(now, *retry_after),
             Outcome::Transient => {
                 state.cool(now, TRANSIENT_COOLDOWN, CoolingReason::Transient);
             }

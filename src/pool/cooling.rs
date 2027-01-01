@@ -29,14 +29,18 @@ pub(super) struct Cooling {
     pub(super) failures: Option<Failures>,
     /// How often the operator has had the account start over.
     pub(super) clears: u64,
+    /// How often a quota reply has begun or prolonged a rest.
+    pub(super) quotas: u64,
 }
 
 /// An account as it was when a request took its secret. What the request learns
-/// says nothing about the account once that has been cleared.
+/// says nothing about the account once that has been cleared, and its success
+/// nothing about a quota reply that came later.
 #[derive(Clone, Copy)]
 pub struct Taken {
     pub id: i64,
     pub(super) clears: u64,
+    pub(super) quotas: u64,
 }
 
 impl Cooling {
@@ -48,6 +52,7 @@ impl Cooling {
     pub(super) fn end(&mut self) {
         *self = Cooling {
             clears: self.clears,
+            quotas: self.quotas,
             ..Cooling::default()
         };
     }
@@ -74,5 +79,33 @@ impl Cooling {
         let backoff = QUOTA_BASE.saturating_mul(2_u32.saturating_pow(self.strikes));
         self.cool(now, wait.unwrap_or(backoff).min(MAX_COOLDOWN), reason);
         self.strikes = self.strikes.saturating_add(1);
+    }
+
+    /// Rests the account for a quota reply. While it rests already, the reply
+    /// counts only if it names a later end, which is the provider's own word,
+    /// or if the rest is the short one after an error.
+    pub(super) fn quota(&mut self, now: SystemTime, retry_after: Option<Duration>) {
+        let after_error = self.reason == Some(CoolingReason::Transient);
+        if self.is_cooling(now) && !after_error {
+            let until = retry_after.map(|wait| now + wait.min(MAX_COOLDOWN));
+            if until <= self.until {
+                return;
+            }
+            self.until = until;
+        } else {
+            // Of an error's rest only the end is kept, if it is later.
+            let until = self.until;
+            self.until = None;
+            self.strike(now, retry_after, CoolingReason::Quota);
+            self.until = self.until.max(until);
+        }
+        self.reason = Some(CoolingReason::Quota);
+        self.quotas += 1;
+    }
+
+    /// Whether the account rests for a quota reply that came after `taken`.
+    pub(super) fn is_spent_since(&self, taken: Taken, now: SystemTime) -> bool {
+        let quota = self.reason == Some(CoolingReason::Quota);
+        quota && self.is_cooling(now) && self.quotas != taken.quotas
     }
 }

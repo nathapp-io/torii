@@ -1300,7 +1300,7 @@ reply has reached the caller.
 
 | Reply from the provider | Effect |
 |---|---|
-| 429 or 402 | The account rests for the provider's `retry-after` (at most 1 hour), else 5 minutes, doubling each time up to 1 hour. The next account is tried. |
+| 429 or 402 | The account rests for the provider's `retry-after` (at most 1 hour), else 5 minutes, doubling each time up to 1 hour. The next account is tried. A later `retry-after` prolongs a rest that is running, and never shortens it. |
 | 401 | A `chatgpt` account first gets one retry (see below). The next account is tried. The first rests (5 minutes, doubling to 1 hour) only if a later account then succeeds. |
 | 403 | Passed back unchanged. Nothing else happens. |
 | 5xx, connect error, no headers within the idle timeout | The account rests 30 seconds. The next account is tried. |
@@ -1308,7 +1308,8 @@ reply has reached the caller.
 
 A resting account is tried last, not skipped: the healthy accounts come first, in
 the order set, then the resting ones, the soonest to be done first. A success
-ends an account's rest. So a forwarded request gets a provider's reply whenever
+ends an account's rest, unless its request was sent before the 429 or 402 that
+the account rests for. So a forwarded request gets a provider's reply whenever
 one can be had, and when every attempt fails the caller gets the last provider
 reply unchanged.
 
