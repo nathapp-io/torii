@@ -1,11 +1,11 @@
 //! The SQL of the setting that stops a key's uncounted requests, and of the
 //! numbers of the requests that are uncounted.
 
-use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::Sqlite;
 use super::schema::raise_mark;
+use crate::store::days::OF_UNCOUNTED;
 use crate::store::{Scope, StoreError, Uncounted};
 
 /// The step that added the setting. A version from before it would let a
@@ -32,50 +32,8 @@ impl Sqlite {
         of: Vec<(Scope, i64)>,
         except: Vec<String>,
     ) -> Result<Vec<Uncounted>, StoreError> {
-        let except = serde_json::to_string(&except)?;
-        self.run(move |conn| {
-            // Stay below SQLite's 500 compound terms and 999 legacy bind
-            // parameters. Every batch shares a snapshot and the same excluded
-            // queue uids, so order and queue deduplication are unchanged.
-            let tx = conn.transaction()?;
-            let mut result = Vec::with_capacity(of.len());
-            for batch in of.chunks(400) {
-                let mut values = vec![Value::from(except.clone())];
-                // One select for each pair, numbered to keep their order.
-                let selects: Vec<String> = batch
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .map(|(n, (scope, since))| {
-                        let id_at = values.len() + 1;
-                        let (of_scope, id) = scope.condition(&format!("?{id_at}"));
-                        values.extend([Value::from(id), Value::from(since)]);
-                        let start = id_at + 1;
-                        // Rows from before there were uids have none.
-                        format!(
-                            "SELECT {n} AS n, {UNCOUNTED} FROM ledger l
-                         WHERE {of_scope} AND l.at >= ?{start}
-                             AND (l.uid IS NULL
-                                 OR l.uid NOT IN (SELECT value FROM json_each(?1)))"
-                        )
-                    })
-                    .collect();
-                let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
-                let mut statement = tx.prepare(&sql)?;
-                let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
-                    let count = |column| row.get::<_, i64>(column).map(i64::unsigned_abs);
-                    Ok(Uncounted {
-                        tokens: count(1)?,
-                        cost: count(2)?,
-                        unpriced: count(3)?,
-                    })
-                })?;
-                result.extend(rows.collect::<Result<Vec<_>, _>>()?);
-            }
-            tx.commit()?;
-            Ok(result)
-        })
-        .await
+        let sums = self.sums(of, except, OF_UNCOUNTED, UNCOUNTED).await?;
+        Ok(sums.into_iter().map(Uncounted::of).collect())
     }
 
     /// Returns false when there is no such key, or it is deleted.

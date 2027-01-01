@@ -1,10 +1,9 @@
 //! The SQL of the setting that stops a key's uncounted requests, and of the
 //! numbers of the requests that are uncounted.
 
-use sqlx::{AssertSqlSafe, Row};
-
 use super::schema::raise_mark;
 use super::{Postgres, begin};
+use crate::store::days::OF_UNCOUNTED;
 use crate::store::{Scope, StoreError, Uncounted};
 
 /// The step that added the setting. A version from before it would let a
@@ -15,7 +14,7 @@ const STEP: i64 = 6;
 /// The columns `uncounted` reads: the rows that may be billed and report no
 /// token count, those that have no cost, and of these the ones that do report
 /// tokens. A row from before there was a mark has none, so it is in no number.
-pub(super) const UNCOUNTED: &str = "COUNT(*) FILTER (WHERE l.billable IS TRUE
+pub(in crate::store) const UNCOUNTED: &str = "COUNT(*) FILTER (WHERE l.billable IS TRUE
         AND COALESCE(l.input_tokens, l.output_tokens,
                      l.cache_read_tokens, l.cache_write_tokens) IS NULL),
     COUNT(*) FILTER (WHERE l.billable IS TRUE AND l.cost_usd IS NULL),
@@ -31,45 +30,8 @@ impl Postgres {
         of: Vec<(Scope, i64)>,
         except: Vec<String>,
     ) -> Result<Vec<Uncounted>, StoreError> {
-        let mut values = Vec::new();
-        // One select for each pair, numbered to keep their order.
-        let selects: Vec<String> = of
-            .into_iter()
-            .enumerate()
-            .map(|(n, (scope, since))| {
-                // `$1` is the list of uids.
-                let id_at = values.len() + 2;
-                let (of_scope, id) = scope.condition(&format!("${id_at}"));
-                values.extend([id, since]);
-                let start = id_at + 1;
-                format!(
-                    "SELECT {UNCOUNTED}, {n} AS n FROM ledger l
-                     WHERE {of_scope} AND l.at >= ${start}
-                         AND l.uid NOT IN (SELECT unnest($1::text[]))"
-                )
-            })
-            .collect();
-        let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
-        self.run(move |conn| {
-            Box::pin(async move {
-                let query = sqlx::query(AssertSqlSafe(sql)).bind(except);
-                let query = values
-                    .into_iter()
-                    .fold(query, |query, value| query.bind(value));
-                let rows = query.fetch_all(conn).await?;
-                rows.iter()
-                    .map(|row| {
-                        let count = |column| row.try_get::<i64, _>(column).map(i64::unsigned_abs);
-                        Ok(Uncounted {
-                            tokens: count(0)?,
-                            cost: count(1)?,
-                            unpriced: count(2)?,
-                        })
-                    })
-                    .collect()
-            })
-        })
-        .await
+        let sums = self.sums(of, except, OF_UNCOUNTED, UNCOUNTED).await?;
+        Ok(sums.into_iter().map(Uncounted::of).collect())
     }
 
     /// Returns false when there is no such key, or it is deleted.

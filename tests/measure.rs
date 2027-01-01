@@ -3,10 +3,12 @@
 
 mod common;
 
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::TestDb;
-use torii::store::{DEFAULT_PROJECT, Scope, Store};
+use torii::store::{DEFAULT_PROJECT, LedgerRow, Scope, Store};
+use torii::usage::Usage;
+use torii::wire::Wire;
 
 /// The rows of the project that is asked about; as many again are of others.
 const ROWS_OF_THE_PROJECT: u64 = 500_000;
@@ -14,10 +16,14 @@ const KEYS_OF_THE_PROJECT: i64 = 10;
 const OTHER_KEYS: i64 = 50;
 const ROWS_OF_ONE_KEY: u64 = ROWS_OF_THE_PROJECT / KEYS_OF_THE_PROJECT as u64;
 const CALLS: usize = 50;
+const CHECKS_AT_ONCE: usize = 16;
+/// As many as may wait at once.
+const ROWS_STORED: i64 = 10_000;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const MONTH_DAYS: u32 = 30;
-/// Any time will do: it is the start of the month measured.
-const MONTH_START_SECS: u64 = 1_800_000_000;
+/// Any midnight will do, as all windows begin at one: it is the start of the
+/// month measured.
+const MONTH_START_SECS: u64 = 1_800_057_600;
 
 /// The project measured and the first of its keys.
 async fn keys(store: &Store) -> (i64, i64) {
@@ -79,6 +85,82 @@ async fn fill(db: &TestDb, first_key: i64) {
     }
 }
 
+/// The starts of the windows on the last day of the month, when they hold the
+/// most.
+fn windows() -> [SystemTime; 3] {
+    let month = UNIX_EPOCH + Duration::from_secs(MONTH_START_SECS);
+    [month + DAY * 29, month + DAY * 23, month]
+}
+
+fn database(db: &TestDb) -> &'static str {
+    match db.is_postgres() {
+        true => "PostgreSQL",
+        false => "SQLite",
+    }
+}
+
+/// How long another key waits while one key's limits are checked all the time,
+/// and how long rows take to be stored.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, not a test"]
+async fn other_work_beside_the_checks_of_a_million_rows() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let (_, first_key) = keys(&store).await;
+    fill(&db, first_key).await;
+    let (_, other) = store.create_key("other", None).await.unwrap();
+    let database = database(&db);
+
+    let row = |key_id| LedgerRow {
+        at: SystemTime::now(),
+        key_id,
+        project_id: 1,
+        tag: None,
+        provider: "prov".to_string(),
+        account_id: None,
+        wire: Wire::OpenAiChat,
+        model: None,
+        status: 200,
+        latency_ms: 800,
+        completed: true,
+        usage: Usage::default(),
+        cost_usd: None,
+        billable: true,
+    };
+    let asked = Instant::now();
+    for n in 0..ROWS_STORED {
+        store.record(row(first_key + n % KEYS_OF_THE_PROJECT));
+    }
+    assert!(store.flush(Duration::from_secs(60)).await);
+    let took = asked.elapsed();
+    println!("{database}: {ROWS_STORED} rows stored in {took:?}");
+
+    let busy: Vec<_> = (0..CHECKS_AT_ONCE)
+        .map(|_| {
+            let store = store.clone();
+            let of = windows().map(|since| (Scope::Key(first_key), since));
+            tokio::spawn(async move {
+                loop {
+                    store.totals(&of).await.unwrap();
+                }
+            })
+        })
+        .collect();
+    let mut times = Vec::with_capacity(CALLS);
+    for _ in 0..CALLS {
+        let asked = Instant::now();
+        store.find_key(&other).await.unwrap();
+        times.push(asked.elapsed());
+    }
+    busy.iter().for_each(|checks| checks.abort());
+    times.sort();
+    println!(
+        "{database}: another key beside {CHECKS_AT_ONCE} checks: median {:?}, slowest {:?}",
+        times[CALLS / 2],
+        times[CALLS - 1]
+    );
+}
+
 #[tokio::test]
 #[ignore = "a measurement, not a test"]
 async fn totals_on_a_million_rows() {
@@ -86,14 +168,8 @@ async fn totals_on_a_million_rows() {
     let store = db.store().await;
     let (project, first_key) = keys(&store).await;
     fill(&db, first_key).await;
-    let month = UNIX_EPOCH + Duration::from_secs(MONTH_START_SECS);
-    // Asked on the last day of the month, when the windows hold the most.
-    let since = [month + DAY * 29, month + DAY * 23, month];
-    let database = if db.is_postgres() {
-        "PostgreSQL"
-    } else {
-        "SQLite"
-    };
+    let since = windows();
+    let database = database(&db);
 
     for (scope, rows) in [
         (Scope::Key(first_key), ROWS_OF_ONE_KEY),

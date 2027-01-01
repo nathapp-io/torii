@@ -140,6 +140,15 @@ impl Counted {
 }
 
 impl Totals {
+    /// From the sums of the columns of `TOTALS`.
+    pub(super) fn of([requests, tokens, cost_usd]: [f64; 3]) -> Totals {
+        Totals {
+            requests: requests as u64,
+            tokens: tokens as u64,
+            cost_usd,
+        }
+    }
+
     /// Adds a row that is not read from the database.
     fn add(&mut self, row: Counted) {
         self.requests += 1;

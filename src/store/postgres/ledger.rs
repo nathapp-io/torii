@@ -6,16 +6,25 @@ use sqlx::{AssertSqlSafe, Postgres as Db, QueryBuilder, Row};
 use super::errors::cancelled;
 use super::uncounted::UNCOUNTED;
 use super::{Postgres, begin};
+use crate::store::days::{Dialect, OF_TOTALS, PAIRS_AT_ONCE, Part, add_up, statement};
 use crate::store::ledger::{integer, millis, most_used};
 use crate::store::queue::Queued;
 use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, Uncounted};
 
 /// The columns `totals` reads. A sum of `BIGINT` cannot overflow.
-pub(super) const TOTALS: &str = "COUNT(*),
+pub(in crate::store) const TOTALS: &str = "COUNT(*),
     (COALESCE(SUM(l.input_tokens), 0) + COALESCE(SUM(l.output_tokens), 0)
         + COALESCE(SUM(l.cache_read_tokens), 0)
         + COALESCE(SUM(l.cache_write_tokens), 0))::double precision,
     COALESCE(SUM(l.cost_usd), 0)::double precision";
+
+/// The uids are an array.
+pub(in crate::store) const DIALECT: Dialect = Dialect {
+    parameter: '$',
+    kept: "l.uid NOT IN (SELECT unnest($1::text[]))",
+    left_out: "ledger l WHERE l.uid = ANY($1::text[])",
+    sum: |column| format!("COALESCE(SUM(l.{column}), 0)::double precision"),
+};
 
 /// What a report reads after `TOTALS`, to tell how much of a cost is missing.
 /// The limit check has no use for it.
@@ -53,33 +62,40 @@ impl Postgres {
         of: Vec<(Scope, i64)>,
         except: Vec<String>,
     ) -> Result<Vec<Totals>, StoreError> {
-        let mut values = Vec::new();
-        // One select for each pair, numbered to keep their order.
-        let selects: Vec<String> = of
-            .into_iter()
-            .enumerate()
-            .map(|(n, (scope, since))| {
-                // `$1` is the list of uids.
-                let id_at = values.len() + 2;
-                let (of_scope, id) = scope.condition(&format!("${id_at}"));
-                values.extend([id, since]);
-                let start = id_at + 1;
-                format!(
-                    "SELECT {TOTALS}, {n} AS n FROM ledger l
-                     WHERE {of_scope} AND l.at >= ${start}
-                         AND l.uid NOT IN (SELECT unnest($1::text[]))"
-                )
-            })
-            .collect();
-        let sql = format!("{} ORDER BY n", selects.join(" UNION ALL "));
+        let sums = self.sums(of, except, OF_TOTALS, TOTALS).await?;
+        Ok(sums.into_iter().map(Totals::of).collect())
+    }
+
+    /// The sums of each scope since its start time, of the three columns that
+    /// are `days` in the sums and `rows` in the ledger.
+    pub(super) async fn sums(
+        &self,
+        of: Vec<(Scope, i64)>,
+        except: Vec<String>,
+        days: &'static str,
+        rows: &'static str,
+    ) -> Result<Vec<[f64; 3]>, StoreError> {
         self.run(move |conn| {
             Box::pin(async move {
-                let query = sqlx::query(AssertSqlSafe(sql)).bind(except);
-                let query = values
-                    .into_iter()
-                    .fold(query, |query, value| query.bind(value));
-                let rows = query.fetch_all(conn).await?;
-                rows.iter().map(|row| totals(row, 0)).collect()
+                let mut result = Vec::with_capacity(of.len());
+                for batch in of.chunks(PAIRS_AT_ONCE) {
+                    let (sql, values) = statement(&DIALECT, batch, !except.is_empty(), days, rows);
+                    let query = sqlx::query(AssertSqlSafe(sql)).bind(&except);
+                    let query = values
+                        .into_iter()
+                        .fold(query, |query, value| query.bind(value));
+                    let found = query.fetch_all(&mut *conn).await?;
+                    let parts = found.iter().map(|row| {
+                        Ok(Part {
+                            sums: [row.try_get(0)?, row.try_get(1)?, row.try_get(2)?],
+                            of: row.try_get::<i32, _>(3)?.into(),
+                            less: row.try_get::<i32, _>(4)? == 1,
+                        })
+                    });
+                    let parts = parts.collect::<Result<_, StoreError>>()?;
+                    result.extend(add_up(batch.len(), parts));
+                }
+                Ok(result)
             })
         })
         .await

@@ -32,7 +32,7 @@ use super::StoreError;
 use super::outage::Trouble;
 pub(crate) use copy::{check_value, copy_database, is_sound};
 #[cfg(test)]
-pub(super) use ledger::TOTALS;
+pub(super) use ledger::{DIALECT, TOTALS};
 #[cfg(test)]
 pub(super) use schema::MIGRATIONS;
 #[cfg(test)]

@@ -193,7 +193,9 @@ async fn callers_that_leave_mid_call_leave_the_pool_usable() {
     lock_ledger(&mut other).await;
 
     for _ in 0..limits.connections * 3 {
-        let call = store.totals(&[(Scope::Key(1), UNIX_EPOCH)]);
+        // From within a day, whose rows are read from the ledger.
+        let of = [(Scope::Key(1), UNIX_EPOCH + Duration::from_millis(1))];
+        let call = store.totals(&of);
         let left = tokio::time::timeout(Duration::from_millis(50), call).await;
         assert!(left.is_err(), "the call was not held up");
     }

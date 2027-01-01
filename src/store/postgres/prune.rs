@@ -2,6 +2,7 @@
 
 use super::Postgres;
 use crate::store::StoreError;
+use crate::store::days::DAY_MS;
 
 /// As in SQLite. Two instances may pick the same rows; each goes once, and the
 /// one that is late counts it as not deleted.
@@ -10,6 +11,11 @@ const PRUNE: &str = "DELETE FROM ledger WHERE id IN (
     WHERE l.at < $1
         AND EXISTS (SELECT 1 FROM ledger n WHERE n.key_id = l.key_id AND n.at > l.at)
     ORDER BY l.at LIMIT $2)";
+
+/// The sums of the days that are over by then. Those that another instance
+/// deletes are left to it, so that neither waits for the other.
+const PRUNE_DAYS: &str = "DELETE FROM key_days WHERE (key_id, day) IN (
+    SELECT key_id, day FROM key_days WHERE day < $1 FOR UPDATE SKIP LOCKED)";
 
 impl Postgres {
     pub(in crate::store) async fn prune_ledger(
@@ -20,7 +26,10 @@ impl Postgres {
         self.run(move |conn| {
             Box::pin(async move {
                 let query = sqlx::query(PRUNE).bind(before).bind(i64::from(most));
-                Ok(query.execute(conn).await?.rows_affected())
+                let gone = query.execute(&mut *conn).await?.rows_affected();
+                let days = sqlx::query(PRUNE_DAYS).bind(before / DAY_MS);
+                days.execute(conn).await?;
+                Ok(gone)
             })
         })
         .await

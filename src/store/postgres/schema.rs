@@ -148,6 +148,67 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
         count      BIGINT NOT NULL,
         PRIMARY KEY (hour, account_id, came, step)
     );"#,
+    // 10: the sums of each key's ledger rows by UTC day (days since 1970), which
+    // limits are checked against, filled from the rows there are. The trigger
+    // keeps them for an older version too, also for one that runs beside this
+    // one, so `oldest_compatible` stays 2. Making it waits for the rows being
+    // stored and holds up further ones until the step is done, so that none is
+    // missed or added twice. Nothing takes a row off again: those that are
+    // deleted are of days that no limit asks about.
+    //
+    // It runs once for each statement and takes the rows of `key_days` in order,
+    // so that two instances cannot each wait for the other.
+    r#"CREATE TABLE key_days (
+        key_id           BIGINT NOT NULL,
+        day              BIGINT NOT NULL,
+        requests         BIGINT NOT NULL,
+        tokens           DOUBLE PRECISION NOT NULL,
+        cost_usd         DOUBLE PRECISION NOT NULL,
+        uncounted_tokens BIGINT NOT NULL,
+        uncounted_cost   BIGINT NOT NULL,
+        unpriced         BIGINT NOT NULL,
+        PRIMARY KEY (key_id, day)
+    );
+    CREATE FUNCTION ledger_to_key_days() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        INSERT INTO key_days AS k
+        SELECT key_id, at / 86400000, COUNT(*),
+            (COALESCE(SUM(input_tokens), 0) + COALESCE(SUM(output_tokens), 0)
+                + COALESCE(SUM(cache_read_tokens), 0)
+                + COALESCE(SUM(cache_write_tokens), 0))::double precision,
+            COALESCE(SUM(cost_usd), 0),
+            COUNT(*) FILTER (WHERE billable AND COALESCE(input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens) IS NULL),
+            COUNT(*) FILTER (WHERE billable AND cost_usd IS NULL),
+            COUNT(*) FILTER (WHERE billable AND cost_usd IS NULL
+                AND COALESCE(input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens) IS NOT NULL)
+        FROM added GROUP BY key_id, at / 86400000 ORDER BY key_id, at / 86400000
+        ON CONFLICT (key_id, day) DO UPDATE SET
+            requests = k.requests + excluded.requests,
+            tokens = k.tokens + excluded.tokens,
+            cost_usd = k.cost_usd + excluded.cost_usd,
+            uncounted_tokens = k.uncounted_tokens + excluded.uncounted_tokens,
+            uncounted_cost = k.uncounted_cost + excluded.uncounted_cost,
+            unpriced = k.unpriced + excluded.unpriced;
+        RETURN NULL;
+    END $$;
+    CREATE TRIGGER ledger_to_key_days AFTER INSERT ON ledger
+        REFERENCING NEW TABLE AS added
+        FOR EACH STATEMENT EXECUTE FUNCTION ledger_to_key_days();
+    INSERT INTO key_days
+    SELECT key_id, at / 86400000, COUNT(*),
+        (COALESCE(SUM(input_tokens), 0) + COALESCE(SUM(output_tokens), 0)
+            + COALESCE(SUM(cache_read_tokens), 0)
+            + COALESCE(SUM(cache_write_tokens), 0))::double precision,
+        COALESCE(SUM(cost_usd), 0),
+        COUNT(*) FILTER (WHERE billable AND COALESCE(input_tokens, output_tokens,
+            cache_read_tokens, cache_write_tokens) IS NULL),
+        COUNT(*) FILTER (WHERE billable AND cost_usd IS NULL),
+        COUNT(*) FILTER (WHERE billable AND cost_usd IS NULL
+            AND COALESCE(input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens) IS NOT NULL)
+    FROM ledger GROUP BY key_id, at / 86400000;"#,
 ];
 
 /// The step from which a version knows secrets tied to their accounts.
