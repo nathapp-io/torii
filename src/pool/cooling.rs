@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use super::doubt::Doubt;
 use super::failures::Failures;
 
 /// The first cooldown for a quota reply that names none; it then doubles.
@@ -15,7 +16,10 @@ pub(super) const TRANSIENT_COOLDOWN: Duration = Duration::from_secs(30);
 pub enum CoolingReason {
     Quota,
     Transient,
+    /// A caller's request was refused that another account then served.
     Rejected,
+    /// torii's own requests were refused.
+    KeyRefused,
 }
 
 #[derive(Default)]
@@ -31,6 +35,12 @@ pub(super) struct Cooling {
     pub(super) clears: u64,
     /// How often a quota reply has begun or prolonged a rest.
     pub(super) quotas: u64,
+    /// Since the last good answer.
+    pub(super) doubt: Option<Doubt>,
+    /// When the key was last checked.
+    pub(super) checked: Option<SystemTime>,
+    /// When a caller last got a good answer.
+    pub(super) answered: Option<SystemTime>,
 }
 
 /// An account as it was when a request took its secret. What the request learns
@@ -53,6 +63,8 @@ impl Cooling {
         *self = Cooling {
             clears: self.clears,
             quotas: self.quotas,
+            checked: self.checked,
+            answered: self.answered,
             ..Cooling::default()
         };
     }

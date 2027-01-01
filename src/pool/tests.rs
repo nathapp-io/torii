@@ -7,6 +7,7 @@ use super::*;
 use crate::clock::ManualClock;
 use crate::testdb::TestDb;
 
+mod doubt;
 mod rests;
 mod sessions;
 

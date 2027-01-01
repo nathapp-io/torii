@@ -3,6 +3,7 @@
 
 mod affinity;
 mod cooling;
+mod doubt;
 mod failures;
 mod shared;
 mod written;
@@ -20,6 +21,7 @@ use affinity::{Affinity, MAX_ENTRIES};
 pub use affinity::{SessionKey, session_key};
 use cooling::{Cooling, MAX_COOLDOWN, TRANSIENT_COOLDOWN};
 pub use cooling::{CoolingReason, Taken};
+pub use doubt::{CHECK_EVERY, Doubt};
 use failures::Failures;
 use shared::Shared;
 use written::Written;
@@ -236,6 +238,10 @@ impl Pool {
         if !matches!(outcome, Outcome::Ok | Outcome::Other) {
             state.failures = Some(Failures::one_more(state.failures, now));
         }
+        if *outcome == Outcome::Ok {
+            state.answered = Some(now);
+            state.doubt = None;
+        }
         match outcome {
             // It was sent before the account ran out.
             Outcome::Ok if state.is_spent_since(taken, now) => {}
@@ -301,6 +307,8 @@ impl Pool {
         let mut cooling = self.cooling();
         let state = cooling.entry(account_id).or_default();
         state.end();
+        state.checked = None;
+        state.answered = None;
         state.clears += 1;
     }
 
