@@ -344,6 +344,14 @@ impl FromRef<Gateway> for AppState {
 }
 
 impl AppState {
+    /// The config in use now, which may be a later one than this request's.
+    pub(crate) fn config_now(&self) -> Arc<Config> {
+        match &self.arrival.live {
+            Some(live) => live.current(),
+            None => self.config.clone(),
+        }
+    }
+
     /// Whether where `provider` of this request's config sends, or how it
     /// sends the credential, is no longer what is in use.
     pub(crate) fn superseded(&self, provider: &ProviderConfig) -> bool {

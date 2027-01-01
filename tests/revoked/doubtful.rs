@@ -59,7 +59,7 @@ impl Setup {
     }
 
     /// Two rounds, and a third whose check waits.
-    async fn until_the_third_check(&self) -> oneshot::Sender<()> {
+    pub async fn until_the_third_check(&self) -> oneshot::Sender<()> {
         self.bad_round(1).await;
         self.gateway.clock.advance(seconds(300));
         self.bad_round(2).await;
@@ -143,7 +143,9 @@ async fn the_log_names_the_account_and_neither_secret_nor_path() {
     s.disabled(1).await;
 
     let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-    let told = text.lines().filter(|line| line.contains("disabling"));
+    let told = text
+        .lines()
+        .filter(|line| line.contains("disabled the account"));
     let told: Vec<&str> = told.collect();
     assert_eq!(told.len(), 1, "{text}");
     assert!(told[0].contains("account_id=1"), "{text}");

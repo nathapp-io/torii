@@ -51,7 +51,8 @@ async fn refused_checks_add_up_from_the_first() {
     let expected = Doubt {
         since: start(),
         refused: 3,
-        unauthorized: 2,
+        // In a row: the 403 between them ends the first one's.
+        unauthorized: 1,
     };
     assert_eq!(f.refused(true), Some(expected));
 }
@@ -173,4 +174,16 @@ async fn refused_checks_far_apart_or_at_another_place_do_not_add_up() {
     f.refused(true);
 
     assert_eq!(f.pool.key_refused(f.taken(), true, 2), Some(anew));
+}
+
+#[tokio::test]
+async fn a_disabled_account_has_no_doubt_left() {
+    let f = fixture().await;
+    f.refused(true);
+    let set = |enabled| f.store.set_account_enabled(f.one, enabled, None);
+    set(false).await.unwrap();
+    f.names().await;
+    set(true).await.unwrap();
+
+    assert_eq!(f.refused(true).unwrap().refused, 1);
 }

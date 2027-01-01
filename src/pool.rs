@@ -122,6 +122,7 @@ impl Pool {
         bound: Option<i64>,
     ) -> Result<Vec<Account>, StoreError> {
         let mut accounts = self.store.list_accounts(Some(provider)).await?;
+        self.forget_disabled(&accounts);
         accounts.retain(|account| account.enabled);
         // `None`, not cooling, sorts first and the sort keeps position order.
         // Cached, so each account's time is read once while the clock runs.

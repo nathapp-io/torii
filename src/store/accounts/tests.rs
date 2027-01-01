@@ -386,3 +386,14 @@ async fn an_account_is_disabled_only_while_it_holds_the_secret_that_was_read() {
     s.disable_account_holding(1, &now, "why").await.unwrap();
     assert!(!s.list_accounts(None).await.unwrap()[0].enabled);
 }
+
+#[tokio::test]
+async fn an_account_that_is_disabled_already_keeps_its_reason() {
+    let (_db, s) = store_with(&["one"]).await;
+    let secret = s.account_secret(1).await.unwrap();
+    let disable = |reason| s.disable_enabled_account_holding(1, &secret, reason);
+    assert!(disable("first").await.unwrap());
+    assert!(!disable("second").await.unwrap());
+    let accounts = s.list_accounts(None).await.unwrap();
+    assert_eq!(accounts[0].disabled_reason.as_deref(), Some("first"));
+}

@@ -43,3 +43,18 @@ async fn an_old_success_still_ends_an_error_rest() {
     f.pool.report(before, &Outcome::Ok).unwrap();
     assert_eq!(f.cooling(), None);
 }
+
+#[tokio::test]
+async fn a_quota_reply_during_a_rest_for_a_refusal_is_kept() {
+    for (retry_after, rest) in [(None, 600), (Some(seconds(7)), 300)] {
+        let f = fixture().await;
+        f.pool.confirm_rejected(&[f.pool.taken(f.one)]);
+
+        f.report(&retry(retry_after));
+        // The key is good, which says nothing of the quota.
+        f.pool.key_works(f.pool.taken(f.one));
+
+        assert_eq!(f.cooling(), Some(seconds(rest)));
+        assert_eq!(f.reason(), Some(CoolingReason::Quota));
+    }
+}

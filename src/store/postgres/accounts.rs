@@ -185,25 +185,27 @@ impl Postgres {
         .await
     }
 
-    pub(in crate::store) async fn disable_account_holding(
+    pub(in crate::store) async fn disable_holding(
         &self,
         id: i64,
         sealed: &[u8],
         reason: &str,
-    ) -> Result<(), StoreError> {
+        only_enabled: bool,
+    ) -> Result<bool, StoreError> {
         let (sealed, reason) = (sealed.to_vec(), reason.to_string());
         self.run(move |conn| {
             Box::pin(async move {
-                sqlx::query(
+                let done = sqlx::query(
                     "UPDATE accounts SET enabled = FALSE, disabled_reason = $3
-                     WHERE id = $1 AND secret = $2",
+                     WHERE id = $1 AND secret = $2 AND (enabled OR NOT $4)",
                 )
                 .bind(id)
                 .bind(sealed)
                 .bind(reason)
+                .bind(only_enabled)
                 .execute(conn)
                 .await?;
-                Ok(())
+                Ok(done.rows_affected() > 0)
             })
         })
         .await
