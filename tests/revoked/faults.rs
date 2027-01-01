@@ -11,8 +11,15 @@ async fn faults_on_different_days_disable_no_spare_account() {
     for _ in 0..4 {
         s.answer(&[401; 4]);
         assert_eq!(s.send().await, 401);
-        s.refused(1, 1).await;
-        s.refused(2, 1).await;
+        // The count alone could still be that of the day before.
+        let today = s.gateway.clock.now();
+        for id in [1, 2] {
+            until("a doubt of today", async || {
+                let doubt = s.gateway.pool.doubt(id);
+                doubt.is_some_and(|doubt| doubt.since == today && doubt.refused == 1)
+            })
+            .await;
+        }
         // Over again: the first account serves.
         assert_eq!(s.send().await, 200);
         assert_eq!(s.secrets().pop().unwrap(), "sk-one");
