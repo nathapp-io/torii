@@ -2,6 +2,7 @@ use std::time::UNIX_EPOCH;
 
 use axum::http::header::{HeaderName, HeaderValue};
 
+use super::cooling::QUOTA_BASE;
 use super::*;
 use crate::clock::ManualClock;
 use crate::testdb::TestDb;
