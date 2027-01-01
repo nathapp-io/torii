@@ -64,15 +64,33 @@ async fn a_key_refused_in_every_header_is_refused() {
 async fn a_header_that_is_not_read_does_not_hide_a_refused_key() {
     let s = setup(MIRROR, &["one", "two"]).await;
     for (count, later) in [(1, 300), (2, 600)] {
-        s.mirrored_round(&[401, 200, 200, 200, 200]).await;
+        s.mirrored_round(&[401, 200, 200, 200, 200, 200]).await;
         s.refused(1, count).await;
         s.gateway.clock.advance(seconds(later));
     }
     assert!(s.account(1).await.enabled);
 
-    s.mirrored_round(&[401, 200, 200, 200, 200]).await;
+    s.mirrored_round(&[401, 200, 200, 200, 200, 200]).await;
 
     s.disabled(1).await;
+    // The last one asks whether the path is open to anybody.
+    assert_eq!(sent(&s.upstream, 3 * 8 - 1), [""]);
+}
+
+/// Such a provider wants a key and does not look which one it is. The other
+/// headers are then refused as if there were no key.
+#[tokio::test]
+async fn a_good_key_is_not_refused_where_any_will_do() {
+    for without in [401, 403, 429, 500] {
+        let s = setup(MIRROR, &["one", "two"]).await;
+        for later in [300, 600, 1200, 2400] {
+            s.mirrored_round(&[200, 200, 401, 401, without]).await;
+            a_moment().await;
+            assert_eq!(s.gateway.pool.doubt(1), None, "{without}");
+            s.gateway.clock.advance(seconds(later));
+        }
+        assert!(s.account(1).await.enabled);
+    }
 }
 
 #[tokio::test]

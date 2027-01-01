@@ -101,6 +101,18 @@ pub(crate) async fn probe_made_up(
     send(state, provider, headers).await
 }
 
+/// What a request without any key gets.
+pub(crate) async fn probe_without_key(
+    state: &AppState,
+    provider: &ProviderConfig,
+) -> Option<StatusCode> {
+    let mut headers = HeaderMap::new();
+    if let Some(agent) = &provider.user_agent {
+        headers.insert(USER_AGENT, agent.clone());
+    }
+    send(state, provider, headers).await
+}
+
 /// The status of the reply, if there was one.
 async fn send(
     state: &AppState,

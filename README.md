@@ -1375,11 +1375,17 @@ disable_revoked = true
 `torii account enable <id>` with the old one.
 
 `test_path` must refuse a wrong key. If it accepts any, a revoked one is never noticed.
-With `auth = "mirror"` torii does not know which header the provider reads, and tries the
-key in each of the three it knows until it works. Where it gets a good answer torii sends
-a made-up key (`torii-made-up-key`) in the same header: if that gets one too, the provider
-does not look there, and the answer says nothing. So a check is up to six requests. Name
-the header in `auth` if you know it; then it is one.
+With `auth = "mirror"` torii does not know which header the provider reads, so a check
+tries the key in each of the three it knows:
+
+- Where the key gets a good answer, a made-up one (`torii-made-up-key`) is sent in the same
+  header. If that is refused, the key works. If it gets a good answer too, the header says
+  nothing, and if it gets another one, neither does the check.
+- If one header says nothing and the key is refused in the others, a request without a key
+  shows whether the path is open to anybody. Only then does the refusal count.
+
+So a check is up to seven requests, of at most 10 seconds each. Name the header in `auth` if
+you know it: then it is one.
 
 What the checks found is kept in memory, by each instance for itself. A restart forgets
 it, and so do 2 hours without another refused check and a change of `base_url`, `auth` or

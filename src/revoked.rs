@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use axum::http::StatusCode;
 
 use crate::AppState;
-use crate::admin::{Probed, Verdict, probe, probe_made_up};
+use crate::admin::{Probed, Verdict, probe, probe_made_up, probe_without_key};
 use crate::auth::KeyHeader;
 use crate::config::{AuthStyle, ProviderConfig};
 use crate::pool::Doubt;
@@ -24,7 +24,8 @@ enum Says {
     Refused {
         unauthorized: bool,
     },
-    /// It was in a header that the provider does not look at.
+    /// A made-up key got a good answer in the same header: the provider does
+    /// not look there, or not at what is there.
     Unread,
     Nothing,
 }
@@ -138,7 +139,9 @@ fn place(provider: &ProviderConfig) -> u64 {
 /// Sends the key, and where the provider's header is not known sends it in each
 /// until it works: a good key is refused in the wrong one. A good answer counts
 /// only where a made-up key gets none, as the path may be open to anybody.
-/// `None` when it cannot be sent.
+/// Beside such an answer a refusal counts only if the path is open: otherwise
+/// the provider may take any key in one header, and refuse the others for want
+/// of it. `None` when the key cannot be sent.
 async fn ask(
     state: &AppState,
     provider: &ProviderConfig,
@@ -153,12 +156,14 @@ async fn ask(
         _ => &[None],
     };
     let mut asked: Option<(Says, Probed)> = None;
+    let mut unread = false;
     for used in headers {
         let probed = probe(state, provider, account, *used).await.ok()?;
         let says = match (Says::of(probed.status), used) {
             (Says::Works, Some(used)) => Says::beside(probe_made_up(state, provider, *used).await),
             (says, _) => says,
         };
+        unread |= says == Says::Unread;
         asked = Some(match asked {
             None => (says, probed),
             // With what was taken first: a change in between then shows.
@@ -168,7 +173,14 @@ async fn ask(
             break;
         }
     }
-    asked
+    let (mut says, probed) = asked?;
+    if unread && matches!(says, Says::Refused { .. }) {
+        let open = probe_without_key(state, provider).await;
+        if !open.is_some_and(|status| status.is_success()) {
+            says = Says::Nothing;
+        }
+    }
+    Some((says, probed))
 }
 
 /// Whether another account has served since the doubt began. If none has, the
