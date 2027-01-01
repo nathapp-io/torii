@@ -77,7 +77,9 @@ pub(super) async fn list(
     // Only this listing reads the ledger for what is stopped now.
     let stopped = stopped(&state, &[], &listed).await?;
     for project in &mut listed {
-        project.stopped_until = stopped.get(&Scope::Project(project.id)).cloned();
+        project.stopped_until = stopped
+            .get(&Scope::Project(project.id))
+            .map(|stop| stop.until.clone());
     }
     Ok(Json(listed))
 }

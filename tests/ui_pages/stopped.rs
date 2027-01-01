@@ -5,7 +5,8 @@ use torii::clock::Clock;
 
 use crate::browser::*;
 
-const STOP: &str = "Stopped, refused until 2027-01-16 00:00 UTC: a request could not be counted";
+const STOP: &str = "Stopped, refused until 2027-01-16 00:00 UTC: a request reported no usage";
+const SETTING: &str = "Stops after a request that its limits cannot count.";
 const MISSING: &str = "Usage could not be read, so stopped keys are not shown.";
 
 async fn watched(browser: &Browser, project: &str, label: &str, rules: &[&str]) -> i64 {
@@ -31,7 +32,7 @@ async fn project_shows_stopped_keys_and_their_recovery_command() {
     let browser = Browser::open().await;
     let key = watched(&browser, "default", "dev", &["day:tokens=1000"]).await;
     let before = browser.page("projects/default").await;
-    assert!(text(&before).contains("Uncounted requests stop it."));
+    assert!(text(&before).contains(SETTING));
     stop(&browser, key).await;
     let body = browser.page("projects/default").await;
     assert!(row_of(&body, "dev").contains(STOP), "{body}");
@@ -43,7 +44,7 @@ async fn project_shows_stopped_keys_and_their_recovery_command() {
     // Shown by the script, where copying can work.
     let copy = format!("data-copy=\"torii key uncounted {key} refuse\" hidden");
     assert!(body.contains(&copy), "{body}");
-    assert!(!text(&body).contains("Uncounted requests stop it."));
+    assert!(!text(&body).contains(SETTING));
     browser
         .ui
         .gateway
@@ -54,7 +55,7 @@ async fn project_shows_stopped_keys_and_their_recovery_command() {
     let body = browser.page("projects/default").await;
     let row = row_of(&body, "dev");
     assert!(
-        row.ends_with("Stopped: a request could not be counted"),
+        row.ends_with("Stopped: a request reported no usage"),
         "{row}"
     );
     assert!(!body.contains(&format!("torii key uncounted {key} refuse")));
@@ -71,11 +72,13 @@ async fn stopped_project_shows_notice_and_recovery_and_key_uses_own_window() {
         .unwrap();
     let key = watched(&browser, "app", "dev", &["day:tokens=1000"]).await;
     let before = browser.page("projects/app").await;
-    assert!(text(&before).contains("Uncounted requests stop it."));
+    assert!(text(&before).contains(SETTING));
     stop(&browser, key).await;
     let body = browser.page("projects/app").await;
     let seen = text(&body);
-    assert!(seen.contains("Requests are stopped."), "{seen}");
+    let why =
+        "Requests are stopped. A request reported no usage, so a shared limit cannot count it.";
+    assert!(seen.contains(why), "{seen}");
     assert!(
         seen.contains("This project's keys are refused until 2027-02-01 00:00 UTC."),
         "{seen}"
@@ -179,4 +182,34 @@ async fn a_free_request_still_reads_as_nothing_spent() {
     let home = browser.page("").await;
 
     assert!(row_of(&home, "app").ends_with("$0 of $5 this month"));
+}
+
+/// The two have different cures: a price in the config, or the setting.
+#[tokio::test]
+async fn a_missing_price_is_named_as_the_reason() {
+    let browser = Browser::open().await;
+    let key = watched(&browser, "default", "dev", &["day:cost=5"]).await;
+    let mut row = used(browser.row(key, Duration::ZERO), 1200, None);
+    row.billable = true;
+    browser.record(1, row).await;
+
+    let body = browser.page("projects/default").await;
+
+    let why = "a request's model has no price";
+    let row = row_of(&body, "dev").replace("&#39;", "'");
+    assert!(row.contains(why), "{row}");
+}
+
+/// What the script writes there is read out; the button has a name of its own.
+#[tokio::test]
+async fn each_copy_button_has_a_place_for_what_came_of_it() {
+    let browser = Browser::open().await;
+    let key = watched(&browser, "default", "dev", &["day:tokens=1000"]).await;
+    stop(&browser, key).await;
+
+    let body = browser.page("projects/default").await;
+
+    let after = "Copy</button><span class=\"hidden\" role=\"status\"></span>";
+    assert_eq!(body.matches("data-copy=").count(), 2);
+    assert_eq!(body.matches(after).count(), 2, "{body}");
 }

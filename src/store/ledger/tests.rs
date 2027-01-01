@@ -150,20 +150,27 @@ async fn totals_and_unknown_count() {
         cost_usd: Some(0.25),
         ..row(1, 101)
     };
+    // Speech, say: torii reads no usage of it, but it is billed.
     let opaque = LedgerRow {
         wire: Wire::Opaque,
+        billable: true,
         ..row(1, 102)
     };
-    // No counts, but no successful reply either.
+    let billed = LedgerRow {
+        billable: true,
+        ..row(1, 103)
+    };
+    // No counts, but nothing that costs either, such as counting tokens.
+    let free = row(1, 103);
     let failed = [199, 300, 429, 499, 500].map(|status| LedgerRow {
         status,
         ..row(1, 103)
     });
-    let no_content = LedgerRow {
-        status: 204,
-        ..row(1, 103)
+    let left = LedgerRow {
+        status: 499,
+        ..billed.clone()
     };
-    for one in [known, partly, opaque, no_content, row(1, 103), row(2, 104)]
+    for one in [known, partly, opaque, left, billed, free, row(2, 104)]
         .iter()
         .chain(&failed)
     {
@@ -177,12 +184,35 @@ async fn totals_and_unknown_count() {
     assert_eq!(queued, got);
 
     let expected = Totals {
-        requests: 10,
+        requests: 11,
         tokens: 110,
         cost_usd: 0.75,
-        unknown_usage: 2,
+        unknown_usage: 3,
     };
     assert_eq!(got, expected);
+}
+
+/// A row from before there was a mark does not say whether it was billed.
+#[tokio::test]
+async fn a_row_without_a_mark_is_judged_by_its_reply() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let opaque = LedgerRow {
+        wire: Wire::Opaque,
+        ..row(1, 101)
+    };
+    let failed = LedgerRow {
+        status: 500,
+        ..row(1, 102)
+    };
+    for one in [row(1, 100), opaque, failed] {
+        store.record(one);
+    }
+    stored(&store).await;
+    let sql = "UPDATE ledger SET billable = NULL";
+    db.execute(sql, sql).await;
+
+    assert_eq!(total(&store, 1, at(0)).await.unknown_usage, 1);
 }
 
 #[tokio::test]

@@ -33,7 +33,7 @@ async fn key_stops_at(
         since,
     }];
     let stopped = stops(&store, &watched, now).await.unwrap();
-    stopped[0].as_ref().map(|rule| rule.to_string())
+    stopped[0].as_ref().map(|stop| stop.rule.to_string())
 }
 
 /// `key_stops_at` for a key whose uncounted request is at `WEDNESDAY`.
@@ -129,4 +129,40 @@ async fn stops_fails_when_the_ledger_cannot_be_read() {
     let stopped = stops(&store, &watched, at(WEDNESDAY + 1)).await;
 
     assert!(stopped.is_err());
+}
+
+/// What a request lacked, which a cost rule alone does not say.
+#[tokio::test]
+async fn a_stop_says_what_the_request_lacked() {
+    let now = at(WEDNESDAY + 1);
+    let rules = [rule("day:cost=5")];
+    for (usage, why) in [
+        (Usage::default(), Lacked::Usage),
+        (
+            Usage {
+                input: Some(5),
+                ..Usage::default()
+            },
+            Lacked::Price,
+        ),
+    ] {
+        let db = TestDb::temporary().await;
+        let store = db.store().await;
+        store.record(LedgerRow {
+            usage,
+            at: at(WEDNESDAY),
+            cost_usd: None,
+            billable: true,
+            ..ledger_row()
+        });
+        let watched = [Watched {
+            scope: Scope::Key(1),
+            rules: &rules,
+            since: at(WEDNESDAY),
+        }];
+
+        let stopped = stops(&store, &watched, now).await.unwrap();
+
+        assert_eq!(stopped[0].as_ref().unwrap().lacked, why);
+    }
 }

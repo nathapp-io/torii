@@ -2,9 +2,18 @@
 
 use std::time::Duration;
 
+use torii::store::LedgerRow;
+
 use crate::browser::*;
 
-const PAGES: [&str; 5] = ["", "projects/app-one", "accounts", "usage", "requests"];
+const PAGES: [&str; 6] = [
+    "",
+    "projects/app-one",
+    "accounts",
+    "usage",
+    "requests",
+    "health",
+];
 
 #[tokio::test]
 async fn every_page_has_the_side_list() {
@@ -149,9 +158,11 @@ async fn a_missing_price_is_never_zero() {
 async fn usage_is_grouped_and_covers_the_range_asked_for() {
     let browser = Browser::open().await;
     let key = browser.key("default", "one-dev", &[]).await;
-    browser.record(1, browser.row(key, Duration::ZERO)).await;
-    browser.record(2, browser.row(key, 3 * DAY)).await;
-    browser.record(4, browser.row(key, 20 * DAY)).await;
+    browser
+        .record(1, billed(browser.row(key, Duration::ZERO)))
+        .await;
+    browser.record(2, billed(browser.row(key, 3 * DAY))).await;
+    browser.record(4, billed(browser.row(key, 20 * DAY))).await;
 
     // What is not in the lists is shown as the default.
     let defaults = ["usage", "usage?by=nothing&since=1h"];
@@ -209,4 +220,31 @@ async fn a_new_install_has_words_for_empty_lists() {
     assert!(accounts.contains(command), "{accounts}");
     let usage = browser.page("usage").await;
     assert!(usage.contains("No usage in this time."), "{usage}");
+}
+
+/// The setting that stops a key counts the same requests.
+#[tokio::test]
+async fn usage_names_the_requests_that_reported_none() {
+    let browser = Browser::open().await;
+    let key = browser.key("default", "voice", &[]).await;
+    let speech = LedgerRow {
+        wire: torii::wire::Wire::Opaque,
+        ..billed(browser.row(key, Duration::ZERO))
+    };
+    let free = browser.row(key, Duration::ZERO);
+    browser.record(1, speech).await;
+    browser.record(2, free).await;
+
+    let body = browser.page("usage?by=key").await;
+
+    assert!(body.contains(">No usage reported</th>"), "{body}");
+    assert!(
+        row_of(&body, "voice").ends_with(" 1"),
+        "{}",
+        row_of(&body, "voice")
+    );
+    let meaning = "may cost money but did not say how many tokens they used. \
+                   Limits on tokens and cost miss them.";
+    assert!(text(&body).contains(meaning), "{body}");
+    assert!(!body.contains("Unknown usage"));
 }

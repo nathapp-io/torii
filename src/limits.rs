@@ -245,7 +245,23 @@ pub struct Watched<'a> {
     pub since: SystemTime,
 }
 
-/// For each of `watched`, the rule that stops it at `now`, if one does.
+/// What a request lacked that could not be counted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lacked {
+    /// Its reply reported no token counts, and so no cost either.
+    Usage,
+    /// It reported tokens, but the config has no price for its model.
+    Price,
+}
+
+/// The rule that stops a scope, and why.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stop {
+    pub rule: LimitRule,
+    pub lacked: Lacked,
+}
+
+/// For each of `watched`, what stops it at `now`, if something does.
 ///
 /// A token rule stops its scope when there is a row uncounted toward tokens at
 /// or after both the start of the rule's window and the setting, and a cost
@@ -257,7 +273,7 @@ pub async fn stops(
     store: &Store,
     watched: &[Watched<'_>],
     now: SystemTime,
-) -> Result<Vec<Option<LimitRule>>, StoreError> {
+) -> Result<Vec<Option<Stop>>, StoreError> {
     // One pair for each scope and time that a token or cost rule asks about.
     let mut asked: Vec<(Scope, SystemTime)> = Vec::new();
     for watch in watched {
@@ -282,25 +298,28 @@ pub async fn stops(
             watch
                 .rules
                 .iter()
-                .filter(|rule| {
+                .filter_map(|rule| {
                     let at = counting_from(rule.window, watch.since, now);
-                    let Some(count) = counts.get(&(watch.scope, at)) else {
-                        return false;
-                    };
-                    match rule.metric {
+                    let count = counts.get(&(watch.scope, at))?;
+                    let stops = match rule.metric {
                         Metric::Requests => false,
                         Metric::Tokens => count.tokens > 0,
                         Metric::CostUsd => count.cost > 0,
-                    }
+                    };
+                    let lacked = match count.tokens {
+                        0 => Lacked::Price,
+                        _ => Lacked::Usage,
+                    };
+                    let rule = rule.clone();
+                    stops.then_some(Stop { rule, lacked })
                 })
-                .min_by_key(|rule| {
+                .min_by_key(|Stop { rule, .. }| {
                     (
                         Reverse(window_end(rule.window, now)),
                         rule.metric,
                         rule.window.length(),
                     )
                 })
-                .cloned()
         })
         .collect();
     Ok(stopped)

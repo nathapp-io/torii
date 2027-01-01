@@ -16,7 +16,8 @@ const TOTALS: &str = "COUNT(*),
         + COALESCE(SUM(l.cache_read_tokens), 0)
         + COALESCE(SUM(l.cache_write_tokens), 0))::double precision,
     COALESCE(SUM(l.cost_usd), 0)::double precision,
-    COUNT(*) FILTER (WHERE l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque'
+    COUNT(*) FILTER (WHERE COALESCE(l.billable,
+            l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque')
         AND COALESCE(l.input_tokens, l.output_tokens,
                      l.cache_read_tokens, l.cache_write_tokens) IS NULL)";
 

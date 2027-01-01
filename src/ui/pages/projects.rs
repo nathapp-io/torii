@@ -95,7 +95,7 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
     html! {
         (stopped::cap(project.parallel, "at most"))
         (stopped::setting(project.uncounted, &project.limits,
-            project.enabled && view.stopped_until(scope).is_some()
+            project.enabled && view.stop_of(scope).is_some()
                 && refused_until(&rules(&project.limits).unwrap_or_default(), scope,
                     view.numbers, view.listed.state.clock.now()).is_none()))
         @match rules(&project.limits) {

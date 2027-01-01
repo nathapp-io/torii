@@ -1569,7 +1569,11 @@ warnings when they apply:
 - `provider <id> has no prices configured, so its usage will not count toward a
   cost limit, except for replies that say what was billed`
 
-`torii usage` shows how many successful requests had unknown usage.
+`torii usage` shows in `UNKNOWN_USAGE`, and the web UI under "No usage reported", how
+many requests may cost money but reported no tokens, such as speech or a stream that
+did not say. Token and cost limits miss them. These are the requests that
+[`uncounted refuse`](#stop-on-uncounted-use) stops at. For requests from before torii
+noted which may cost money, it counts successful ones of the formats that report usage.
 
 ### Parallel requests
 

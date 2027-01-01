@@ -222,7 +222,11 @@ async fn use_by_key_tells_same_labels_apart() {
         at: UNIX_EPOCH,
         ..used(new, Some(4.0))
     };
-    for one in [used(gone, Some(0.5)), used(new, None), row(new), early] {
+    let unknown = LedgerRow {
+        billable: true,
+        ..row(new)
+    };
+    for one in [used(gone, Some(0.5)), used(new, None), unknown, early] {
         store.record(one);
     }
 

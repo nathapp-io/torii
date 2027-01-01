@@ -14,7 +14,7 @@ use super::rules::{reachable, unpriced};
 use super::{ApiError, BY_CLI, Input, KeyInfo, ProjectInfo, Warnings, finished, id};
 use crate::AppState;
 use crate::calendar;
-use crate::limits::{self, LimitRule, Metric, Watched, parse_rule, window_end};
+use crate::limits::{self, Lacked, LimitRule, Metric, Stop, Watched, parse_rule, window_end};
 use crate::store::{Scope, StoreError};
 
 const NO_SUCH_KEY: &str = "no such key";
@@ -166,13 +166,19 @@ async fn warnings_for(
     warnings
 }
 
-/// The end of the window, in RFC 3339, of each key and project that its own
-/// setting stops now.
+/// A key or project that its own setting stops now.
+pub(crate) struct Stopped {
+    /// The end of the rule's window, in RFC 3339.
+    pub until: String,
+    pub lacked: Lacked,
+}
+
+/// Each key and project that its own setting stops now.
 pub(crate) async fn stopped(
     state: &AppState,
     keys: &[KeyInfo],
     projects: &[ProjectInfo],
-) -> Result<HashMap<Scope, String>, ApiError> {
+) -> Result<HashMap<Scope, Stopped>, ApiError> {
     let now = state.clock.now();
     // Each scope's parsed rules, kept beside it so that its watch can borrow.
     let mut parsed: Vec<(Scope, SystemTime, Vec<LimitRule>)> = Vec::new();
@@ -202,9 +208,16 @@ pub(crate) async fn stopped(
         .collect();
     let stopped = limits::stops(&state.store, &watched, now).await?;
     let mut until = HashMap::new();
-    for (watch, rule) in watched.iter().zip(stopped) {
-        if let Some(rule) = rule {
-            until.insert(watch.scope, calendar::rfc3339(window_end(rule.window, now)));
+    for (watch, stop) in watched.iter().zip(stopped) {
+        if let Some(Stop { rule, lacked }) = stop {
+            let ends = calendar::rfc3339(window_end(rule.window, now));
+            until.insert(
+                watch.scope,
+                Stopped {
+                    until: ends,
+                    lacked,
+                },
+            );
         }
     }
     Ok(until)

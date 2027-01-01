@@ -61,7 +61,7 @@ pub(super) async fn over_limit(
     let chosen = watched
         .into_iter()
         .zip(stopped_rules)
-        .filter_map(|(watch, rule)| Some((watch.scope, rule?)))
+        .filter_map(|(watch, stop)| Some((watch.scope, stop?.rule)))
         .min_by_key(|(scope, rule)| {
             let shared = matches!(scope, Scope::Project(_));
             (Reverse(limits::window_end(rule.window, now)), shared)

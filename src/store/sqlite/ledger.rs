@@ -14,7 +14,8 @@ pub(in crate::store) const TOTALS: &str = "COUNT(*),
     TOTAL(l.input_tokens) + TOTAL(l.output_tokens)
         + TOTAL(l.cache_read_tokens) + TOTAL(l.cache_write_tokens),
     TOTAL(l.cost_usd),
-    COUNT(*) FILTER (WHERE l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque'
+    COUNT(*) FILTER (WHERE COALESCE(l.billable = 1,
+            l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque')
         AND COALESCE(l.input_tokens, l.output_tokens,
                      l.cache_read_tokens, l.cache_write_tokens) IS NULL)";
 

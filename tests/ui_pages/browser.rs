@@ -94,6 +94,14 @@ impl Browser {
     }
 }
 
+/// One that may cost money.
+pub fn billed(row: LedgerRow) -> LedgerRow {
+    LedgerRow {
+        billable: true,
+        ..row
+    }
+}
+
 /// A request just made, with `tokens` of input and the cost if it had a price.
 pub fn used(mut row: LedgerRow, tokens: u64, cost_usd: Option<f64>) -> LedgerRow {
     row.usage.input = Some(tokens);

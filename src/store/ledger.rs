@@ -43,8 +43,10 @@ pub struct Totals {
     pub requests: u64,
     pub tokens: u64,
     pub cost_usd: f64,
-    /// Requests answered successfully (2xx, on a wire that reports usage) whose
-    /// reply reported none of the four token counts.
+    /// Requests that the provider may bill for and that reported none of the
+    /// four token counts: those that `uncounted` counts toward tokens. A row
+    /// from before there was a mark for that counts when its reply was a 2xx on
+    /// a wire that reports usage.
     pub unknown_usage: u64,
 }
 
@@ -91,7 +93,6 @@ pub(super) struct Counted {
     pub(super) at: i64,
     tokens: u64,
     cost_usd: f64,
-    unknown_usage: bool,
     /// Whether the provider may bill for the row, and whether it reported any
     /// token count and any cost: a billable row that reports none of them is
     /// uncounted toward it.
@@ -109,7 +110,6 @@ impl LedgerRow {
             usage.cache_read,
             usage.cache_write,
         ];
-        let answered = (200..=299).contains(&self.status) && self.wire != Wire::Opaque;
         Counted {
             key_id: self.key_id,
             project_id: self.project_id,
@@ -120,7 +120,6 @@ impl LedgerRow {
                 .map(|&count| integer(count).unsigned_abs())
                 .fold(0, u64::saturating_add),
             cost_usd: self.cost_usd.unwrap_or(0.0),
-            unknown_usage: answered && counts.iter().all(Option::is_none),
             billable: self.billable,
             reports_tokens: counts.iter().any(Option::is_some),
             reports_cost: self.cost_usd.is_some(),
@@ -149,7 +148,7 @@ impl Totals {
         self.requests += 1;
         self.tokens = self.tokens.saturating_add(row.tokens);
         self.cost_usd += row.cost_usd;
-        self.unknown_usage += u64::from(row.unknown_usage);
+        self.unknown_usage += row.uncounted().tokens;
     }
 }
 

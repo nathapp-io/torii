@@ -20,7 +20,7 @@ const COUNTS: [&str; 13] = [
     "Tokens",
     "Tokens today",
     "Cost",
-    "Unknown usage",
+    "No usage reported",
     "Took",
     "Attempts",
     "Failed",
@@ -152,7 +152,7 @@ pub(super) fn usage(
     let over_time = format!("{} over time", shown.heading());
     let mut columns = vec![group, &over_time, "Requests", "Tokens", "Cost"];
     if unknown {
-        columns.push("Unknown usage");
+        columns.push("No usage reported");
     }
     let mut sorted: Vec<&GroupHistory> = groups.iter().collect();
     // Stable, so that equal ones stay in the order of their names.
@@ -203,6 +203,10 @@ pub(super) fn usage(
             @if !alone { "Each trend has its own scale: compare its shape, not its height. " }
             @if groups.len() > TRENDS { "Only the " (TRENDS) " most used have a trend. " }
             "Days and hours count in UTC."
+            @if unknown {
+                " \u{201c}No usage reported\u{201d} counts requests that may cost money but did not "
+                "say how many tokens they used. Limits on tokens and cost miss them."
+            }
         }
         @if partial { (partial_note()) }
     }
