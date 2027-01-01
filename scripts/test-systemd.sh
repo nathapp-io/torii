@@ -331,10 +331,11 @@ for _ in $(seq 1 100); do
 done
 [ "$new_pid" != 0 ] && [ "$new_pid" != "$old_pid" ] ||
     fail "torii@b was not started again after its process was killed"
+# Until it has set the unit up, the process is still systemd's own.
 exe=
 for _ in $(seq 1 50); do
     exe=$(docker exec "$name" readlink "/proc/$new_pid/exe" 2>/dev/null || true)
-    [ -n "$exe" ] && break
+    [ "$exe" = /opt/torii/versions/0.2.0/torii ] && break
     sleep 0.2
 done
 [ "$exe" = /opt/torii/versions/0.2.0/torii ] ||
