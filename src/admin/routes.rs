@@ -5,8 +5,8 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, patch, post, put};
 
 use super::{
-    ApiError, account_test, accounts, alerts, keys, logins, parallel, projects, refusals, reload,
-    report, requests, ui, uncounted,
+    ApiError, account_test, accounts, alerts, health, keys, logins, parallel, projects, refusals,
+    reload, report, requests, ui, uncounted,
 };
 use crate::Gateway;
 
@@ -45,6 +45,7 @@ pub fn build_admin_app(gateway: Gateway) -> Router {
         .route("/usage", get(report::usage))
         .route("/usage/kept", get(report::kept))
         .route("/refusals", get(refusals::list))
+        .route("/health", get(health::list))
         .route("/requests", get(requests::list))
         .route("/alerts/test", post(alerts::test))
         .route("/reload", post(reload::reload))

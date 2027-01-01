@@ -24,6 +24,7 @@ pub(super) enum Current<'a> {
     Project(&'a str),
     NewProject,
     Accounts,
+    Health,
     Usage,
     Requests,
     /// A page that is none of them.
@@ -230,6 +231,9 @@ fn side_list(view: &View) -> Markup {
             }
             a href={ (base) "/requests" } aria-current=[current(view, Current::Requests)] {
                 "Requests"
+            }
+            a href={ (base) "/health" } aria-current=[current(view, Current::Health)] {
+                "Health"
             }
         }
         nav aria-label="Projects" {

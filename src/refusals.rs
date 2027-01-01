@@ -3,10 +3,10 @@
 //! limit, or somebody who guesses keys, is seen.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::AppState;
+use crate::hourly::{Hourly, STORED_EVERY, hour_of, oldest};
 use crate::store::{RefusalRow, Store, StoreError};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -68,63 +68,42 @@ impl Reason {
     }
 }
 
-/// The hour in milliseconds since 1970, the key or `NO_KEY`, and the reason.
-type Of = (i64, i64, Reason);
+/// The key or `NO_KEY`, and the reason.
+type Of = (i64, Reason);
 
 /// Ids start at 1.
 const NO_KEY: i64 = 0;
-const HOUR: Duration = Duration::from_secs(3600);
-/// How long counts are kept.
-const KEPT: Duration = Duration::from_secs(90 * 86_400);
-/// How often they are stored. A crash loses what came since.
-const STORED_EVERY: Duration = Duration::from_secs(60);
 
 /// The counts that are not stored yet. There are at most as many as there are
 /// keys and reasons for each hour: all keys that are not known count as one.
 #[derive(Default)]
 pub struct Refusals {
-    waiting: Mutex<BTreeMap<Of, u64>>,
-    /// Held while the counts are moved to the database or read from both
-    /// places, so that none is seen twice or missed.
-    turn: tokio::sync::Mutex<()>,
+    counts: Hourly<Of>,
 }
 
 impl Refusals {
     /// Counts a request that came `at` and was refused.
     pub fn note(&self, at: SystemTime, key_id: Option<i64>, reason: Reason) {
-        let of = (hour_of(at), key_id.unwrap_or(NO_KEY), reason);
-        *self.waiting().entry(of).or_default() += 1;
+        self.counts.note(at, (key_id.unwrap_or(NO_KEY), reason));
     }
 
     /// Adds the counts to those in the database, and lets go there of what is
     /// too old at `now`, as `prune` does. After a failure they wait for the
     /// next time.
     pub async fn store(&self, store: &Store, now: SystemTime) -> Result<(), StoreError> {
-        let _turn = self.turn.lock().await;
-        // A copy, so that nothing is lost when this is dropped half way.
-        let counts = self.waiting().clone();
-        if counts.is_empty() {
-            return Ok(());
-        }
-        let rows = counts
-            .iter()
-            .map(|(&(hour, key_id, reason), &count)| RefusalRow {
-                hour,
-                key_id,
-                reason: reason.name().to_string(),
-                count: i64::try_from(count).unwrap_or(i64::MAX),
-            });
-        store.add_refusals(rows.collect(), oldest(now)).await?;
-        let mut waiting = self.waiting();
-        for (of, stored) in counts {
-            if let Some(count) = waiting.get_mut(&of) {
-                *count -= stored;
-                if *count == 0 {
-                    waiting.remove(&of);
-                }
-            }
-        }
-        Ok(())
+        self.counts
+            .store(|counts| async move {
+                let rows = counts
+                    .into_iter()
+                    .map(|((hour, (key_id, reason)), count)| RefusalRow {
+                        hour,
+                        key_id,
+                        reason: reason.name().to_string(),
+                        count: i64::try_from(count).unwrap_or(i64::MAX),
+                    });
+                store.add_refusals(rows.collect(), oldest(now)).await
+            })
+            .await
     }
 
     /// Lets go in the database of what is too old at `now`.
@@ -141,35 +120,27 @@ impl Refusals {
         since: SystemTime,
     ) -> Result<Vec<Refused>, StoreError> {
         let from = hour_of(since);
-        let _turn = self.turn.lock().await;
-        let mut counts: BTreeMap<Of, u64> = BTreeMap::new();
-        for row in store.refusals_since(from).await? {
+        let (stored, waiting) = self.counts.read(from, store.refusals_since(from)).await?;
+        let mut counts: BTreeMap<(i64, Of), u64> = BTreeMap::new();
+        for row in stored {
             // A newer version may have more reasons.
             if let Some(reason) = Reason::named(&row.reason) {
-                counts.insert((row.hour, row.key_id, reason), row.count.unsigned_abs());
+                let of = (row.hour, (row.key_id, reason));
+                counts.insert(of, row.count.unsigned_abs());
             }
         }
-        for (&of, &count) in self
-            .waiting()
-            .iter()
-            .filter(|((hour, ..), _)| *hour >= from)
-        {
+        for (of, count) in waiting {
             *counts.entry(of).or_default() += count;
         }
         let refused = counts
             .into_iter()
-            .map(|((hour, key_id, reason), count)| Refused {
+            .map(|((hour, (key_id, reason)), count)| Refused {
                 hour: UNIX_EPOCH + Duration::from_millis(hour.unsigned_abs()),
                 key_id: (key_id != NO_KEY).then_some(key_id),
                 reason,
                 count,
             });
         Ok(refused.collect())
-    }
-
-    fn waiting(&self) -> MutexGuard<'_, BTreeMap<Of, u64>> {
-        // Nothing that holds it can leave a count half changed.
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -187,18 +158,4 @@ pub(crate) async fn keep_storing(state: AppState) {
             tracing::warn!(%error, "the counts of refused requests wait to be stored");
         }
     }
-}
-
-/// The first hour that is still kept at `now`.
-fn oldest(now: SystemTime) -> i64 {
-    hour_of(now.checked_sub(KEPT).unwrap_or(UNIX_EPOCH))
-}
-
-fn hour_of(at: SystemTime) -> i64 {
-    let hour = HOUR.as_millis();
-    let millis = at
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    i64::try_from(millis / hour * hour).unwrap_or(i64::MAX)
 }

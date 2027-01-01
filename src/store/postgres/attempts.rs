@@ -1,0 +1,69 @@
+//! The SQL of the counts of attempts.
+
+use sqlx::Row;
+
+use super::{Postgres, begin};
+use crate::store::{AttemptRow, AttemptSum, StoreError};
+
+impl Postgres {
+    /// `rows` come in one order in every instance: by hour, account, then as
+    /// `Came` lists what came, and the step. So two that add to the same rows
+    /// cannot deadlock.
+    pub(in crate::store) async fn add_attempts(
+        &self,
+        rows: Vec<AttemptRow>,
+        oldest: i64,
+    ) -> Result<(), StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                let mut tx = begin(conn).await?;
+                for row in rows {
+                    sqlx::query(
+                        "INSERT INTO attempts (hour, account_id, came, step, count)
+                         VALUES ($1, $2, $3, $4, $5)
+                         ON CONFLICT (hour, account_id, came, step)
+                         DO UPDATE SET count = attempts.count + excluded.count",
+                    )
+                    .bind(row.hour)
+                    .bind(row.account_id)
+                    .bind(row.came)
+                    .bind(row.step)
+                    .bind(row.count)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                sqlx::query("DELETE FROM attempts WHERE hour < $1")
+                    .bind(oldest)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn attempts_since(
+        &self,
+        hour: i64,
+    ) -> Result<Vec<AttemptSum>, StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                let sql = "SELECT account_id, came, step, SUM(count)::bigint FROM attempts
+                           WHERE hour >= $1 GROUP BY account_id, came, step";
+                let rows = sqlx::query(sql).bind(hour).fetch_all(conn).await?;
+                rows.iter()
+                    .map(|row| {
+                        Ok(AttemptSum {
+                            account_id: row.try_get(0)?,
+                            came: row.try_get(1)?,
+                            step: row.try_get(2)?,
+                            count: row.try_get(3)?,
+                        })
+                    })
+                    .collect()
+            })
+        })
+        .await
+    }
+}

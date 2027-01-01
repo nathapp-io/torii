@@ -6,6 +6,7 @@ mod attention;
 mod chart;
 mod figures;
 pub(super) mod forms;
+pub(super) mod health;
 mod layout;
 pub(super) mod project;
 pub(super) mod projects;

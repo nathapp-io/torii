@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod alerts;
 mod amounts;
+pub mod attempts;
 mod attention;
 pub mod auth;
 pub mod backup;
@@ -13,6 +14,7 @@ pub mod clock;
 pub mod config;
 pub mod core_dumps;
 mod cost;
+mod hourly;
 pub mod limits;
 pub mod live;
 pub mod log_file;
@@ -106,6 +108,8 @@ pub struct AppState {
     /// What the requests under way take.
     pub load: Arc<proxy::Load>,
     pub refusals: Arc<refusals::Refusals>,
+    /// What came of the requests sent to each account.
+    pub attempts: Arc<attempts::Attempts>,
     pub alerts: Arc<alerts::Turn>,
     /// What this instance remembers about ChatGPT sign-ins.
     pub chatgpt: Arc<chatgpt::logins::ChatGptState>,
@@ -212,11 +216,12 @@ pub async fn serve_with(
     let store = state.store.clone();
     let pool = state.pool.clone();
     let chatgpt = state.chatgpt.clone();
-    let counts = state.refusals.clone();
+    let (refusals, attempts) = (state.refusals.clone(), state.attempts.clone());
     let clock = state.clock.clone();
     // Ends with this future.
     let mut storing = tokio::task::JoinSet::new();
     storing.spawn(refusals::keep_storing(state.clone()));
+    storing.spawn(attempts::keep_storing(state.clone()));
     storing.spawn(retention::keep_pruning(state.clone(), live.clone()));
     storing.spawn(alerts::keep_looking(state.clone(), live.clone()));
     let gateway = Gateway::new(state, live.clone());
@@ -300,10 +305,18 @@ pub async fn serve_with(
     chatgpt.refreshes.stop();
     let flushed = async {
         pool.settled(SETTLE_WAIT).await;
-        let counted = tokio::time::timeout(FLUSH_DEADLINE, counts.store(&store, clock.now()));
+        let now = clock.now();
+        let counted = async {
+            let (refused, tried) =
+                tokio::join!(refusals.store(&store, now), attempts.store(&store, now));
+            refused.and(tried)
+        };
+        let counted = tokio::time::timeout(FLUSH_DEADLINE, counted);
         let (flushed, counted) = tokio::join!(store.flush(FLUSH_DEADLINE), counted);
         if !matches!(counted, Ok(Ok(()))) {
-            tracing::error!("stopping before the last counts of refused requests were stored");
+            tracing::error!(
+                "stopping before the last counts of refused requests and attempts were stored"
+            );
         }
         flushed
     };
@@ -349,6 +362,7 @@ async fn start(
         slowdown: Arc::default(),
         load: Arc::default(),
         refusals: Arc::default(),
+        attempts: Arc::default(),
         alerts: Arc::default(),
         chatgpt: Arc::default(),
     };

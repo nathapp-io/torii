@@ -2,6 +2,7 @@
 //! returns plain rows. No error it gives shows the server's address.
 
 mod accounts;
+mod attempts;
 mod check;
 mod errors;
 mod keys;

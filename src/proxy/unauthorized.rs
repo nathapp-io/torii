@@ -72,7 +72,7 @@ pub(super) async fn retry(
     *attempts += 1;
     let host = outbound.url.host_str().map(str::to_string);
     let (provider, id) = (outbound.provider.id.as_str(), call.account.id);
-    match send(request, host, call.idle, None, provider, id).await {
+    match send(call.state, request, host, call.idle, None, provider, id).await {
         Ok(reply) => Ok(Retry::Reply(reply, taken)),
         Err(_) => Ok(Retry::NoReply(taken)),
     }

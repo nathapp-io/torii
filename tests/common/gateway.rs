@@ -129,6 +129,7 @@ impl TestGateway {
             slowdown: Arc::default(),
             load: Arc::default(),
             refusals: Arc::default(),
+            attempts: Arc::default(),
             alerts: Arc::default(),
             chatgpt: Arc::default(),
         };

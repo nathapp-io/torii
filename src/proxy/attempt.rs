@@ -13,6 +13,7 @@ use super::forward::filter_request_headers;
 use super::stream::IdleTimeout;
 use super::unauthorized::{self, Call, Retry};
 use crate::AppState;
+use crate::attempts::{Attempt, Came};
 use crate::auth::{CHATGPT_ACCOUNT_ID, KeyHeader, apply_chatgpt, apply_credential};
 use crate::chatgpt::refresh;
 use crate::config::{AuthStyle, ProviderConfig};
@@ -199,6 +200,7 @@ fn cause_chain(error: &dyn std::error::Error, host: Option<&str>) -> Option<Stri
 
 /// Waits for the reply's status and headers, for at most the idle timeout.
 pub(super) async fn send(
+    state: &AppState,
     request: RequestBuilder,
     host: Option<String>,
     idle: Duration,
@@ -206,20 +208,40 @@ pub(super) async fn send(
     provider: &str,
     account_id: i64,
 ) -> Result<reqwest::Response, Failure> {
+    let attempt = Attempt::begin(state, account_id);
     let sent = tokio::time::timeout(idle, request.send()).await;
-    let (reason, cause) = match sent {
+    let (reason, cause, silent) = match sent {
         Ok(Ok(mut reply)) => {
+            let now = state.clock.now();
+            let outcome = classify_at(Some(reply.status()), reply.headers(), now);
+            attempt.ended(Came::of(&outcome));
             reply.extensions_mut().insert(IdleTimeout(idle));
             return Ok(reply);
         }
         // The URL is dropped from the error: a query may hold a secret.
         Ok(Err(error)) => {
             let error = error.without_url();
-            (error.to_string(), cause_chain(&error, host.as_deref()))
+            (
+                error.to_string(),
+                cause_chain(&error, host.as_deref()),
+                false,
+            )
         }
-        Err(_) => ("timed out before the response headers".to_string(), None),
+        Err(_) => (
+            "timed out before the response headers".to_string(),
+            None,
+            true,
+        ),
     };
     tracing::warn!(provider, account_id, reason, cause, "no reply");
+    // Only for the count: a wait that ran out during the upload, or an upload
+    // that the caller broke off, may not be the provider's doing.
+    let unclear = streamed
+        .as_ref()
+        .is_some_and(|upload| upload.caller_failed() || (silent && !upload.is_done()));
+    if !unclear {
+        attempt.ended(Came::NoReply);
+    }
     Err(match streamed {
         Some(upload) if upload.caller_failed() => Failure::Caller,
         Some(_) => Failure::Unattributed,
@@ -271,7 +293,7 @@ pub(super) async fn run(
         *attempts += 1;
 
         let host = outbound.url.host_str().map(str::to_string);
-        match send(request, host, idle, streamed, provider, account.id).await {
+        match send(state, request, host, idle, streamed, provider, account.id).await {
             Ok(mut reply) => {
                 let now = state.clock.now();
                 let mut outcome = classify_at(Some(reply.status()), reply.headers(), now);
@@ -356,31 +378,4 @@ pub(super) async fn run(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Debug, thiserror::Error)]
-    #[error("{text}")]
-    struct Layer {
-        text: &'static str,
-        #[source]
-        source: Option<Box<Layer>>,
-    }
-
-    fn layer(text: &'static str, source: Option<Layer>) -> Layer {
-        let source = source.map(Box::new);
-        Layer { text, source }
-    }
-
-    #[test]
-    fn the_cause_chain_joins_every_source_and_hides_the_host() {
-        let inner = layer("certificate not valid for zz-host.test", None);
-        let error = layer("sending failed", Some(layer("connect", Some(inner))));
-
-        let chain = cause_chain(&error, Some("zz-host.test"));
-
-        let expected = "connect: certificate not valid for <host>";
-        assert_eq!(chain.as_deref(), Some(expected));
-        assert_eq!(cause_chain(&layer("alone", None), None), None);
-    }
-}
+mod tests;

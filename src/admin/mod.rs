@@ -5,6 +5,7 @@ mod account_test;
 mod accounts;
 mod alerts;
 pub mod client;
+mod health;
 mod keys;
 mod logins;
 mod names;
@@ -35,6 +36,8 @@ pub use account_test::{Tested, Verdict};
 pub(crate) use accounts::{
     NO_SECRET, accounts, delete_account, disable_account, enable_account, order_accounts,
 };
+pub(crate) use health::health;
+pub use health::{AccountHealth, Health, ProviderHealth};
 pub(crate) use keys::{
     create_key, delete_key, edit_key, keys, last_used, replace_key, set_key_enabled, set_key_limits,
 };
