@@ -53,9 +53,12 @@ pub(super) async fn authenticate(
     Ok((found, presented.header))
 }
 
-/// Delays the refusal of an address that keeps failing. A good key never waits.
+/// Delays the refusal of an address that keeps failing, unless many already
+/// wait for it. A good key never waits.
 pub(super) async fn slow_down(state: &AppState, address: IpAddr) {
-    if state.slowdown.failed(address, Instant::now()) {
+    if state.slowdown.failed(address, Instant::now())
+        && let Some(_waiting) = state.slowdown.wait(address)
+    {
         tokio::time::sleep(DELAY).await;
     }
 }

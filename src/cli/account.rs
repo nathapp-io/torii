@@ -4,6 +4,7 @@ use std::io::{BufRead, IsTerminal};
 
 use clap::Subcommand;
 use hyper::Method;
+use zeroize::Zeroizing;
 
 use super::output::{Format, print};
 use super::{CliError, ask, older, table};
@@ -168,22 +169,23 @@ async fn named(client: &Client, id: i64) -> Result<Option<String>, CliError> {
 
 /// One line from stdin without its line ending, typed unseen at a terminal. The
 /// gateway judges it.
-fn read_secret() -> Result<String, CliError> {
+fn read_secret() -> Result<Zeroizing<String>, CliError> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         eprint!("secret (typing is not shown), then Enter: ");
         let typed = rpassword::read_password();
         // The Enter was not echoed either.
         eprintln!();
-        return typed.map_err(|_| CliError::Stdin);
+        return typed.map(Zeroizing::new).map_err(|_| CliError::Stdin);
     }
-    let mut line = String::new();
+    let mut line = Zeroizing::new(String::new());
     stdin
         .lock()
         .read_line(&mut line)
         .map_err(|_| CliError::Stdin)?;
     let line = line.strip_suffix('\n').unwrap_or(&line);
-    Ok(line.strip_suffix('\r').unwrap_or(line).to_string())
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    Ok(Zeroizing::new(line.to_string()))
 }
 
 async fn list(format: &Format, client: &Client) -> Result<(), CliError> {

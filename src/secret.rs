@@ -9,6 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+use zeroize::Zeroizing;
 
 use crate::publish;
 
@@ -50,10 +51,20 @@ pub enum SecretError {
     Unsealable,
 }
 
-/// The key that seals provider secrets. Deliberately not `Debug`.
-pub struct MasterKey([u8; KEY_LEN]);
+/// The key that seals provider secrets. Deliberately not `Debug`. It is wiped
+/// when dropped, and boxed so that a move leaves no copy behind.
+pub struct MasterKey(Box<Zeroizing<[u8; KEY_LEN]>>);
 
 impl MasterKey {
+    /// `None` when `bytes` has another length than a key.
+    fn copied_from(bytes: &[u8]) -> Option<MasterKey> {
+        let mut key = MasterKey(Box::default());
+        (bytes.len() == KEY_LEN).then(|| {
+            key.0.copy_from_slice(bytes);
+            key
+        })
+    }
+
     /// Reads the key at `path`, first creating it with a random key if absent.
     pub fn load_or_create(path: &Path) -> Result<MasterKey, SecretError> {
         // Looked for first: a key that is there may be in a place where
@@ -71,14 +82,14 @@ impl MasterKey {
 
     /// Writes a random key to `path`, which must not exist yet.
     pub(crate) fn create_new(path: &Path) -> Result<MasterKey, SecretError> {
-        let key: [u8; KEY_LEN] = rand::random();
-        publish::new_file(path, |_, file| file.write_all(&key)).map_err(|source| {
+        let key = MasterKey::generate();
+        publish::new_file(path, |_, file| file.write_all(&key.0[..])).map_err(|source| {
             SecretError::Io {
                 path: path.to_path_buf(),
                 cause: source,
             }
         })?;
-        Ok(MasterKey(key))
+        Ok(key)
     }
 
     /// Reads the key at `path`: a file of exactly 32 bytes is a raw key, and
@@ -110,7 +121,8 @@ impl MasterKey {
                 path: path.to_path_buf(),
             });
         }
-        let mut bytes = Vec::new();
+        // Room for all of it from the start: growing would leave a copy behind.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(2 * LONGEST_FILE as usize));
         file.take(LONGEST_FILE)
             .read_to_end(&mut bytes)
             .map_err(io_error)?;
@@ -119,16 +131,13 @@ impl MasterKey {
 
     /// Nothing of `bytes` is repeated in an error.
     fn parse(bytes: &[u8], path: &Path) -> Result<MasterKey, SecretError> {
-        if let Ok(raw) = bytes.try_into() {
-            return Ok(MasterKey(raw));
+        if let Some(key) = MasterKey::copied_from(bytes) {
+            return Ok(key);
         }
         let path = path.to_path_buf();
         let text = bytes.trim_ascii();
-        match STANDARD.decode(text) {
-            Ok(decoded) => decoded
-                .try_into()
-                .map(MasterKey)
-                .map_err(|_| SecretError::Length { path }),
+        match STANDARD.decode(text).map(Zeroizing::new) {
+            Ok(decoded) => MasterKey::copied_from(&decoded).ok_or(SecretError::Length { path }),
             // Text that was meant to be base64, rather than raw bytes.
             Err(_) if !text.is_empty() && text.iter().all(is_text) => {
                 Err(SecretError::Format { path })
@@ -138,12 +147,14 @@ impl MasterKey {
     }
 
     pub fn generate() -> MasterKey {
-        MasterKey(rand::random())
+        let mut key = MasterKey(Box::default());
+        rand::fill(&mut key.0[..]);
+        key
     }
 
     /// The key as text: standard base64 with padding.
     pub fn to_base64(&self) -> String {
-        STANDARD.encode(self.0)
+        STANDARD.encode(&self.0[..])
     }
 
     /// Returns a random nonce followed by the ciphertext.
@@ -157,17 +168,19 @@ impl MasterKey {
         }
     }
 
-    pub fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretError> {
+    /// What was sealed. It is wiped when dropped.
+    pub fn open(&self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
         let (nonce, ciphertext) = sealed
             .split_first_chunk::<NONCE_LEN>()
             .ok_or(SecretError::Unsealable)?;
         self.cipher()
             .decrypt(&XNonce::from(*nonce), ciphertext)
+            .map(Zeroizing::new)
             .map_err(|_| SecretError::Unsealable)
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new(&self.0.into())
+        XChaCha20Poly1305::new((&**self.0).into())
     }
 }
 

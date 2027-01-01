@@ -66,6 +66,26 @@ async fn repeated_bad_keys_are_slowed() {
     );
 }
 
+#[tokio::test]
+async fn only_so_many_refusals_wait_for_one_address() {
+    let gateway = TestGateway::start_on_sqlite("").await;
+    tokio::time::pause();
+    let second = Duration::from_secs(1);
+    for _ in 0..5 {
+        timed(&gateway, "192.0.2.1:1", "torii_wrong").await;
+    }
+
+    let many = (0..20).map(|_| timed(&gateway, "192.0.2.1:1", "torii_wrong"));
+    let answers = futures_util::future::join_all(many).await;
+
+    assert!(answers.iter().all(|(status, _)| *status == 401));
+    let waited = answers.iter().filter(|(_, took)| *took >= second).count();
+    assert_eq!(waited, 8);
+    // Their places are free again.
+    let (_, took) = timed(&gateway, "192.0.2.1:1", "torii_wrong").await;
+    assert!(took >= second, "{took:?}");
+}
+
 async fn timed_forwarded(
     gateway: &TestGateway,
     peer: &str,

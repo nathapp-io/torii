@@ -1,5 +1,5 @@
 # The example of several torii instances on Kubernetes: a ConfigMap, a
-# Deployment of 2 pods, a Service and a PodDisruptionBudget.
+# Deployment of 2 pods, a Service, a PodDisruptionBudget and a NetworkPolicy.
 #
 # The operator builds and publishes the image (see `Dockerfile`), makes the
 # Secret `torii` with the keys `master-key` and `database-url` (README.md shows
@@ -67,6 +67,8 @@ spec:
       # than wait_secs and finish_secs together, and the storing of usage after
       # them.
       terminationGracePeriodSeconds: 3700
+      # torii never calls the cluster's API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -113,6 +115,15 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              # Twice what the kept request bodies may take, 512 MB unless
+              # `load.body_memory_mb` says otherwise: change both together.
+              memory: 1024Mi
           volumeMounts:
             - name: config
               mountPath: /etc/torii/config
@@ -159,3 +170,36 @@ spec:
   selector:
     matchLabels:
       app: torii
+---
+# Works only where the cluster's network plugin enforces such policies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: torii
+spec:
+  podSelector:
+    matchLabels:
+      app: torii
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    # Callers, from anywhere. Add a `from` to name yours, or the proxy in front.
+    - ports:
+        - port: 8060
+  egress:
+    # Names, and the PostgreSQL server; add a `to` with where yours are.
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+        - port: 5432
+    # The providers. A provider on another port needs that port here. Left out
+    # are the addresses where clouds hand a machine its credentials.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["169.254.0.0/16"]
+        - ipBlock:
+            cidr: "::/0"
+            except: ["fe80::/10", "fd00:ec2::254/128"]
+      ports:
+        - port: 443

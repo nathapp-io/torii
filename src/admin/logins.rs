@@ -10,6 +10,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Json;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use super::{ApiError, BY_CLI, Input, check_name, finished};
 use crate::AppState;
@@ -272,7 +273,7 @@ async fn store_tokens(
     state: &AppState,
     provider: &str,
     name: &str,
-    tokens: Vec<u8>,
+    tokens: Zeroizing<Vec<u8>>,
     turn: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<i64, ApiError> {
     let state = state.clone();

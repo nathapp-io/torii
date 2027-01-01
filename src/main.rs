@@ -17,6 +17,10 @@ use tracing_subscriber::util::SubscriberInitExt;
 const LINGER: Duration = Duration::from_millis(500);
 
 fn main() -> ExitCode {
+    // Before any secret is read. Without it torii works as well.
+    if let Err(error) = torii::core_dumps::forbid() {
+        eprintln!("torii: cannot turn core dumps off: {error}");
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build();

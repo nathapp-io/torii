@@ -109,7 +109,7 @@ impl Fresh {
 
     pub async fn check_opens_with(&self, key: &MasterKey) -> bool {
         let stored = self.store.master_check().await.unwrap().unwrap();
-        key.open(&stored).is_ok_and(|plain| plain == CHECK)
+        key.open(&stored).is_ok_and(|plain| *plain == CHECK)
     }
 
     /// `torii master-key reset` with `args`.

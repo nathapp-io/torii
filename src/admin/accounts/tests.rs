@@ -100,7 +100,7 @@ async fn replacing_ends_the_cooldown_for_a_caller_that_leaves() {
     };
 
     let secret = "sk-new".to_string();
-    let left = replace_secret(&state, id, secret, "cli").now_or_never();
+    let left = replace_secret(&state, id, secret.into(), "cli").now_or_never();
     held.release().await;
 
     assert!(left.is_none(), "it ended before the caller left");
@@ -158,14 +158,14 @@ async fn an_account_counts_as_written_before_its_secret_is_stored() {
 
     let replacing = tokio::spawn({
         let state = state.clone();
-        async move { replace_secret(&state, old.id, "sk-new".into(), "cli").await }
+        async move { replace_secret(&state, old.id, "sk-new".to_string().into(), "cli").await }
     });
     let adding = tokio::spawn({
         let state = state.clone();
         let new = NewAccount {
             provider: "prov".into(),
             name: "two".into(),
-            secret: "sk-two".into(),
+            secret: "sk-two".to_string().into(),
         };
         async move { add_account(&state, new, "cli").await.map(drop) }
     });
