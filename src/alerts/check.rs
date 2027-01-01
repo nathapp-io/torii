@@ -93,38 +93,95 @@ pub(crate) async fn check(
     let Some(target) = known.target.clone() else {
         return checked;
     };
-    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let seconds = seconds.as_secs();
+    let mut look = Look {
+        kept,
+        known,
+        checked,
+        now,
+    };
 
     let up = answers(target.listen, patience).await;
-    checked.answers = Some(up);
-    let (before, (after, news)) = (known.down, known.down.step(!up, 1, seconds));
-    let alert = news.map(|news| match news {
-        News::There => Alert::new("torii_down", DOWN.to_string()),
-        News::Over => Alert::new("torii_up", "torii answers again.".to_string()),
-    });
-    known.down = told(&mut checked, &target, alert, now, before, after).await;
-    save(&mut kept, &known, &mut checked);
+    look.checked.answers = Some(up);
+    let bad = Alert::new("torii_down", DOWN.to_string());
+    let over = Alert::new("torii_up", "torii answers again.".to_string());
+    look.settle(
+        &target,
+        |known| &mut known.down,
+        (!up).then_some(bad),
+        over,
+        1,
+    )
+    .await;
 
-    let Some(folder) = backups.map(Path::to_path_buf) else {
-        return checked;
-    };
-    let (fresh, text) = backup(move || crate::backup::newest(&folder, now), now, LISTED).await;
-    let before = known.backup;
-    let (mut after, mut news) = before.step(!fresh, CHECKS_OF_BACKUP, seconds);
-    known.backup = after;
-    if !save(&mut kept, &known, &mut checked) {
-        // The next check would not know of this one.
-        (after, news) = before.step(!fresh, 1, seconds);
+    if let Some(folder) = backups.map(Path::to_path_buf) {
+        let newest = move || crate::backup::newest(&folder, now);
+        let (fresh, text) = backup(newest, now, LISTED).await;
+        look.checked.backup = Some(text.clone());
+        let bad = Alert::new("backup_missing", text);
+        let over = Alert::new("backup_made", "There is a fresh backup again.".to_string());
+        let bad = (!fresh).then_some(bad);
+        look.settle(
+            &target,
+            |known| &mut known.backup,
+            bad,
+            over,
+            CHECKS_OF_BACKUP,
+        )
+        .await;
     }
-    let alert = news.map(|news| match news {
-        News::There => Alert::new("backup_missing", text.clone()),
-        News::Over => Alert::new("backup_made", "There is a fresh backup again.".to_string()),
-    });
-    known.backup = told(&mut checked, &target, alert, now, before, after).await;
-    checked.backup = Some(text);
-    save(&mut kept, &known, &mut checked);
-    checked
+    look.checked
+}
+
+/// What a check goes by, and what it has found so far.
+struct Look {
+    kept: Result<Kept, ErrorKind>,
+    known: Known,
+    checked: Checked,
+    now: SystemTime,
+}
+
+impl Look {
+    /// Tells `bad`, if there is such trouble and it was there in `checks` checks
+    /// in a row, or `over` once it is gone. It is noted as told only when it was,
+    /// so that else the next check tries again.
+    async fn settle(
+        &mut self,
+        target: &Target,
+        of: fn(&mut Known) -> &mut Trouble,
+        bad: Option<Alert>,
+        over: Alert,
+        checks: u32,
+    ) {
+        let seconds = self.now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let (there, seconds) = (bad.is_some(), seconds.as_secs());
+        let before = *of(&mut self.known);
+        let (mut after, mut news) = before.step(there, checks, seconds);
+        *of(&mut self.known) = after.untold(before);
+        if !save(&mut self.kept, &self.known, &mut self.checked) {
+            // The next check will not know of this one: what is wrong is told by
+            // each then, and what is well by none.
+            (after, news) = before.step(there, 1, seconds);
+            news = news.filter(|news| *news == News::There);
+        }
+        let alert = match news {
+            Some(News::There) => bad,
+            Some(News::Over) => Some(over),
+            None => None,
+        };
+        let Some(mut alert) = alert else {
+            return;
+        };
+        let event = alert.event;
+        alert.time = rfc3339(self.now);
+        let input = serde_json::to_vec(&alert).unwrap_or_default();
+        if let Err(fault) = run(&target.command, &input, WITHIN).await {
+            self.checked.errors.push(CheckError::Told { event, fault });
+            return;
+        }
+        self.checked.told.push(event);
+        *of(&mut self.known) = after;
+        save(&mut self.kept, &self.known, &mut self.checked);
+    }
 }
 
 /// Returns whether the next check will know it. Says once why not.
@@ -153,34 +210,6 @@ fn target(config: &Path) -> Result<Target, CheckError> {
         command,
         listen: config.listen,
     })
-}
-
-/// Tells `alert`, if there is one. Returns how it stands now: as `before` when
-/// it could not be told, so that the next check tries again.
-async fn told(
-    checked: &mut Checked,
-    target: &Target,
-    alert: Option<Alert>,
-    now: SystemTime,
-    before: Trouble,
-    after: Trouble,
-) -> Trouble {
-    let Some(mut alert) = alert else {
-        return after;
-    };
-    alert.time = rfc3339(now);
-    let input = serde_json::to_vec(&alert).unwrap_or_default();
-    match run(&target.command, &input, WITHIN).await {
-        Ok(()) => {
-            checked.told.push(alert.event);
-            after
-        }
-        Err(fault) => {
-            let event = alert.event;
-            checked.errors.push(CheckError::Told { event, fault });
-            before
-        }
-    }
 }
 
 /// Whether torii serves, which it may come to only within `patience`.

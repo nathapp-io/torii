@@ -62,6 +62,14 @@ impl Trouble {
         };
         (after, tell.then_some(News::There))
     }
+
+    /// The same while its news have not been told.
+    pub fn untold(self, before: Trouble) -> Trouble {
+        Trouble {
+            told: before.told,
+            ..self
+        }
+    }
 }
 
 /// The file, which no other check has open meanwhile.
@@ -101,9 +109,13 @@ impl Kept {
             return Ok(());
         }
         let bytes = serde_json::to_vec(known)?;
+        // What is in the file when this fails is not known.
+        self.known = None;
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(&bytes)?;
-        self.file.set_len(bytes.len() as u64)
+        self.file.set_len(bytes.len() as u64)?;
+        self.known = Some(known.clone());
+        Ok(())
     }
 }
 

@@ -257,6 +257,53 @@ async fn a_backup_that_is_missing_is_told_at_the_second_check() {
     assert_eq!(place.told()[0]["text"], text);
 }
 
+/// The same for the end of it. Each time the program fails once, and torii is up.
+#[tokio::test]
+async fn news_of_a_backup_that_could_not_be_told_come_with_the_next_check() {
+    let place = Place::new().await;
+    let server = place.serve(StatusCode::OK, "ready");
+    place.config("[ ! -e \"$0/fails\" ] || exit 3; cat >> \"$0/told\"; echo >> \"$0/told\"");
+    let fails = place.dir.path().join("fails");
+    place.with_backups(start()).await;
+
+    fs::write(&fails, "").unwrap();
+    let missing_failed = place.with_backups(start() + HOUR).await;
+    fs::remove_file(&fails).unwrap();
+    let missing = place.with_backups(start() + HOUR).await;
+    place.backup_at("torii-20270115T090000Z");
+    fs::write(&fails, "").unwrap();
+    let made_failed = place.with_backups(start() + 2 * HOUR).await;
+    fs::remove_file(&fails).unwrap();
+    let made = place.with_backups(start() + 2 * HOUR).await;
+    let last = place.with_backups(start() + 2 * HOUR).await;
+    server.abort();
+
+    assert_eq!(
+        (missing_failed.errors.len(), made_failed.errors.len()),
+        (1, 1)
+    );
+    assert_eq!(missing.told, ["backup_missing"]);
+    assert_eq!(made.told, ["backup_made"]);
+    assert!(last.told.is_empty(), "{last:?}");
+}
+
+/// A check may be ended while the program runs, as when the Mac shuts down.
+#[tokio::test]
+async fn nothing_is_noted_as_told_while_the_program_runs() {
+    let place = Place::new().await;
+    let seen = "cp \"$0/alerts-check.json\" \"$0/while\"; cat >> \"$0/told\"; echo >> \"$0/told\"";
+    place.config(seen);
+
+    place.check(start(), SHORT).await;
+
+    let noted = |name: &str| -> Value {
+        let text = fs::read(place.dir.path().join(name)).unwrap();
+        serde_json::from_slice(&text).unwrap()
+    };
+    assert_eq!(noted("while")["down"]["told"], Value::Null);
+    assert_eq!(noted("alerts-check.json")["down"]["told"], 1_800_000_000);
+}
+
 #[tokio::test]
 async fn an_empty_folder_and_one_that_is_gone_are_told_without_its_name() {
     let place = Place::new().await;

@@ -91,6 +91,12 @@ fn it_is_kept_for_the_user_alone_and_for_one_check_at_a_time() {
     assert_eq!(mode & 0o777, 0o600);
     let mut kept = Kept::open(&path).unwrap();
     assert_eq!(kept.known(), known);
+    // Back to what was there at first, in the same check.
+    kept.keep(&Known::default()).unwrap();
+    kept.keep(&known).unwrap();
+    drop(kept);
+    let mut kept = Kept::open(&path).unwrap();
+    assert_eq!(kept.known(), known);
     // Shorter than what was there.
     kept.keep(&Known::default()).unwrap();
     drop(kept);
