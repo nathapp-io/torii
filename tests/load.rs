@@ -305,3 +305,49 @@ async fn a_reply_that_finds_no_memory_arrives_whole_and_its_use_is_unknown() {
     }
     assert_eq!(gateway.state.load.reply_bytes(), 0);
 }
+
+/// Else it could hold large replies to have the use of further ones not counted.
+#[tokio::test]
+async fn a_key_whose_replies_found_no_memory_is_refused_if_its_use_is_limited() {
+    let (_upstream, gateway, key) = setup("").await;
+    let of_key = Scope::Key(1);
+    let of_project = Scope::Project(1);
+    let mut held = gateway.state.load.for_reply(1, 100, 100);
+    assert!(held.grow(100));
+    assert!(!gateway.state.load.for_reply(1, 100, 100).grow(1));
+
+    // What it says, for a limit of the key and then one of its project.
+    for (scope, rule, refused) in [
+        (of_key, "day:requests=100", false),
+        (of_key, "day:tokens=1000000", true),
+        (of_key, "month:cost=1000", true),
+        (of_project, "day:tokens=1000000", true),
+    ] {
+        let rules = [parse_rule(rule).unwrap()];
+        let (of_key, of_project) = match scope {
+            Scope::Key(_) => (&rules[..], &[][..]),
+            Scope::Project(_) => (&[][..], &rules[..]),
+        };
+        let store = &gateway.store;
+        store.set_key_limits(1, of_key).await.unwrap();
+        store
+            .set_project_limits("default", of_project)
+            .await
+            .unwrap();
+
+        let reply = post(&gateway, &key, MESSAGES).body("{}").send().await;
+
+        let reply = reply.unwrap();
+        assert_eq!(reply.status().as_u16() == 429, refused, "{rule}");
+        if refused {
+            assert_eq!(reply.headers()["retry-after"], "1");
+            let body: Value = serde_json::from_slice(&reply.bytes().await.unwrap()).unwrap();
+            let message = "gateway key limit reached: no memory is left to count the use of \
+                           its large replies";
+            assert_eq!(body["error"]["message"], message);
+        }
+    }
+
+    drop(held);
+    assert_eq!(status(&gateway, &key).await, 200);
+}

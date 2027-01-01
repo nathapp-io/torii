@@ -98,7 +98,8 @@
   without a key could have torii keep on every connection.
 - Replies kept while their usage is read take at most half of `load.body_memory_mb`
   together, beside the request bodies, and those to one key a quarter of that, but at
-  least 8 MB. The usage of one over 64 KB that finds no room is not known.
+  least 8 MB. The usage of one over 64 KB that finds no room is not known, and a key with
+  a token or cost limit then gets 429 until half of its share is free.
   The Kubernetes example allows a pod 1280 MiB for it.
 - The usage of models and tags in the web UI has a row for each of the 200 most used, and
   one for the others together. A caller that sends many tags could make a page of 100 MB.

@@ -303,8 +303,14 @@ fn a_database_that_cannot_be_reached_is_not_named() {
         let text = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{text}");
         assert!(text.contains(cause), "{cause}: {text}");
+        // The time of a line may hold the digits of a port.
+        let said: Vec<&str> = text
+            .lines()
+            .map(|line| line.split_once("Z ").map_or(line, |(_, said)| said))
+            .collect();
         for hidden in ["zz-", "6543", "127.0.0.1", port.as_str()] {
-            assert!(!text.contains(hidden), "{hidden}: {text}");
+            let shown = said.iter().any(|said| said.contains(hidden));
+            assert!(!shown, "{hidden}: {text}");
         }
     }
 }

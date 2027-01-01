@@ -26,13 +26,21 @@ pub struct Load {
 struct Memory {
     bytes: AtomicU64,
     /// Of them, those of each key that has a share. One with none is left out.
-    of_keys: Mutex<HashMap<i64, u64>>,
+    of_keys: Mutex<HashMap<i64, OfKey>>,
     /// When the log was last told that there is no more.
     said: Mutex<Option<Instant>>,
 }
 
+#[derive(Default)]
+struct OfKey {
+    bytes: u64,
+    /// One of its replies found no memory, and half of its share is not free
+    /// again yet.
+    short: bool,
+}
+
 impl Memory {
-    fn of_keys(&self) -> MutexGuard<'_, HashMap<i64, u64>> {
+    fn of_keys(&self) -> MutexGuard<'_, HashMap<i64, OfKey>> {
         self.of_keys.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -104,6 +112,12 @@ impl Load {
             share,
             bytes: 0,
         }
+    }
+
+    /// Whether a reply to this key found no memory while others to it held some,
+    /// and they have not given back enough.
+    pub fn is_short(&self, key: i64) -> bool {
+        self.replies.of_keys().get(&key).is_some_and(|of| of.short)
     }
 
     pub fn body_bytes(&self) -> u64 {
@@ -196,14 +210,14 @@ impl Kept {
             return take();
         };
         let mut of_keys = memory.of_keys();
-        let taken = of_keys.get(&key).copied().unwrap_or_default();
-        match up_to(share)(taken) {
-            Some(sum) if take() => {
-                of_keys.insert(key, sum);
-                true
-            }
-            _ => false,
+        let taken = of_keys.get(&key).map_or(0, |of| of.bytes);
+        let took = up_to(share)(taken).is_some() && take();
+        if took {
+            of_keys.entry(key).or_default().bytes += more;
+        } else if let Some(of) = of_keys.get_mut(&key) {
+            of.short = true;
         }
+        took
     }
 
     fn memory(&self) -> &Memory {
@@ -221,11 +235,12 @@ impl Drop for Kept {
         }
         let memory = self.memory();
         memory.bytes.fetch_sub(self.bytes, Ordering::SeqCst);
-        if let Some((key, _)) = self.share {
+        if let Some((key, share)) = self.share {
             let mut of_keys = memory.of_keys();
-            if let Some(taken) = of_keys.get_mut(&key) {
-                *taken -= self.bytes;
-                if *taken == 0 {
+            if let Some(of) = of_keys.get_mut(&key) {
+                of.bytes -= self.bytes;
+                of.short &= of.bytes > share / 2;
+                if of.bytes == 0 {
                     of_keys.remove(&key);
                 }
             }

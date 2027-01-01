@@ -133,3 +133,31 @@ fn the_replies_to_one_key_leave_memory_for_those_to_others() {
     assert_eq!(load.reply_bytes(), 0);
     assert!(load.replies.of_keys().is_empty(), "no key is remembered");
 }
+
+#[test]
+fn a_key_is_short_from_a_refusal_until_half_its_share_is_free() {
+    let load = Arc::new(Load::default());
+    let mut first = load.for_reply(1, 100, 40);
+    let mut second = load.for_reply(1, 100, 40);
+    let mut stalled = load.for_reply(1, 100, 40);
+    let mut other = load.for_reply(2, 100, 80);
+    assert!(first.grow(10) && second.grow(10) && stalled.grow(20));
+    assert!(!load.is_short(1), "full, but nothing was refused");
+
+    assert!(!load.for_reply(1, 100, 40).grow(1));
+    assert!(load.is_short(1));
+    assert!(!load.is_short(2));
+    drop(first);
+    assert!(load.is_short(1), "less than half is free");
+    drop(second);
+    assert!(
+        !load.is_short(1),
+        "one that stalls does not hold up the key"
+    );
+    drop(stalled);
+
+    // Not of its own doing.
+    assert!(other.grow(80));
+    assert!(!load.for_reply(1, 100, 40).grow(21));
+    assert!(!load.is_short(1));
+}

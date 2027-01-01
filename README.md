@@ -1635,9 +1635,12 @@ A reply that is not streamed is read for its usage while it is no larger than 8 
 over 64 KB also needs memory, of which all replies together may take half of
 `load.body_memory_mb`, and those to one key a quarter of that, but at least 8 MB. Without
 it the reply arrives all the same, but its usage is not known. The log says so at most once
-a minute, and names one key whose reply found none. So a caller that takes many large
-replies slowly can leave some of its own uncounted, and one with several keys those of
-others too. `uncounted refuse` stops a key at such a reply.
+a minute, and names one key whose reply found none. If that key has a token or cost
+limit, its own or its project's, and other replies to it hold memory, it gets 429 with
+`retry-after: 1` until half of its share is free. Two things can still go uncounted: what
+it had under way by then, and large replies to a key that holds no memory itself while
+other keys, four or more by default, take all of it.
+[`uncounted refuse`](#stop-on-uncounted-use) stops a key at such a reply.
 
 `torii usage` shows in `UNKNOWN_USAGE`, and the web UI under "No usage reported", how
 many requests may cost money but reported no tokens, such as speech or a stream that
@@ -1989,7 +1992,8 @@ database, last):
 - a provider that the key or its project does not allow, or a path that the
   provider's `allow_paths` does not: 403; an unknown provider: 404;
 - more requests at a time than `[load]`, or the key's or project's own cap,
-  allows: 429, with `retry-after: 1`;
+  allows, or a key with a token or cost limit for whose large replies no memory is
+  left (see [Limits](#limits)): 429, with `retry-after: 1`;
 - a reached limit, or a key or project stopped by uncounted use with `refuse`:
   429, with `retry-after` until its window ends;
 - a database that cannot be reached or used, so that a key, a limit or an
@@ -2011,7 +2015,7 @@ own database trouble are counted by the hour, and `torii refused` lists them:
 | `forbidden` | a provider or a path that the key may not use |
 | `limit` | a limit of the key or its project was reached |
 | `uncounted` | the key or its project was stopped by uncounted use |
-| `parallel` | too many requests at a time |
+| `parallel` | too many requests at a time, or no memory left to count the use of large replies |
 | `invalid` | a method, path or header that is never forwarded, or no such provider |
 
 The counts are stored once a minute and at a stop, so a crash can lose the last

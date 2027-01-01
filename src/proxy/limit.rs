@@ -8,14 +8,15 @@ use axum::response::Response;
 
 use super::Refusal;
 use crate::AppState;
-use crate::limits::{self, LimitRule, Reached, Rules, Watched, Window};
+use crate::limits::{self, LimitRule, Metric, Reached, Rules, Watched, Window};
 use crate::refusals::Reason;
 use crate::store::{FoundProject, Scope, StoreError};
 use crate::wire::{GatewayErrorKind, Wire, gateway_error};
 
 /// The refusal of a key that has reached one of its limits, or of one that
 /// made a request that could not be counted, and of a project's keys that
-/// share either. Nothing is recorded for it, so it does not count against
+/// share either. So is a key whose use is limited by more than requests while
+/// its replies leave no memory to count it. Nothing is recorded for it, so it does not count against
 /// them. A reached limit is answered before a stop.
 pub(super) async fn over_limit(
     state: &AppState,
@@ -66,18 +67,33 @@ pub(super) async fn over_limit(
             let shared = matches!(scope, Scope::Project(_));
             (Reverse(limits::window_end(rule.window, now)), shared)
         });
-    Ok(chosen.map(|(scope, rule)| (stopped(wire, scope, &rule, now), Reason::Uncounted)))
+    if let Some((scope, rule)) = chosen {
+        let refused = stopped(wire, scope, &rule, now);
+        return Ok(Some((refused, Reason::Uncounted)));
+    }
+    let mut rules = limits.iter().chain(&shared);
+    let counts_use = rules.any(|rule| rule.metric != Metric::Requests);
+    Ok((counts_use && state.load.is_short(key_id)).then(|| {
+        let message = "gateway key limit reached: no memory is left to count the use of \
+                       its large replies";
+        (for_a_moment(wire, message), Reason::Parallel)
+    }))
 }
 
 /// The refusal of a request while as many as the config allows are under way.
-/// One may end at any moment, so `retry-after` is the least there is.
 pub(super) fn too_many(wire: Wire, scope: Scope, cap: u32) -> Response {
     let count = match cap {
         1 => "1 request".to_string(),
         many => format!("{many} requests"),
     };
     let message = format!("{} limit reached: {count} at a time", whose(scope));
-    let mut response = gateway_error(wire, GatewayErrorKind::LimitExceeded, &message);
+    for_a_moment(wire, &message)
+}
+
+/// A refusal because of what is under way. That may end at any moment, so
+/// `retry-after` is the least there is.
+fn for_a_moment(wire: Wire, message: &str) -> Response {
+    let mut response = gateway_error(wire, GatewayErrorKind::LimitExceeded, message);
     let headers = response.headers_mut();
     headers.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     response
