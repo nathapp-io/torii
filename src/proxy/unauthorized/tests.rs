@@ -49,6 +49,7 @@ async fn setup() -> (TestDb, AppState, Account, Vec<u8>) {
         load: Arc::default(),
         refusals: Arc::default(),
         attempts: Arc::default(),
+        requests: Arc::default(),
         alerts: Arc::default(),
         chatgpt: Arc::default(),
     };

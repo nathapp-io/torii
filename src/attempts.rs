@@ -3,6 +3,7 @@
 //! is where one shows that fails while another makes up for it.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use tokio::time::Instant;
@@ -85,15 +86,49 @@ pub struct Counted {
 /// The account, what came, and the step of the time it took.
 type Of = (i64, Came, Step);
 
-#[derive(Default)]
 pub struct Attempts {
     counts: Hourly<Of>,
+    started: SystemTime,
+    /// By provider and account, since then.
+    since_start: Mutex<BTreeMap<(String, i64), Ended>>,
+}
+
+impl Default for Attempts {
+    fn default() -> Attempts {
+        Attempts {
+            counts: Hourly::default(),
+            started: SystemTime::now(),
+            since_start: Mutex::default(),
+        }
+    }
 }
 
 impl Attempts {
     pub fn note(&self, at: SystemTime, account_id: i64, came: Came, took: Option<Duration>) {
         let step = took.map_or(Step::NONE, Step::of);
         self.counts.note(at, (account_id, came, step));
+    }
+
+    /// Counts for `since_start`, which `note` does not.
+    pub fn ended(&self, provider: &str, account_id: i64, came: Came, took: Option<Duration>) {
+        let mut accounts = self.accounts();
+        let of = (provider.to_string(), account_id);
+        accounts.entry(of).or_default().add(came, took);
+    }
+
+    pub(crate) fn started(&self) -> SystemTime {
+        self.started
+    }
+
+    pub(crate) fn since_start(&self) -> BTreeMap<(String, i64), Ended> {
+        self.accounts().clone()
+    }
+
+    fn accounts(&self) -> MutexGuard<'_, BTreeMap<(String, i64), Ended>> {
+        // Nothing that holds it can leave a count half changed.
+        self.since_start
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Adds the counts to those in the database, and lets go there of what is
@@ -151,6 +186,52 @@ impl Attempts {
     }
 }
 
+/// What came of the attempts on one account since the start.
+#[derive(Clone, Default)]
+pub(crate) struct Ended {
+    came: [u64; Came::ALL.len()],
+    /// Those that took at most `LIMITS`, each in the first that fits, and then
+    /// the longer ones.
+    steps: [u64; LIMITS.len() + 1],
+    took: Duration,
+}
+
+/// Milliseconds, each twice the one before.
+const LIMITS: [u64; 12] = [
+    128, 256, 512, 1024, 2048, 4096, 8192, 16_384, 32_768, 65_536, 131_072, 262_144,
+];
+
+impl Ended {
+    fn add(&mut self, came: Came, took: Option<Duration>) {
+        if let Some(at) = Came::ALL.iter().position(|one| *one == came) {
+            self.came[at] += 1;
+        }
+        if let Some(took) = took {
+            let fits = |limit: &u64| took <= Duration::from_millis(*limit);
+            let at = LIMITS.iter().position(fits).unwrap_or(LIMITS.len());
+            self.steps[at] += 1;
+            self.took = self.took.saturating_add(took);
+        }
+    }
+
+    pub fn came(&self) -> impl Iterator<Item = (Came, u64)> {
+        Came::ALL.into_iter().zip(self.came)
+    }
+
+    /// The upper limits in seconds, `None` for none, and how many took at most
+    /// that and more than the one before.
+    pub fn steps(&self) -> impl Iterator<Item = (Option<f64>, u64)> {
+        let limits = LIMITS
+            .into_iter()
+            .map(|millis| Some(millis as f64 / 1000.0));
+        limits.chain([None]).zip(self.steps)
+    }
+
+    pub fn seconds(&self) -> f64 {
+        self.took.as_secs_f64()
+    }
+}
+
 /// A time as one of few steps, each a fifth longer than the one before, so that
 /// the times of any number of requests take little room. 0 is none.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -182,6 +263,7 @@ impl Step {
 /// because the caller has left.
 pub(crate) struct Attempt<'a> {
     state: &'a AppState,
+    provider: &'a str,
     account_id: i64,
     at: SystemTime,
     started: Instant,
@@ -189,9 +271,10 @@ pub(crate) struct Attempt<'a> {
 }
 
 impl<'a> Attempt<'a> {
-    pub fn begin(state: &'a AppState, account_id: i64) -> Attempt<'a> {
+    pub fn begin(state: &'a AppState, provider: &'a str, account_id: i64) -> Attempt<'a> {
         Attempt {
             state,
+            provider,
             account_id,
             at: state.clock.now(),
             started: Instant::now(),
@@ -209,6 +292,7 @@ impl Drop for Attempt<'_> {
         let took = (self.came == Came::Ok).then(|| self.started.elapsed());
         let attempts = &self.state.attempts;
         attempts.note(self.at, self.account_id, self.came, took);
+        attempts.ended(self.provider, self.account_id, self.came, took);
     }
 }
 

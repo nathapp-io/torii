@@ -2,6 +2,7 @@
 //! recorded when it is dropped. So it is written once however the request ends,
 //! also when the caller goes away before there is a reply.
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use axum::http::{Method, StatusCode};
@@ -11,12 +12,13 @@ use super::RequestMeta;
 use super::load::Slot;
 use super::stream::Finished;
 use crate::AppState;
+use crate::metrics::Requests;
 use crate::store::{LedgerRow, cost};
 use crate::usage::Usage;
 use crate::wire::{GatewayErrorKind, Wire};
 
 /// The status recorded when the caller left before there was one.
-const CALLER_GONE: u16 = 499;
+pub(crate) const CALLER_GONE: u16 = 499;
 const TAG_MAX_CHARS: usize = 64;
 const MODEL_MAX_CHARS: usize = 128;
 
@@ -37,6 +39,7 @@ pub(super) struct RequestLog {
     attempts: u32,
     /// Here, as this lives as long as the request: to the end of the reply.
     pub(super) slot: Option<Slot>,
+    ended: Arc<Requests>,
 }
 
 impl RequestLog {
@@ -45,6 +48,7 @@ impl RequestLog {
         at: SystemTime,
         provider: Option<String>,
         wire: Wire,
+        ended: Arc<Requests>,
     ) -> RequestLog {
         RequestLog {
             received,
@@ -56,6 +60,7 @@ impl RequestLog {
             status: CALLER_GONE,
             attempts: 0,
             slot: None,
+            ended,
         }
     }
 
@@ -66,6 +71,7 @@ impl RequestLog {
 
 impl Drop for RequestLog {
     fn drop(&mut self) {
+        self.ended.ended(self.provider.as_deref(), self.status);
         // A field with no value is left out of the line.
         tracing::info!(
             key_id = self.key_id,

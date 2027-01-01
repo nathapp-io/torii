@@ -45,6 +45,15 @@ impl Load {
         Ok(Slot { load, scopes })
     }
 
+    /// Of all keys: each request is in one project.
+    pub fn all_under_way(&self) -> u64 {
+        let counts = self.counts();
+        let projects = counts
+            .iter()
+            .filter(|(scope, _)| matches!(scope, Scope::Project(_)));
+        projects.map(|(_, count)| u64::from(*count)).sum()
+    }
+
     pub fn under_way(&self, scope: Scope) -> u32 {
         self.counts().get(&scope).copied().unwrap_or_default()
     }

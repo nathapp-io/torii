@@ -19,6 +19,7 @@ pub mod limits;
 pub mod live;
 pub mod log_file;
 mod master;
+pub mod metrics;
 mod numbers;
 pub mod paths;
 pub mod pool;
@@ -59,7 +60,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use axum::extract::ConnectInfo;
+use axum::extract::{ConnectInfo, FromRef};
 use axum::routing::{any, get};
 use axum::{Extension, Router};
 use tokio::net::TcpListener;
@@ -110,6 +111,8 @@ pub struct AppState {
     pub refusals: Arc<refusals::Refusals>,
     /// What came of the requests sent to each account.
     pub attempts: Arc<attempts::Attempts>,
+    /// The requests that have ended since the start.
+    pub requests: Arc<metrics::Requests>,
     pub alerts: Arc<alerts::Turn>,
     /// What this instance remembers about ChatGPT sign-ins.
     pub chatgpt: Arc<chatgpt::logins::ChatGptState>,
@@ -230,6 +233,7 @@ pub async fn serve_with(
     // Also when this future is dropped.
     let closing = ui::Closing(ui.clone());
     ui.start(&config.ui, &gateway).await;
+    let metrics = metrics::open(config.metrics).await;
     if let Some(warning) = config.open_paths_warning() {
         tracing::warn!("{warning}");
     }
@@ -254,6 +258,12 @@ pub async fn serve_with(
             () = turned_true(rushed) => {}
         }
     };
+    let metrics = metrics::serve(
+        metrics,
+        AppState::from_ref(&gateway),
+        stopped.clone(),
+        expired.clone(),
+    );
     let operator_app = admin::build_admin_app(gateway);
     let operator = server::run(
         admin_listener,
@@ -293,7 +303,7 @@ pub async fn serve_with(
         std::future::pending::<()>().await;
     };
     tokio::select! {
-        _ = async { tokio::join!(data, operator, page) } => {}
+        _ = async { tokio::join!(data, operator, page, metrics) } => {}
         () = signalled => {}
     }
     drop(closing);
@@ -363,6 +373,7 @@ async fn start(
         load: Arc::default(),
         refusals: Arc::default(),
         attempts: Arc::default(),
+        requests: Arc::default(),
         alerts: Arc::default(),
         chatgpt: Arc::default(),
     };
