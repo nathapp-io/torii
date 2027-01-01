@@ -2,7 +2,8 @@
 //! past the limit or without memory for it, streamed to one account only.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::body::{Body, BodyDataStream, Bytes, HttpBody};
@@ -44,13 +45,36 @@ pub(super) enum RequestBody {
 
 /// The upload of a streamed body, to be watched while waiting for the reply.
 pub(super) struct Streamed {
-    failed: Arc<AtomicBool>,
+    upload: Arc<Upload>,
+}
+
+#[derive(Default)]
+struct Upload {
+    failed: AtomicBool,
+    /// All of it has been handed on.
+    done: AtomicBool,
+    sent: AtomicU64,
 }
 
 impl Streamed {
     /// The caller's side broke off: the provider is not to blame.
     pub(super) fn caller_failed(&self) -> bool {
-        self.failed.load(Ordering::SeqCst)
+        self.upload.failed.load(Ordering::SeqCst)
+    }
+
+    /// The caller did its part, so a silence is the provider's.
+    pub(super) fn is_done(&self) -> bool {
+        self.upload.done.load(Ordering::SeqCst)
+    }
+}
+
+impl Upload {
+    /// Of a body of known `length` nobody asks for more after its last byte.
+    fn add(&self, bytes: u64, length: Option<u64>) {
+        let sent = self.sent.fetch_add(bytes, Ordering::SeqCst) + bytes;
+        if length == Some(sent) {
+            self.done.store(true, Ordering::SeqCst);
+        }
     }
 }
 
@@ -162,21 +186,25 @@ impl RequestBody {
                 length,
                 kept,
             } => {
-                let failed = Arc::new(AtomicBool::new(false));
-                let noted = failed.clone();
-                let whole =
-                    stream::iter(read.into_iter().map(Ok))
-                        .chain(rest)
-                        .inspect(move |part| {
-                            // Until all is sent, for what was read before.
-                            let _kept = &kept;
-                            if part.is_err() {
-                                noted.store(true, Ordering::SeqCst);
-                            }
-                        });
+                let upload = Arc::new(Upload::default());
+                let (noted, ended) = (upload.clone(), upload.clone());
+                let whole = stream::iter(read.into_iter().map(Ok))
+                    .chain(rest)
+                    .inspect(move |part| {
+                        // Until all is sent, for what was read before.
+                        let _kept = &kept;
+                        match part {
+                            Ok(part) => noted.add(part.len() as u64, length),
+                            Err(_) => noted.failed.store(true, Ordering::SeqCst),
+                        }
+                    })
+                    .chain(stream::poll_fn(move |_| {
+                        ended.done.store(true, Ordering::SeqCst);
+                        Poll::Ready(None)
+                    }));
                 let body = reqwest::Body::wrap_stream(whole);
                 let request = framed(request, length).body(body);
-                (request, Some(Streamed { failed }))
+                (request, Some(Streamed { upload }))
             }
             RequestBody::Spent => (request, None),
         }

@@ -210,7 +210,7 @@ pub(super) async fn send(
 ) -> Result<reqwest::Response, Failure> {
     let attempt = Attempt::begin(state, account_id);
     let sent = tokio::time::timeout(idle, request.send()).await;
-    let (reason, cause) = match sent {
+    let (reason, cause, silent) = match sent {
         Ok(Ok(mut reply)) => {
             let now = state.clock.now();
             let outcome = classify_at(Some(reply.status()), reply.headers(), now);
@@ -221,18 +221,31 @@ pub(super) async fn send(
         // The URL is dropped from the error: a query may hold a secret.
         Ok(Err(error)) => {
             let error = error.without_url();
-            (error.to_string(), cause_chain(&error, host.as_deref()))
+            (
+                error.to_string(),
+                cause_chain(&error, host.as_deref()),
+                false,
+            )
         }
-        Err(_) => ("timed out before the response headers".to_string(), None),
+        Err(_) => (
+            "timed out before the response headers".to_string(),
+            None,
+            true,
+        ),
     };
     tracing::warn!(provider, account_id, reason, cause, "no reply");
+    // Only for the count: a wait that ran out during the upload, or an upload
+    // that the caller broke off, may not be the provider's doing.
+    let unclear = streamed
+        .as_ref()
+        .is_some_and(|upload| upload.caller_failed() || (silent && !upload.is_done()));
+    if !unclear {
+        attempt.ended(Came::NoReply);
+    }
     Err(match streamed {
         Some(upload) if upload.caller_failed() => Failure::Caller,
         Some(_) => Failure::Unattributed,
-        None => {
-            attempt.ended(Came::NoReply);
-            Failure::Provider
-        }
+        None => Failure::Provider,
     })
 }
 
@@ -365,31 +378,4 @@ pub(super) async fn run(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Debug, thiserror::Error)]
-    #[error("{text}")]
-    struct Layer {
-        text: &'static str,
-        #[source]
-        source: Option<Box<Layer>>,
-    }
-
-    fn layer(text: &'static str, source: Option<Layer>) -> Layer {
-        let source = source.map(Box::new);
-        Layer { text, source }
-    }
-
-    #[test]
-    fn the_cause_chain_joins_every_source_and_hides_the_host() {
-        let inner = layer("certificate not valid for zz-host.test", None);
-        let error = layer("sending failed", Some(layer("connect", Some(inner))));
-
-        let chain = cause_chain(&error, Some("zz-host.test"));
-
-        let expected = "connect: certificate not valid for <host>";
-        assert_eq!(chain.as_deref(), Some(expected));
-        assert_eq!(cause_chain(&layer("alone", None), None), None);
-    }
-}
+mod tests;

@@ -57,11 +57,7 @@ fn row(provider: &str, account: &str, health: &Health) -> [String; 12] {
         provider.to_string(),
         account.to_string(),
         health.attempts.to_string(),
-        dash(
-            health
-                .failed_percent
-                .map(|percent| format!("{percent:.1}%")),
-        ),
+        health.failed(),
         health.quota.to_string(),
         health.refused.to_string(),
         health.errors.to_string(),

@@ -91,6 +91,21 @@ async fn since_says_how_far_back() {
     assert!(far.stderr.contains("at most 90 days"), "{}", far.stderr);
 }
 
+#[tokio::test]
+async fn a_rare_failure_does_not_read_as_none() {
+    let (_upstream, gateway) = setup().await;
+    add_account(&gateway, "prov", "one", "sk-marker").await;
+    let now = gateway.clock.now();
+    for _ in 0..3999 {
+        gateway.state.attempts.note(now, 1, Came::Ok, None);
+    }
+    gateway.state.attempts.note(now, 1, Came::Error, None);
+
+    let shown = ok(&gateway, &["health"]).await.stdout;
+
+    assert_eq!(cells(&shown)[1][3], "<0.1%");
+}
+
 /// It is gone from the other lists too.
 #[tokio::test]
 async fn a_deleted_account_is_not_shown() {

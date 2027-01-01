@@ -77,8 +77,8 @@ fn shown(providers: &[ProviderHealth]) -> Markup {
         p class="muted" {
             "Every request sent to an account counts, also when it failed and another account "
             "served it. Requests that the provider rejected and callers that left are named but "
-            "not counted as failed. The times are until a good reply starts: half of them are as "
-            "fast as the usual one, and 95 of 100 as the slow one."
+            "not counted as failed. Half of the good replies start within the usual time, and 95 of "
+            "100 within the slow one."
         }
     }
 }
@@ -89,8 +89,8 @@ fn accounts_of(provider: &ProviderHealth) -> Markup {
         "Attempts",
         "Failed",
         "What went wrong",
-        "Usual",
-        "Slow",
+        "Usual start",
+        "Slow start",
     ];
     let accounts = provider.accounts.iter();
     let rows = accounts.map(|one| row(&one.name, &one.health)).collect();
@@ -108,7 +108,7 @@ fn row(name: &str, health: &Health) -> Vec<Markup> {
         text(count(health.attempts as f64)),
         html! {
             span class=[failed.is_some_and(|percent| percent > 0.0).then_some("reached")] {
-                (failed.map_or("-".to_string(), share))
+                (health.failed())
             }
         },
         text(wrong(health)),
@@ -117,22 +117,14 @@ fn row(name: &str, health: &Health) -> Vec<Markup> {
     ]
 }
 
-/// One that is not nothing does not read as nothing.
-fn share(percent: f64) -> String {
-    match percent {
-        p if p > 0.0 && p < 0.1 => "<0.1%".to_string(),
-        p => format!("{p:.1}%"),
-    }
-}
-
 fn wrong(health: &Health) -> String {
     let kinds = [
         (health.quota, "out of quota"),
         (health.refused, "secret refused"),
-        (health.errors, "provider error"),
-        (health.no_reply, "no reply"),
-        (health.rejected, "request rejected"),
-        (health.unanswered, "caller left"),
+        (health.errors, "failed at the provider"),
+        (health.no_reply, "without reply"),
+        (health.rejected, "rejected as bad requests"),
+        (health.unanswered, "left by the caller"),
     ];
     let named: Vec<String> = kinds
         .into_iter()

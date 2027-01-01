@@ -13,6 +13,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{Canned, FakeUpstream, TestGateway};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
+use torii::attempts::Came;
 use tower::ServiceExt;
 
 const PATH: &str = "/p/codex/backend-api/codex/responses";
@@ -187,6 +188,12 @@ async fn a_401_on_old_tokens_refreshes_once_and_sends_again() {
     let seen = bearers(&s.upstream);
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[1], format!("Bearer {new}"));
+    let attempts = &s.gateway.state.attempts;
+    let counted = attempts
+        .since(&s.gateway.store, std::time::UNIX_EPOCH)
+        .await;
+    let came: Vec<_> = counted.unwrap().iter().map(|one| one.came).collect();
+    assert_eq!(came, [Came::Ok, Came::Refused]);
 }
 
 #[tokio::test]

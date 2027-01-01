@@ -96,13 +96,51 @@ async fn a_provider_that_is_not_there_gives_no_reply() {
     assert_eq!(of(&gateway).await, [(1, none, 1), (2, none, 1)]);
 }
 
+/// A body that is streamed is not known to be whole, but a provider that is not
+/// there, or is silent once it has all of it, is not the caller's doing.
+#[tokio::test]
+async fn a_streamed_upload_does_not_hide_a_provider_that_fails() {
+    const LARGE: usize = 33 * 1024 * 1024;
+    let upstream = FakeUpstream::start().await;
+    upstream.enqueue_stalled(reply(200), Duration::from_secs(600));
+    let toml = format!(
+        "[providers.prov]\nbase_url = \"http://127.0.0.1:1\"\n\
+         [providers.mute]\nbase_url = \"http://{}\"\nidle_timeout_secs = 5\n",
+        upstream.addr
+    );
+    let gateway = TestGateway::start(&toml).await;
+    gateway.account("prov", "one", "sk-one").await;
+    gateway.account("mute", "two", "sk-two").await;
+    let key = gateway.key("caller").await;
+
+    for provider in ["prov", "mute"] {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let request = client.post(gateway.url(&format!("/p/{provider}/v1/messages")));
+        let request = request.header("x-api-key", &key).body(vec![b' '; LARGE]);
+        // The answer may be lost when the upload is still under way.
+        if let Ok(answer) = request.send().await {
+            assert_eq!(answer.status(), 502, "{provider}");
+        }
+    }
+
+    let none = Came::NoReply;
+    assert_eq!(of(&gateway).await, [(1, none, 1), (2, none, 1)]);
+}
+
 #[tokio::test]
 async fn a_caller_that_leaves_before_the_reply_blames_nobody() {
     let (upstream, gateway, key) = setup("").await;
     upstream.enqueue_stalled(reply(200), Duration::from_secs(60));
 
-    let left = request(&gateway, &key).timeout(Duration::from_millis(300));
-    assert!(left.send().await.is_err());
+    let waiting = tokio::spawn(request(&gateway, &key).send());
+    let arrived = async {
+        while upstream.seen().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let arrived = tokio::time::timeout(Duration::from_secs(30), arrived).await;
+    arrived.expect("the provider got no request");
+    waiting.abort();
 
     let seen = tokio::time::timeout(Duration::from_secs(30), async {
         loop {

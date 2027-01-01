@@ -1769,12 +1769,13 @@ It counts every request that was sent to an account, by what came of it:
 | `ERRORS` | a status of 500 or more |
 | `NO_REPLY` | the provider was not reached, or did not answer within `idle_timeout_secs` |
 | `REJECTED` | another status of 400 or more, which is about the request |
-| `UNANSWERED` | the caller left, or its upload broke off, before there was a reply |
+| `UNANSWERED` | before there was a reply, the caller left, its upload broke off or took too long, or torii was stopped |
 
 `FAILED` is the share of the first four among all attempts. `USUAL_MS` and `SLOW_MS` are
 the times until the status and headers of a good reply arrive, not until its end, so a
 long answer is not a slow one: half of the replies start within the first, and 95 of 100
-within the second. They are kept in steps, and right to about a tenth.
+within the second. They are kept in steps, and right to about a tenth. For a body over
+32 MB, which is passed on while it arrives, they include the caller's upload.
 
 One request can be several attempts. A request that torii refused itself is none, and
 neither is `torii account test`. An account that was deleted is not shown. The counts are

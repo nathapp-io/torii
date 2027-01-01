@@ -30,11 +30,11 @@ async fn the_page_shows_what_went_wrong_in_words() {
 
     let body = browser.page("health").await;
 
-    let main = "main 1,200 0.2% 2 out of quota, 1 no reply 939 ms 939 ms";
+    let main = "main 1,200 0.2% 2 out of quota, 1 without reply 939 ms 939 ms";
     assert_eq!(row_of(&body, "main"), main);
     assert_eq!(
         row_of(&body, "other"),
-        "other 1 0.0% 1 request rejected - -"
+        "other 1 0.0% 1 rejected as bad requests - -"
     );
     let all = text(between(&body, "<tfoot", "</tfoot>"));
     assert!(all.contains("All 1,201 0.2%"), "{all}");
@@ -71,7 +71,7 @@ async fn the_time_range_is_a_link_and_an_unknown_one_is_a_day() {
     let week = browser.page("health?since=7d").await;
 
     assert_eq!(row_of(&day, "main"), "main 0 - - - -");
-    assert!(row_of(&week, "main").starts_with("main 1 100.0% 1 provider error"));
+    assert!(row_of(&week, "main").starts_with("main 1 100.0% 1 failed at the provider"));
     assert!(day.contains("/health?since=7d"), "{day}");
 }
 

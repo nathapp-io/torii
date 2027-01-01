@@ -24,8 +24,8 @@ const COUNTS: [&str; 13] = [
     "Took",
     "Attempts",
     "Failed",
-    "Usual",
-    "Slow",
+    "Usual start",
+    "Slow start",
 ];
 
 /// The column that holds a row's links and buttons.

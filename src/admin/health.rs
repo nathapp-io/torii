@@ -37,6 +37,17 @@ pub struct Health {
     pub slow_ms: Option<u64>,
 }
 
+impl Health {
+    /// The failed share as text. One that is not nothing does not read as it.
+    pub(crate) fn failed(&self) -> String {
+        match self.failed_percent {
+            None => "-".to_string(),
+            Some(percent) if percent > 0.0 && percent < 0.1 => "<0.1%".to_string(),
+            Some(percent) => format!("{percent:.1}%"),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AccountHealth {
     pub id: i64,
