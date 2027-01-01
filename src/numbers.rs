@@ -43,8 +43,7 @@ impl Sum {
         to.cost_usd += used.totals.cost_usd;
         self.counted += used.counted;
         self.unpriced += used.unpriced;
-        self.uncounted.tokens += used.uncounted.tokens;
-        self.uncounted.cost += used.uncounted.cost;
+        self.uncounted.add(used.uncounted);
     }
 }
 

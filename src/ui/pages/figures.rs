@@ -50,6 +50,16 @@ pub(super) fn partial_note() -> Markup {
     }
 }
 
+/// The same below limits, whose sums may lack a request for either reason.
+pub(super) fn lacking_note() -> Markup {
+    html! {
+        p class="muted" {
+            "Partial: some requests did not say what they used or had no price set, so more was "
+            "used than is shown."
+        }
+    }
+}
+
 /// `at` as the pages carry a time for the script, in RFC 3339.
 pub(super) fn stamp(at: SystemTime) -> String {
     calendar::rfc3339(at)
@@ -85,7 +95,7 @@ pub(super) struct Use {
     pub percent: Option<f64>,
     /// Whether it refuses requests.
     pub reached: bool,
-    /// Whether some of the cost had no price.
+    /// Whether requests are missing from the sum.
     pub partial: bool,
     /// A cost that no request had a price for, so that there is no sum.
     pub unpriced: bool,
@@ -120,14 +130,22 @@ impl Use {
         let ceiling = amount(rule.metric, rule.ceiling);
         // A sum that lacks prices is not what was spent, and says so.
         let unpriced = matches!(cost, Some(Cost::Unpriced));
-        let partial = matches!(cost, Some(Cost::Partial(_)));
+        let partial = match rule.metric {
+            Metric::Requests => false,
+            Metric::Tokens => !unknown && uncounted.tokens > 0,
+            Metric::CostUsd => match cost {
+                Some(Cost::Partial(_)) => true,
+                Some(Cost::Full(_)) => uncounted.cost > 0,
+                _ => false,
+            },
+        };
         let limit = match rule.metric {
             Metric::CostUsd => format!("cost {window}"),
             _ => format!("{unit}{window}"),
         };
         let of = match cost {
             Some(Cost::Unpriced) => format!("limit {ceiling} {window}"),
-            Some(Cost::Partial(_)) => format!("{window} (partial)"),
+            _ if partial => format!("{unit}{window} (partial)"),
             _ => format!("{unit}{window}"),
         };
         Use {

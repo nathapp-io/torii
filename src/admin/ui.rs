@@ -30,7 +30,7 @@ pub(super) async fn code(State(gateway): State<Gateway>) -> Result<Json<UiCode>,
             ),
             // An open port gives a code, so what is left is one that is off.
             UiState::Off | UiState::Open { .. } => "the web UI is off; set `enabled = true` \
-                 under `[ui]` in config.toml and run `torii reload`"
+                 under `[ui]` in the config file and run `torii reload`"
                 .to_string(),
         };
         ApiError::new(StatusCode::CONFLICT, message)

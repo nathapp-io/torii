@@ -118,9 +118,19 @@ async fn a_partial_cost_is_explained() {
     }
     let words = "Partial: some requests had no price set, so more was spent than is shown.";
 
-    for (page, explained) in [("projects/partly", 2), ("projects/priced", 0), ("usage", 1)] {
+    // A limit may lack a request for another reason too, so its note is wider.
+    let limits = "Partial: some requests did not say what they used or had no price set, so more \
+                  was used than is shown.";
+
+    for (page, explained) in [
+        ("projects/partly", (1, 1)),
+        ("projects/priced", (0, 0)),
+        ("usage", (1, 0)),
+        ("", (0, 1)),
+    ] {
         let body = browser.page(page).await;
-        assert_eq!(body.matches(words).count(), explained, "{page}: {body}");
+        let found = (body.matches(words).count(), body.matches(limits).count());
+        assert_eq!(found, explained, "{page}: {body}");
     }
 }
 

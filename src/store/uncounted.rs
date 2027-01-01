@@ -22,8 +22,8 @@ pub struct Uncounted {
 }
 
 impl Uncounted {
-    /// Adds one row's numbers to these.
-    fn add(&mut self, row: Uncounted) {
+    /// Adds the numbers of `row`, or of many rows, to these.
+    pub(crate) fn add(&mut self, row: Uncounted) {
         self.tokens = self.tokens.saturating_add(row.tokens);
         self.cost = self.cost.saturating_add(row.cost);
         self.unpriced = self.unpriced.saturating_add(row.unpriced);

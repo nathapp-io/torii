@@ -8,7 +8,7 @@ use maud::{Html as Markup, html};
 use serde::Deserialize;
 
 use super::chart::Shown;
-use super::figures::{Use, bar, partial_note, refused_until, rules, stamp, time};
+use super::figures::{Use, bar, lacking_note, refused_until, rules, stamp, time};
 use super::layout::{Current, Listed, View, as_of, page};
 use super::refusals::Refusals;
 use super::refused;
@@ -241,7 +241,7 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
                         }
                     }
                     @if limits.iter().any(|rule| Use::read(rule, scope, view.numbers).partial) {
-                        (partial_note())
+                        (lacking_note())
                     }
                     p class="muted" {
                         "Limits count in UTC: a day starts at midnight, a week on Monday, "
@@ -288,7 +288,16 @@ fn keys(view: &View, project: &ProjectInfo, beside: (&LastUse, &Refusals)) -> Ma
     }
     let columns = ["Key", "Providers", "Today", "Own limits", "State", ACTIONS];
     let label = format!("Keys of {}", project.name);
-    table(&label, &columns, rows)
+    let mut keys = view.listed.keys.iter();
+    let partial = keys.any(|key| {
+        let limits = rules(&key.limits).unwrap_or_default();
+        let lacks = |rule| Use::read(rule, Scope::Key(key.id), view.numbers).partial;
+        key.project == project.name && limits.iter().any(lacks)
+    });
+    html! {
+        (table(&label, &columns, rows))
+        @if partial { (lacking_note()) }
+    }
 }
 
 /// Whether requests with the key go through, as far as it is up to the key.

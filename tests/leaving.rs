@@ -277,12 +277,12 @@ async fn finish_secs_one_drops_a_reply_that_never_ends_and_exits_zero() {
 /// A gateway that gives callers' replies one second, with a sign-in half sent to
 /// its web UI.
 async fn half_a_sign_in(upstream: &FakeUpstream) -> (Prepared, Served, TcpStream) {
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let ui = free.local_addr().unwrap();
-    drop(free);
-    let config = format!("[stop]\nfinish_secs = 1\n[ui]\nenabled = true\nlisten = \"{ui}\"");
-    let prepared = prepare(upstream, &config).await;
+    let config = "[stop]\nfinish_secs = 1\n[ui]\nenabled = true\nlisten = \"127.0.0.1:0\"";
+    let prepared = prepare(upstream, config).await;
     let served = Served::start(&mut prepared.command());
+    let log = served.log_so_far();
+    let (_, ui) = log.split_once("web UI open address=").expect("no UI");
+    let ui = ui.split_whitespace().next().unwrap();
     let mut page = TcpStream::connect(ui).await.unwrap();
     let head = format!(
         "POST /login HTTP/1.1\r\nHost: {ui}\r\nOrigin: http://{ui}\r\n\

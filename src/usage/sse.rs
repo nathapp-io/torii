@@ -24,13 +24,18 @@ pub struct SseSplitter {
 }
 
 impl SseSplitter {
-    /// The events completed by `chunk`. An event still open when the stream
-    /// ends is never returned.
+    /// The events completed by `chunk`.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         chunk
             .split_inclusive(|byte| *byte == b'\n')
             .filter_map(|piece| self.push(piece))
             .collect()
+    }
+
+    /// The event still open when the stream ends, for a provider that leaves out
+    /// the blank line. It may be cut short.
+    pub fn finish(mut self) -> Option<SseEvent> {
+        self.feed(b"\n\n").pop()
     }
 
     /// Takes at most one line: `piece` has a newline only as its last byte.

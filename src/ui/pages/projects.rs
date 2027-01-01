@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use maud::{Html as Markup, html};
 
 use super::attention::attention;
-use super::figures::{Use, partial_note, refused_until, rules};
+use super::figures::{Use, lacking_note, refused_until, rules};
 use super::layout::{Current, Listed, View, as_of, page};
 use super::refusals::Refusals;
 use super::stopped::{self, Stopped};
@@ -86,7 +86,7 @@ fn projects(view: &View, refused_today: &Refusals) -> Markup {
     });
     html! {
         (table("All projects", &columns, rows.collect()))
-        @if partial { (partial_note()) }
+        @if partial { (lacking_note()) }
     }
 }
 

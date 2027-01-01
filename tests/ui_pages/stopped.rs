@@ -176,12 +176,13 @@ async fn a_free_request_still_reads_as_nothing_spent() {
     let key = browser.key("app", "dev", &[]).await;
     let row = used(browser.row(key, Duration::ZERO), 10, Some(0.0));
     browser.record(1, row).await;
-    // One that could not be counted beside it does not hide what is known.
+    // One that could not be counted beside it does not hide what is known, and
+    // is not hidden by it.
     stop(&browser, key).await;
 
     let home = browser.page("").await;
 
-    assert!(row_of(&home, "app").ends_with("$0 of $5 this month"));
+    assert!(row_of(&home, "app").ends_with("$0 of $5 this month (partial)"));
 }
 
 /// The two have different cures: a price in the config, or the setting.

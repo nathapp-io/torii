@@ -239,8 +239,23 @@ fn without_value(message: &str) -> String {
         return message.to_string();
     }
     match message.rsplit_once(", expected ") {
-        Some((_, expected)) => format!("wrong type or value, expected {expected}"),
+        Some((_, expected)) => format!("wrong type or value, expected {}", in_words(expected)),
         None => "wrong type or value".to_string(),
+    }
+}
+
+/// The parser names types of Rust.
+fn in_words(expected: &str) -> &str {
+    match expected {
+        // Each setting has limits of its own, which are checked after this.
+        "u8" | "u16" | "u32" | "u64" | "usize" => "a whole number, not negative and not too large",
+        "f64" => "a number",
+        "a boolean" => "true or false",
+        "a string" => "text in quotes",
+        "a sequence" => "a list",
+        "a map" => "a table",
+        of_a_table if of_a_table.starts_with("struct ") => "a table",
+        other => other,
     }
 }
 

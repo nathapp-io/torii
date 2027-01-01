@@ -245,17 +245,28 @@ async fn the_listed_methods_are_forwarded() {
 async fn gateway_key_in_query_is_400_and_never_forwarded() {
     let (upstream, gateway, key) = setup("").await;
 
-    let request = client()
-        .get(gateway.url("/p/prov/models?key=torii_abc"))
-        .header("x-api-key", &key);
-    let (status, body) = status_and_body(request).await;
+    // As it is, in percent code, in that of percent code, and with a code whose
+    // digits are codes.
+    for written in [
+        "torii_abc",
+        "%74orii_abc",
+        "%74%6F%72%69%69%5fabc",
+        "%2574orii%255Fabc",
+        "%%37%34orii_abc",
+        "100%&a=%7&b=%zz&c=tor%69i_abc",
+    ] {
+        let request = client()
+            .get(gateway.url(&format!("/p/prov/models?key={written}")))
+            .header("x-api-key", &key);
+        let (status, body) = status_and_body(request).await;
 
-    assert_eq!(status, 400);
-    assert_eq!(body["error"]["type"], "gateway_bad_request");
-    assert_eq!(
-        body["error"]["message"],
-        "gateway keys are not accepted in the query string"
-    );
+        assert_eq!(status, 400, "{written}");
+        assert_eq!(body["error"]["type"], "gateway_bad_request");
+        assert_eq!(
+            body["error"]["message"],
+            "gateway keys are not accepted in the query string"
+        );
+    }
     assert!(upstream.seen().is_empty());
 }
 

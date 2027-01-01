@@ -2,6 +2,8 @@ use super::*;
 use crate::wire::Wire;
 use std::time::Duration;
 
+mod words;
+
 const SAMPLE: &str = r#"
 listen = "127.0.0.1:8060"
 [providers.opencode-go]
