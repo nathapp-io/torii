@@ -68,6 +68,7 @@ pub(crate) fn words(account: &AccountInfo, now: &str) -> String {
                 "quota" => "out of quota",
                 "transient" => "after an error",
                 "rejected" => "the request was rejected",
+                "key_refused" => "the provider refused its key",
                 other => other,
             };
             let until = account.until.as_deref().unwrap_or_default();

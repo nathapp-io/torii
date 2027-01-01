@@ -5,6 +5,7 @@ mod attempt;
 mod authenticate;
 mod body;
 mod caller;
+mod checked;
 pub mod forward;
 mod limit;
 mod load;
@@ -354,7 +355,7 @@ async fn relay(
         may_bill,
     };
     let mut recorder = Recorder::new(state.clone(), log, meta, wire);
-    match attempt::run(state, &outbound, body, recorder.attempts()).await {
+    match checked::run(state, &outbound, body, recorder.attempts()).await {
         Ok((reply, account_id)) => {
             recorder.answered(account_id, reply.status());
             respond(reply, wire, recorder)

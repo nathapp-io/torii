@@ -2,10 +2,13 @@ use std::time::UNIX_EPOCH;
 
 use axum::http::header::{HeaderName, HeaderValue};
 
+use super::cooling::QUOTA_BASE;
 use super::*;
 use crate::clock::ManualClock;
 use crate::testdb::TestDb;
 
+mod doubt;
+mod rests;
 mod sessions;
 
 const RETRY_NONE: Outcome = Outcome::Quota { retry_after: None };
@@ -187,13 +190,12 @@ async fn retry_after_wins_over_backoff() {
 }
 
 #[tokio::test]
-async fn second_quota_report_while_cooling_is_ignored() {
+async fn a_second_quota_report_without_a_time_is_ignored() {
     let f = fixture().await;
     f.report(&RETRY_NONE);
     f.clock.advance(seconds(10));
 
     f.report(&RETRY_NONE);
-    f.report(&retry(Some(seconds(3600))));
 
     assert_eq!(f.cooling(), Some(seconds(290)));
     f.clock.advance(seconds(290));

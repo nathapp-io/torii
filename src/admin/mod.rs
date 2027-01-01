@@ -10,6 +10,7 @@ mod keys;
 mod logins;
 mod names;
 mod parallel;
+mod probe;
 mod projects;
 mod refusals;
 mod reload;
@@ -46,6 +47,7 @@ pub use logins::{
 };
 pub(crate) use names::{PROJECT_NAME_RULE, check_name, check_project_name, is_project_name};
 pub use parallel::NewParallel;
+pub(crate) use probe::{Probed, probe};
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
     create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,

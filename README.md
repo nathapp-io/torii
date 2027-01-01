@@ -1035,6 +1035,7 @@ idle_timeout_secs = 600          # default
 allow_insecure_http = false      # default
 # user_agent = "example-tool/1.0"  # unset by default
 # test_path = "models"           # unset by default; see Testing an account
+# disable_revoked = true         # false by default; see A key that is refused
 
 [providers.my-provider.prices."example-model"]
 input = 0.5                      # USD per million tokens
@@ -1069,6 +1070,7 @@ tiers = [
 | `auth` | How the account secret is sent: `mirror` (the header the caller used for its key), `bearer`, `x-api-key`, `header:<name>`, `chatgpt` or `none`. |
 | `allow_paths` | What a gateway key may call at this provider; see [Paths a key can reach](#paths-a-key-can-reach). Every path by default. |
 | `test_path` | The path below `base_url` that `torii account test` asks for; see [Testing an account](#testing-an-account). Unset by default. |
+| `disable_revoked` | `true` takes an account out of use once its key is refused; see [A key that is refused](#a-key-that-is-refused). Needs `test_path`; not for `auth` `chatgpt` or `none`. Default `false`. |
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
 | `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body that is streamed (over 32 MB, or without room in `load.body_memory_mb`), that includes the whole upload. A reply that keeps coming has no overall deadline. |
@@ -1300,15 +1302,16 @@ reply has reached the caller.
 
 | Reply from the provider | Effect |
 |---|---|
-| 429 or 402 | The account rests for the provider's `retry-after` (at most 1 hour), else 5 minutes, doubling each time up to 1 hour. The next account is tried. |
-| 401 | A `chatgpt` account first gets one retry (see below). The next account is tried. The first rests (5 minutes, doubling to 1 hour) only if a later account then succeeds. |
-| 403 | Passed back unchanged. Nothing else happens. |
+| 429 or 402 | The account rests for the provider's `retry-after` (at most 1 hour), else 5 minutes, doubling each time up to 1 hour. The next account is tried. A later `retry-after` prolongs a rest that is running, and never shortens it. |
+| 401 | A `chatgpt` account first gets one retry (see below). The next account is tried. The first rests (5 minutes, doubling to 1 hour) only if a later account then succeeds. With `disable_revoked` its key is checked. |
+| 403 | Passed back unchanged. With `disable_revoked` the account's key is checked; otherwise nothing else happens. |
 | 5xx, connect error, no headers within the idle timeout | The account rests 30 seconds. The next account is tried. |
 | Anything else | Passed back to the caller. |
 
 A resting account is tried last, not skipped: the healthy accounts come first, in
 the order set, then the resting ones, the soonest to be done first. A success
-ends an account's rest. So a forwarded request gets a provider's reply whenever
+ends an account's rest, unless its request was sent before the 429 or 402 that
+the account rests for. So a forwarded request gets a provider's reply whenever
 one can be had, and when every attempt fails the caller gets the last provider
 reply unchanged.
 
@@ -1325,8 +1328,9 @@ torii answers a forwarded request itself only:
 When an account has already replied and the database then fails before another
 can be tried, the caller gets that reply.
 
-No reply from a provider disables an account. An account is disabled permanently
-only by the operator, or when its stored secret is unusable. Rest periods are
+No reply to a caller disables an account. An account is disabled permanently
+only by the operator, when its stored secret is unusable, or, if the config asks
+for it, when its key is refused (see [A key that is refused](#a-key-that-is-refused)). Rest periods are
 kept in memory and end at a restart.
 
 A body larger than 32 MB is sent to one account only, with no retry. So is one
@@ -1340,6 +1344,42 @@ and no refresh of them failed in the last 30 seconds. The retry needs the body
 to be resendable, so a body over the size limit above, or a streamed one, is not
 retried. A retry that gets no reply rests the account. Otherwise the 401 is
 handled as for any account.
+
+### A key that is refused
+
+A caller can have any key refused with a bad request, so a 401 or 403 alone says
+little. With `disable_revoked = true` torii finds out by itself:
+
+```toml
+[providers.my-provider]
+base_url = "https://api.example.test/v1"
+test_path = "models"
+disable_revoked = true
+```
+
+- After a 401 or 403 torii sends a request of its own with the account's key, as
+  [`torii account test`](#testing-an-account) does, at most once in 5 minutes for an
+  account. The caller does not wait for it.
+- If the key works, a rest that the refusal began ends. An answer other than 2xx, 401
+  and 403 says nothing.
+- After three refused checks with no good answer to a caller between them, all with 401,
+  the account is **disabled**, but only if another account of the provider has served a
+  request meanwhile. So a fault at the provider that refuses everybody disables nobody,
+  and a provider's only account stays in use.
+- A key that is refused with 403 may still be good for models, so its account is never
+  disabled for that. From the third refused check on it rests, 5 minutes at first and up
+  to 1 hour, and other accounts go first.
+- With [alerts](#alerts) on, you are told of both.
+
+`torii account replace <id>` gives the account a new key and puts it back in use. So does
+`torii account enable <id>` with the old one.
+
+`test_path` must refuse a wrong key. If it accepts any, a revoked one is never noticed.
+With `auth = "mirror"` torii does not know which header the provider reads, and tries each
+of the three it knows before it takes a key as refused. What the checks found is kept in
+memory, by each instance for itself. A restart forgets it, and so do 2 hours without
+another refused check and a change of `base_url`, `auth` or `test_path`. A version from before this
+setting does not start with it in the config.
 
 ### Refreshing a ChatGPT sign-in
 
@@ -1849,8 +1889,8 @@ some providers give it to anybody, and then every secret seems to work. Try it w
 wrong key first. OpenRouter, for one, has `key` for this, below
 `https://openrouter.ai/api/v1`.
 
-A good answer also ends the account's rest. Any other changes nothing: no test disables
-an account or has it rest. A disabled account can be tested and stays disabled. The
+A good answer also ends the account's rest. Any other changes nothing: no test that you
+ask for disables an account or has it rest. A disabled account can be tested and stays disabled. The
 request is not in the ledger, and counts toward no limit.
 
 With `auth = "mirror"` there is no caller whose header the secret could follow: it goes

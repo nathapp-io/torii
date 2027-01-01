@@ -171,6 +171,7 @@ fn reason_name(reason: CoolingReason) -> &'static str {
         CoolingReason::Quota => "quota",
         CoolingReason::Transient => "transient",
         CoolingReason::Rejected => "rejected",
+        CoolingReason::KeyRefused => "key_refused",
     }
 }
 

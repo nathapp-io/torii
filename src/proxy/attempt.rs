@@ -252,12 +252,14 @@ pub(super) async fn send(
 /// Tries the provider's accounts in order. Returns the first reply that does not
 /// count against its account, else the latest reply there was, with the id of the
 /// account that got it, also when the store fails before the next account can be
-/// tried. Nothing has reached the caller at that point.
+/// tried. Nothing has reached the caller at that point. `refused` gets the
+/// accounts that answered 401 or 403.
 pub(super) async fn run(
     state: &AppState,
     outbound: &Outbound<'_>,
     body: RequestBody,
     attempts: &mut u32,
+    refused: &mut Vec<Taken>,
 ) -> Result<(reqwest::Response, i64), Refusal> {
     let provider = outbound.provider.id.as_str();
     let idle = Duration::from_secs(outbound.provider.idle_timeout_secs);
@@ -335,6 +337,9 @@ pub(super) async fn run(
                     }
                 }
                 report(state, outbound, taken, &outcome);
+                if matches!(reply.status().as_u16(), 401 | 403) {
+                    refused.push(taken);
+                }
                 if outcome == Outcome::Ok && !state.superseded(outbound.provider) {
                     state.pool.confirm_rejected(&rejected);
                     if let Some(session) = session {

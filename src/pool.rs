@@ -2,6 +2,8 @@
 //! that was used.
 
 mod affinity;
+mod cooling;
+mod doubt;
 mod failures;
 mod shared;
 mod written;
@@ -17,6 +19,9 @@ use crate::clock::{Clock, SystemClock};
 use crate::store::{Account, Store, StoreError, log_unbound};
 use affinity::{Affinity, MAX_ENTRIES};
 pub use affinity::{SessionKey, session_key};
+use cooling::{Cooling, MAX_COOLDOWN, TRANSIENT_COOLDOWN};
+pub use cooling::{CoolingReason, Taken};
+pub use doubt::{CHECK_EVERY, Doubt};
 use failures::Failures;
 use shared::Shared;
 use written::Written;
@@ -25,12 +30,6 @@ const RETRY_AFTER_MS: &str = "retry-after-ms";
 /// How long `torii status` and a stop wait for the bindings this instance is
 /// still writing.
 pub const SETTLE_WAIT: Duration = Duration::from_secs(1);
-/// The first cooldown for a quota reply that names none; it then doubles.
-const QUOTA_BASE: Duration = Duration::from_secs(300);
-/// No cooldown is longer, whatever the provider asks for.
-const MAX_COOLDOWN: Duration = Duration::from_secs(3600);
-const TRANSIENT_COOLDOWN: Duration = Duration::from_secs(30);
-
 /// What one attempt says about the account that made it.
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -84,71 +83,9 @@ fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
         .map(|wait| wait.min(MAX_COOLDOWN))
 }
 
-/// Why an account is resting.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CoolingReason {
-    Quota,
-    Transient,
-    Rejected,
-}
-
-#[derive(Default)]
-struct Cooling {
-    until: Option<SystemTime>,
-    /// Of the cooldown that last started.
-    reason: Option<CoolingReason>,
-    /// Quota outcomes and confirmed rejections since the last success.
-    strikes: u32,
-    /// Since the last success; it rests nothing.
-    failures: Option<Failures>,
-    /// How often the operator has had the account start over.
-    clears: u64,
-}
-
-/// An account as it was when a request took its secret. What the request learns
-/// says nothing about the account once that has been cleared.
-#[derive(Clone, Copy)]
-pub struct Taken {
-    pub id: i64,
-    clears: u64,
-}
-
-impl Cooling {
-    fn is_cooling(&self, now: SystemTime) -> bool {
-        self.until.is_some_and(|until| until > now)
-    }
-
-    /// No cooldown and no backoff; what was taken before still tells apart.
-    fn end(&mut self) {
-        *self = Cooling {
-            clears: self.clears,
-            ..Cooling::default()
-        };
-    }
-
-    /// Never shortens a cooldown already running, nor renames it.
-    fn cool(&mut self, now: SystemTime, wait: Duration, reason: CoolingReason) {
-        if !self.is_cooling(now) {
-            self.reason = Some(reason);
-        }
-        self.until = self.until.max(Some(now + wait));
-    }
-
-    /// Cools for `wait`, else for the backoff. An account already cooling is
-    /// left alone: requests already in flight must not double the cooldown.
-    fn strike(&mut self, now: SystemTime, wait: Option<Duration>, reason: CoolingReason) {
-        if self.is_cooling(now) {
-            return;
-        }
-        let backoff = QUOTA_BASE.saturating_mul(2_u32.saturating_pow(self.strikes));
-        self.cool(now, wait.unwrap_or(backoff).min(MAX_COOLDOWN), reason);
-        self.strikes = self.strikes.saturating_add(1);
-    }
-}
-
 /// Cooling state lives in memory. Session bindings live in the database on
 /// PostgreSQL, where every instance sees them, and in memory on SQLite. No
-/// reply from a provider disables an account.
+/// reply to a caller disables an account; see `revoked` for what can.
 pub struct Pool {
     store: Store,
     clock: Arc<dyn Clock>,
@@ -277,10 +214,11 @@ impl Pool {
     /// replaced in between is not taken to be the older one.
     pub fn taken(&self, account_id: i64) -> Taken {
         let cooling = self.cooling();
-        let clears = cooling.get(&account_id).map_or(0, |state| state.clears);
+        let state = cooling.get(&account_id);
         Taken {
             id: account_id,
-            clears,
+            clears: state.map_or(0, |state| state.clears),
+            quotas: state.map_or(0, |state| state.quotas),
         }
     }
 
@@ -300,12 +238,16 @@ impl Pool {
         if !matches!(outcome, Outcome::Ok | Outcome::Other) {
             state.failures = Some(Failures::one_more(state.failures, now));
         }
+        if *outcome == Outcome::Ok {
+            state.answered = Some(now);
+            state.doubt = None;
+        }
         match outcome {
+            // It was sent before the account ran out.
+            Outcome::Ok if state.is_spent_since(taken, now) => {}
             // An account that served a request is healthy, resting or not.
             Outcome::Ok => state.end(),
-            Outcome::Quota { retry_after } => {
-                state.strike(now, *retry_after, CoolingReason::Quota);
-            }
+            Outcome::Quota { retry_after } => state.quota(now, *retry_after),
             Outcome::Transient => {
                 state.cool(now, TRANSIENT_COOLDOWN, CoolingReason::Transient);
             }
@@ -365,6 +307,8 @@ impl Pool {
         let mut cooling = self.cooling();
         let state = cooling.entry(account_id).or_default();
         state.end();
+        state.checked = None;
+        state.answered = None;
         state.clears += 1;
     }
 
