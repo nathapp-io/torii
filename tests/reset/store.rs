@@ -31,7 +31,7 @@ async fn a_check_value_that_was_not_judged_is_not_replaced() {
 
         let reset = fresh
             .store
-            .reset_master_key(b"new", judged, "why", |_| false)
+            .reset_master_key(b"new", judged, "why", |_, _| false)
             .await;
 
         assert!(
@@ -58,7 +58,9 @@ async fn an_account_added_just_before_a_reset_is_discarded_too() {
     let add = store.add_account_under_known_key("prov", "two", b"sealed", old);
     let reset = async {
         db.until_waiting("accounts", 1).await;
-        store.reset_master_key(b"new", old, "why", |_| false).await
+        store
+            .reset_master_key(b"new", old, "why", |_, _| false)
+            .await
     };
     let release = async {
         until_a_row_is_waited_for(db).await;
@@ -85,7 +87,7 @@ async fn an_account_added_during_a_reset_is_refused() {
     fresh.account("prov", "one", b"sealed").await;
     let held = db.hold_writes("accounts").await;
     let old = Some(&b"old"[..]);
-    let reset = store.reset_master_key(b"new", old, "why", |_| false);
+    let reset = store.reset_master_key(b"new", old, "why", |_, _| false);
     let add = async {
         db.until_waiting("accounts", 1).await;
         store

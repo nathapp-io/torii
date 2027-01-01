@@ -3,14 +3,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sqlx::Row;
+use sqlx::{Row, Transaction};
 
 use super::accounts::account;
 use super::errors::server_left;
 use super::{Postgres, begin};
-use crate::store::StoreError;
-use crate::store::master::NAME;
+use crate::store::master::{BEFORE, NAME};
 use crate::store::reset::{Cleared, Judged, Reset};
+use crate::store::{Account, StoreError};
 
 impl Postgres {
     /// The check value's row is locked first, as `add` and `replace` lock it
@@ -22,7 +22,7 @@ impl Postgres {
         value: String,
         judged: Judged,
         reason: &str,
-        opens: impl Fn(&[u8]) -> bool + Send + 'static,
+        opens: impl Fn(&Account, &[u8]) -> bool + Send + 'static,
     ) -> Result<Reset, StoreError> {
         let reason = reason.to_string();
         // Set while a commit is under way, and left so if nothing answers it.
@@ -69,12 +69,12 @@ impl Postgres {
                     let (mut cleared, mut kept) = (Vec::new(), 0);
                     for row in found {
                         let sealed: Vec<u8> = row.try_get(7)?;
+                        let account = account(&row)?;
                         let had_secret = !sealed.is_empty();
-                        if had_secret && opens(&sealed) {
+                        if had_secret && opens(&account, &sealed) {
                             kept += 1;
                             continue;
                         }
-                        let account = account(&row)?;
                         sqlx::query(
                             "UPDATE accounts SET secret = ''::bytea, enabled = FALSE,
                          disabled_reason = $2 WHERE id = $1",
@@ -88,14 +88,11 @@ impl Postgres {
                             had_secret,
                         });
                     }
-                    committing.store(true, Ordering::SeqCst);
-                    let committed = tx.commit().await;
-                    // A server that is leaving may say so about a commit it made.
-                    let answered = committed.as_ref().err().is_none_or(|error| {
-                        error.as_database_error().is_some() && !server_left(error)
-                    });
-                    committing.store(!answered, Ordering::SeqCst);
-                    committed?;
+                    sqlx::query("DELETE FROM meta WHERE name = $1")
+                        .bind(BEFORE)
+                        .execute(&mut *tx)
+                        .await?;
+                    commit(tx, &committing).await?;
                     Ok(Reset { cleared, kept })
                 })
             })
@@ -105,4 +102,21 @@ impl Postgres {
             done => done,
         }
     }
+}
+
+/// Commits. `unanswered` is set while that is under way, and left so if nothing
+/// answers it: then the change may have been made.
+pub(super) async fn commit(
+    tx: Transaction<'_, sqlx::Postgres>,
+    unanswered: &AtomicBool,
+) -> Result<(), StoreError> {
+    unanswered.store(true, Ordering::SeqCst);
+    let committed = tx.commit().await;
+    // A server that is leaving may say so about a commit it made.
+    let answered = committed
+        .as_ref()
+        .err()
+        .is_none_or(|error| error.as_database_error().is_some() && !server_left(error));
+    unanswered.store(!answered, Ordering::SeqCst);
+    Ok(committed?)
 }

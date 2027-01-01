@@ -16,7 +16,9 @@ async fn a_failed_release_after_a_temporary_failure_is_reconciled_after_recovery
 async fn release_after_recovery(renew: bool) {
     let s = setup().await;
     let old = sign_in(&s.gateway, &s.issuer, "old", 3600).await;
-    let id = account_id(&s.gateway).await;
+    let accounts = s.gateway.store.list_accounts(None).await.unwrap();
+    let account = accounts.into_iter().next().unwrap();
+    let id = account.id;
     let sealed = s.gateway.store.account_secret(id).await.unwrap();
     let tokens = stored(&s.gateway).await.unwrap();
     s.gateway
@@ -38,7 +40,7 @@ async fn release_after_recovery(renew: bool) {
     });
 
     assert_eq!(
-        refresh(&s.gateway.state, id, &sealed, tokens).await,
+        refresh(&s.gateway.state, &account, &sealed, tokens).await,
         if renew {
             Outcome::Renewed
         } else {
@@ -136,7 +138,7 @@ async fn a_secret_a_master_key_reset_emptied_meanwhile_stays_empty() {
     let reset = s
         .gateway
         .store
-        .reset_master_key(&other, Some(&judged), "reset", |_| false);
+        .reset_master_key(&other, Some(&judged), "reset", |_, _| false);
     reset.await.unwrap();
     release.send(()).unwrap();
 

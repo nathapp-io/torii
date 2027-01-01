@@ -90,7 +90,7 @@ async fn ready(call: &Call<'_>, used: &[u8]) -> Result<Ready, Refusal> {
     }
     let tokens = state
         .master
-        .open(used)
+        .open(call.account, used)
         .ok()
         .and_then(|secret| ChatGptTokens::from_json(&secret));
     let Some(tokens) = tokens else {
@@ -104,7 +104,7 @@ async fn ready(call: &Call<'_>, used: &[u8]) -> Result<Ready, Refusal> {
     if age < MIN_AGE_SECS || held {
         return Ok(Ready::Stand);
     }
-    let outcome = refresh::refresh(state, id, used, tokens).await;
+    let outcome = refresh::refresh(state, call.account, used, tokens).await;
     let Some((now, taken)) = usable(call).await? else {
         return Ok(Ready::Next);
     };
@@ -144,7 +144,7 @@ fn with(call: &Call<'_>, sealed: &[u8], taken: Taken) -> Ready {
     }
     let tokens = state
         .master
-        .open(sealed)
+        .open(call.account, sealed)
         .ok()
         .and_then(|secret| ChatGptTokens::from_json(&secret));
     let Some(tokens) = tokens else {

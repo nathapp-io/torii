@@ -12,6 +12,7 @@ use crate::admin;
 use crate::master;
 use crate::paths::Home;
 use crate::publish;
+use crate::sealer::Sealer;
 use crate::secret::{MasterKey, SHORTEST_SEALED, SecretError};
 use crate::store::{Account, PgTarget, Reset, Store, StoreError};
 
@@ -41,6 +42,8 @@ pub struct Outcome {
     pub done: bool,
     /// The stored check value was too short to be sealed data.
     pub damaged: bool,
+    /// Whether the key has been changed by a rotation before.
+    pub rotated: bool,
     /// The SQLite database; `None` for PostgreSQL.
     pub database: Option<PathBuf>,
     pub key_file: PathBuf,
@@ -66,7 +69,7 @@ pub async fn reset(setup: Setup, discard: bool) -> anyhow::Result<Outcome> {
     }
     let sqlite = database.is_none().then(|| home.db());
     if let Some(path) = &sqlite {
-        check_there(path)?;
+        check_there(path, "reset")?;
     }
     // A gateway holds this lock while it runs; so does this, to its end.
     let _lock = match &sqlite {
@@ -80,9 +83,18 @@ pub async fn reset(setup: Setup, discard: bool) -> anyhow::Result<Outcome> {
         (false, Some(_)) => KeySource::Home,
         (false, None) => KeySource::New,
     };
-    let store = open(&home, database).await?;
+    let store = open(&home, database, "reset").await?;
+    // A database whose secrets were tied to their accounts keeps that.
+    let tied = store.secrets_tied().await?;
+    let key = key.map(|key| Sealer::new(key, tied));
     let found = Found::read(&store, key.as_ref()).await?;
     found.refuse_the_right_key()?;
+    if let Some(check) = &found.check {
+        let key = key.as_ref().map(Sealer::key);
+        if let Some(known) = master::handover::right_key(&home, &store, key, check).await? {
+            anyhow::bail!("nothing was reset: {known}");
+        }
+    }
     let mut outcome = Outcome {
         damaged: found
             .check
@@ -93,6 +105,7 @@ pub async fn reset(setup: Setup, discard: bool) -> anyhow::Result<Outcome> {
         kept: found.kept,
         copy: None,
         done: false,
+        rotated: tied,
         database: sqlite,
         key_file,
         key_source,
@@ -120,16 +133,18 @@ pub async fn reset(setup: Setup, discard: bool) -> anyhow::Result<Outcome> {
         let key = match key {
             Some(key) => key,
             // Not loaded if one has appeared: it has not been judged.
-            None => MasterKey::create_new(&outcome.key_file).inspect_err(|error| {
-                // It may be there although making it failed.
-                if let SecretError::Io { cause, .. } = error {
-                    written = publish::placed(cause);
-                }
-            })?,
+            None => MasterKey::create_new(&outcome.key_file)
+                .map(|key| Sealer::new(key, tied))
+                .inspect_err(|error| {
+                    // It may be there although making it failed.
+                    if let SecretError::Io { cause, .. } = error {
+                        written = publish::placed(cause);
+                    }
+                })?,
         };
         written = (outcome.key_source == KeySource::New).then_some(true);
-        let sealed = master::check_value(&key);
-        let opens = move |secret: &[u8]| key.open(secret).is_ok();
+        let sealed = key.check_value();
+        let opens = move |account: &Account, secret: &[u8]| key.open(account, secret).is_ok();
         let done = store.reset_master_key(&sealed, found.check.as_deref(), DISCARDED, opens);
         anyhow::Ok(done.await?)
     };
@@ -145,8 +160,9 @@ pub async fn reset(setup: Setup, discard: bool) -> anyhow::Result<Outcome> {
     Ok(outcome)
 }
 
-/// Refuses a SQLite database that may not be the one meant.
-fn check_there(path: &Path) -> anyhow::Result<()> {
+/// Refuses a SQLite database that may not be the one meant. `what` is what is
+/// to be done with it.
+pub(crate) fn check_there(path: &Path, what: &str) -> anyhow::Result<()> {
     let cannot_look = || format!("cannot look for {}", path.display());
     if path
         .symlink_metadata()
@@ -161,21 +177,25 @@ fn check_there(path: &Path) -> anyhow::Result<()> {
     // Opening would make one, in a home that may have been named by mistake.
     if !path.try_exists().with_context(cannot_look)? {
         anyhow::bail!(
-            "there is no database at {}; there is nothing to reset",
+            "there is no database at {}; there is nothing to {what}",
             path.display()
         );
     }
     Ok(())
 }
 
-async fn open(home: &Home, database: Option<PgTarget>) -> anyhow::Result<Store> {
+pub(crate) async fn open(
+    home: &Home,
+    database: Option<PgTarget>,
+    what: &str,
+) -> anyhow::Result<Store> {
     let store = match database {
         Some(target) => Store::connect_existing(target).await,
         None => Store::open(&home.db()).await,
     };
     match store {
         Err(StoreError::NoTables) => anyhow::bail!(
-            "the database holds none of torii's tables, so there is nothing to reset; check \
+            "the database holds none of torii's tables, so there is nothing to {what}; check \
              that TORII_DATABASE_URL and the other TORII_ variables are those the service runs \
              with"
         ),
@@ -193,11 +213,11 @@ struct Found {
 }
 
 impl Found {
-    async fn read(store: &Store, key: Option<&MasterKey>) -> Result<Found, StoreError> {
+    async fn read(store: &Store, key: Option<&Sealer>) -> Result<Found, StoreError> {
         let (mut accounts, mut losing, mut kept) = (Vec::new(), Vec::new(), 0);
         for account in store.list_accounts(None).await? {
             let sealed = store.account_secret(account.id).await?;
-            if !sealed.is_empty() && key.is_some_and(|key| key.open(&sealed).is_ok()) {
+            if !sealed.is_empty() && key.is_some_and(|key| key.open(&account, &sealed).is_ok()) {
                 kept += 1;
                 continue;
             }
@@ -210,7 +230,7 @@ impl Found {
         // Whatever it holds: only its own key opens it.
         let opens_check = key
             .zip(check.as_deref())
-            .is_some_and(|(key, check)| key.open(check).is_ok());
+            .is_some_and(|(key, check)| key.opens(check));
         Ok(Found {
             accounts,
             losing,

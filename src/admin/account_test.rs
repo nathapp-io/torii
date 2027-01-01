@@ -101,7 +101,7 @@ pub(super) async fn test(
     if state.secret_is_for_elsewhere(provider, &account) {
         return Err(ApiError::conflict(MOVED));
     }
-    let secret = state.master.open(&sealed).ok();
+    let secret = state.master.open(&account, &sealed).ok();
     let secret = secret.ok_or_else(|| ApiError::conflict(UNREADABLE))?;
     let (headers, sent_in) =
         headers(provider, &secret).ok_or_else(|| ApiError::conflict(UNUSABLE))?;

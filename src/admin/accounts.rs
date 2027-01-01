@@ -15,7 +15,8 @@ use crate::calendar;
 use crate::config::AuthStyle;
 use crate::pool::CoolingReason;
 use crate::proxy::fits;
-use crate::store::{Account, StoreError};
+use crate::sealer::Owner;
+use crate::store::{Account, AccountKind, StoreError};
 
 pub(super) const NO_SUCH_ACCOUNT: &str = "no such account";
 pub(super) const UNKNOWN_PROVIDER: &str = "`provider` is not configured";
@@ -49,7 +50,12 @@ pub(crate) async fn add_account(
     check_secret(&new.secret)?;
     let state = state.clone();
     finished(async move {
-        let sealed = state.master.seal(new.secret.as_bytes());
+        let owner = Owner {
+            kind: AccountKind::ApiKey,
+            provider: &new.provider,
+            name: &new.name,
+        };
+        let sealed = state.master.seal(owner, new.secret.as_bytes());
         state.pool.note_added(&new.provider, &new.name);
         let account = state
             .store
@@ -86,7 +92,10 @@ pub(crate) async fn replace_secret(
     check_secret(&secret)?;
     let state = state.clone();
     finished(async move {
-        let sealed = state.master.seal(secret.as_bytes());
+        let accounts = state.store.list_accounts(None).await?;
+        let account = accounts.into_iter().find(|account| account.id == id);
+        let account = account.ok_or(StoreError::NoSuchAccount)?;
+        let sealed = state.master.seal(&account, secret.as_bytes());
         let check = state.master_check.as_deref();
         state.pool.note_replaced(id);
         state
@@ -124,7 +133,7 @@ fn check_secret(secret: &str) -> Result<(), ApiError> {
 /// is, so that a wrong master key never looks healthy. One without a secret is
 /// `disabled`: there is nothing to open, and no request can use it.
 pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountInfo, StoreError> {
-    let opens = state.secret_opens(account.id).await?;
+    let opens = state.secret_opens(&account).await?;
     let (kind, until, reason) = if opens.is_none() {
         let reason = account.disabled_reason.unwrap_or_else(|| NO_SECRET.into());
         ("disabled", None, Some(reason))

@@ -7,9 +7,9 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use super::accounts::account;
 use super::{Sqlite, check};
 use crate::publish;
-use crate::store::StoreError;
-use crate::store::master::NAME;
+use crate::store::master::{BEFORE, NAME};
 use crate::store::reset::{Cleared, Judged, Reset};
+use crate::store::{Account, StoreError};
 
 impl Sqlite {
     pub(in crate::store) async fn reset_master_key(
@@ -17,7 +17,7 @@ impl Sqlite {
         value: String,
         judged: Judged,
         reason: &str,
-        opens: impl Fn(&[u8]) -> bool + Send + 'static,
+        opens: impl Fn(&Account, &[u8]) -> bool + Send + 'static,
     ) -> Result<Reset, StoreError> {
         let reason = reason.to_string();
         self.run(move |conn| {
@@ -36,7 +36,7 @@ impl Sqlite {
             let (mut cleared, mut kept) = (Vec::new(), 0);
             for (account, sealed) in found {
                 let had_secret = !sealed.is_empty();
-                if had_secret && opens(&sealed) {
+                if had_secret && opens(&account, &sealed) {
                     kept += 1;
                     continue;
                 }
@@ -55,6 +55,7 @@ impl Sqlite {
                  ON CONFLICT (name) DO UPDATE SET value = excluded.value",
                 params![NAME, value],
             )?;
+            tx.execute("DELETE FROM meta WHERE name = ?1", params![BEFORE])?;
             tx.commit()?;
             Ok(Reset { cleared, kept })
         })

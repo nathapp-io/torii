@@ -13,6 +13,7 @@ mod refreshes;
 mod refusals;
 mod requests;
 mod reset;
+mod rotate;
 mod schema;
 mod uncounted;
 
@@ -28,7 +29,7 @@ use tokio::task::JoinError;
 
 use super::StoreError;
 use super::outage::Trouble;
-pub(crate) use copy::{copy_database, is_sound};
+pub(crate) use copy::{check_value, copy_database, is_sound};
 #[cfg(test)]
 pub(super) use ledger::TOTALS;
 #[cfg(test)]

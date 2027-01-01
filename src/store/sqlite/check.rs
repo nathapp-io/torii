@@ -9,9 +9,12 @@ use crate::store::master::{HAS_ACCOUNTS, NAME, Under};
 pub(super) const SELECT: &str = "SELECT value FROM meta WHERE name = ?1";
 
 impl Sqlite {
-    pub(in crate::store) async fn master_check(&self) -> Result<Option<String>, StoreError> {
-        self.run(|conn| {
-            let found = conn.query_row(SELECT, params![NAME], |row| row.get(0));
+    pub(in crate::store) async fn check_value(
+        &self,
+        name: &'static str,
+    ) -> Result<Option<String>, StoreError> {
+        self.run(move |conn| {
+            let found = conn.query_row(SELECT, params![name], |row| row.get(0));
             Ok(found.optional()?)
         })
         .await

@@ -134,7 +134,13 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
         count  BIGINT NOT NULL,
         PRIMARY KEY (hour, key_id, reason)
     );"#,
+    // 8: changes no table. From this step on a version knows secrets that are
+    // tied to their accounts; the mark is raised to it when they first are.
+    "",
 ];
+
+/// The step from which a version knows secrets tied to their accounts.
+pub(super) const TIED_STEP: i64 = 8;
 
 /// The step that added the expiry of a key and the caps of its own.
 pub(super) const TIMES_STEP: i64 = 7;
@@ -198,6 +204,12 @@ async fn marked(conn: &mut PgConnection) -> Result<bool, StoreError> {
     .fetch_one(conn)
     .await?;
     Ok(marked)
+}
+
+pub(super) async fn oldest_compatible(
+    conn: &mut PgConnection,
+) -> Result<Option<usize>, StoreError> {
+    mark(conn, "oldest_compatible").await
 }
 
 /// The number `meta` holds under `name`, if it holds one.

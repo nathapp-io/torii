@@ -121,7 +121,7 @@ impl TestGateway {
             config: live.current(),
             arrival: Default::default(),
             store: store.clone(),
-            master: Arc::new(master),
+            master: Arc::new(torii::sealer::Sealer::new(master, false)),
             master_check: Some(check.into()),
             clock: clock.clone(),
             pool: pool.clone(),

@@ -8,6 +8,9 @@ use super::{Backend, Store, StoreError};
 
 /// Its name in `meta`.
 pub(super) const NAME: &str = "master_check";
+/// That of the check value a rotation has replaced, by which the key from before
+/// it is known.
+pub(super) const BEFORE: &str = "master_check_before";
 
 pub(super) const HAS_ACCOUNTS: &str =
     "SELECT EXISTS (SELECT 1 FROM accounts WHERE deleted = FALSE)";
@@ -52,8 +55,17 @@ impl Under {
 impl Store {
     pub async fn master_check(&self) -> Result<Option<Vec<u8>>, StoreError> {
         let stored = match &*self.backend {
-            Backend::Sqlite(db) => db.master_check().await?,
-            Backend::Postgres(db) => db.master_check().await?,
+            Backend::Sqlite(db) => db.check_value(NAME).await?,
+            Backend::Postgres(db) => db.check_value(NAME).await?,
+        };
+        Ok(stored.map(decoded))
+    }
+
+    /// The check value from before the last rotation.
+    pub(crate) async fn master_check_before(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        let stored = match &*self.backend {
+            Backend::Sqlite(db) => db.check_value(BEFORE).await?,
+            Backend::Postgres(db) => db.check_value(BEFORE).await?,
         };
         Ok(stored.map(decoded))
     }

@@ -247,6 +247,9 @@ impl Leftovers {
             format!(".master.key.tmp-{RANDOM}"),
             format!(".gateway.db.before-reset-17.tmp-{RANDOM}"),
             format!(".gateway.db.before-reset-17.tmp-{RANDOM}-journal"),
+            format!(".gateway.db.before-rotate-17.tmp-{RANDOM}"),
+            format!(".master.key.new.tmp-{RANDOM}"),
+            format!(".master.key.before-rotate-17.tmp-{RANDOM}"),
         ];
         let others = [
             format!(".master.key.tmp-{}", &RANDOM[1..]),
@@ -256,6 +259,7 @@ impl Leftovers {
             format!("master.key.tmp-{RANDOM}"),
             format!(".other.tmp-{RANDOM}"),
             format!(".gateway.db.before-reset-.tmp-{RANDOM}"),
+            format!(".master.key.before-rotate-.tmp-{RANDOM}"),
             "gateway.db.before-reset-17".to_string(),
         ];
         let ours = ours.map(|name| home.join(name)).to_vec();

@@ -9,10 +9,13 @@ use crate::store::master::{HAS_ACCOUNTS, NAME, Under};
 const SELECT: &str = "SELECT value FROM meta WHERE name = $1";
 
 impl Postgres {
-    pub(in crate::store) async fn master_check(&self) -> Result<Option<String>, StoreError> {
-        self.run(|conn| {
+    pub(in crate::store) async fn check_value(
+        &self,
+        name: &'static str,
+    ) -> Result<Option<String>, StoreError> {
+        self.run(move |conn| {
             Box::pin(async move {
-                let found = sqlx::query_scalar(SELECT).bind(NAME);
+                let found = sqlx::query_scalar(SELECT).bind(name);
                 Ok(found.fetch_optional(conn).await?)
             })
         })

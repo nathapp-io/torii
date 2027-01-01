@@ -2,6 +2,7 @@
 //! `reset` works on the database itself, set up as `serve` is, since the
 //! gateway it would ask cannot start without the key.
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -9,6 +10,7 @@ use clap::Subcommand;
 use super::table;
 use crate::Setup;
 use crate::reset::{KeySource, Outcome, reset};
+use crate::rotate::{Rotated, rotate};
 use crate::secret::MasterKey;
 use crate::store::AccountKind;
 
@@ -19,6 +21,22 @@ const DRY_RUN: u8 = 2;
 pub enum MasterKeyCommand {
     /// Print a new master key; nothing is stored
     New,
+    /// Give the database a new key; every account is kept
+    #[command(long_about = "\
+Give the database a new master key. Every account is kept with its secret, which \
+is sealed with the new key and tied to its account: copied into the row of \
+another one it does not open.
+
+Stop torii first, with PostgreSQL every instance, and run this with the \
+environment `serve` runs with. All of it happens or nothing. On SQLite a copy of \
+the database is made first. The old key is kept, as the copies and backups made \
+before need it. Afterwards a torii from before this command does not start on \
+the database.")]
+    Rotate {
+        /// The file with the new key, where TORII_MASTER_KEY_FILE names the old one
+        #[arg(long, value_name = "PATH")]
+        new_key_file: Option<PathBuf>,
+    },
     /// For a lost key: give the database the key torii has now, discarding
     /// the secrets that key cannot open
     #[command(long_about = "\
@@ -46,6 +64,16 @@ pub(super) async fn run(command: MasterKeyCommand) -> ExitCode {
             eprintln!("keep it safe; every instance of one database needs this same key");
             ExitCode::SUCCESS
         }
+        MasterKeyCommand::Rotate { new_key_file } => match run_rotate(new_key_file).await {
+            Ok(rotated) => {
+                report_rotated(&rotated);
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("torii: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
         MasterKeyCommand::Reset { discard_secrets } => match run_reset(discard_secrets).await {
             Ok(outcome) if outcome.done => {
                 report_done(&outcome);
@@ -67,13 +95,43 @@ async fn run_reset(discard: bool) -> anyhow::Result<Outcome> {
     reset(Setup::from_env()?, discard).await
 }
 
+async fn run_rotate(new_key_file: Option<PathBuf>) -> anyhow::Result<Rotated> {
+    rotate(Setup::from_env()?, new_key_file).await
+}
+
+fn report_rotated(rotated: &Rotated) {
+    report_database(rotated.database.as_deref());
+    match rotated.sealed {
+        Some(count) => eprintln!(
+            "the database has a new master key; sealed {} anew",
+            secrets(count)
+        ),
+        None => eprintln!("the database had its new master key already; the rest is done now"),
+    }
+    let (new, old) = (rotated.key_file.display(), rotated.old_key_file.display());
+    eprintln!("new master key: {new}; keep a copy of it on another machine");
+    eprintln!("old master key: {old}; backups made until now need it, so keep it as long as them");
+    if let Some(copy) = &rotated.copy {
+        eprintln!(
+            "the database as it was, for the old key, is in {}",
+            copy.display()
+        );
+    }
+    match (rotated.named, &rotated.database) {
+        (true, _) => eprintln!(
+            "before you start torii: have TORII_MASTER_KEY_FILE name the new key's file, for \
+             every instance"
+        ),
+        (false, None) => eprintln!(
+            "before you start torii: give every other instance of this database the new key's file"
+        ),
+        (false, Some(_)) => {}
+    }
+}
+
 /// Which database and which key: a wrong one of either loses what need not be.
 fn report_used(outcome: &Outcome) {
-    match &outcome.database {
-        Some(path) => eprintln!("database: SQLite at {}", path.display()),
-        // Its address may hold a password, and is never shown.
-        None => eprintln!("database: PostgreSQL, the server the environment names"),
-    }
+    report_database(outcome.database.as_deref());
     let key = outcome.key_file.display();
     match outcome.key_source {
         KeySource::Named => eprintln!("master key: {key} (from TORII_MASTER_KEY_FILE)"),
@@ -89,6 +147,14 @@ fn report_used(outcome: &Outcome) {
     }
 }
 
+fn report_database(sqlite: Option<&Path>) {
+    match sqlite {
+        Some(path) => eprintln!("database: SQLite at {}", path.display()),
+        // Its address may hold a password, and is never shown.
+        None => eprintln!("database: PostgreSQL, the server the environment names"),
+    }
+}
+
 fn report_dry_run(outcome: &Outcome) {
     eprintln!("nothing was changed");
     report_used(outcome);
@@ -96,6 +162,12 @@ fn report_dry_run(outcome: &Outcome) {
         "warning: if the service sets TORII_MASTER_KEY_FILE or other TORII_ variables, set the \
          same ones here, or this may be the wrong key"
     );
+    if outcome.rotated {
+        eprintln!(
+            "warning: the key of this database may only have been changed, with `torii \
+             master-key rotate`; look for the newest key first, also on other machines"
+        );
+    }
     if outcome.damaged {
         eprintln!(
             "warning: the master key check value stored in this database is damaged; restoring \

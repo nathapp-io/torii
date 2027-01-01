@@ -64,7 +64,7 @@ impl Gateway {
         let state = AppState {
             config: Arc::new(Config::parse(toml).unwrap()),
             arrival: Default::default(),
-            master: Arc::new(master),
+            master: Arc::new(crate::sealer::Sealer::new(master, false)),
             master_check: Some(check.into()),
             pool: Arc::new(Pool::new(store.clone(), clock.clone())),
             store,

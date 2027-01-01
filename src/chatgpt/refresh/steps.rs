@@ -6,15 +6,21 @@ use super::{CLAIM_FOR, ENDED, Outcome, WAIT_STEP, WRITE_STEP, millis};
 use crate::AppState;
 use crate::chatgpt::issuer::{Issuer, Refresh};
 use crate::chatgpt::tokens::ChatGptTokens;
-use crate::store::StoreError;
+use crate::store::{Account, StoreError};
 
 /// The steps of one refresh: claim, look again, fence, ask, store, release.
-pub(super) async fn run(state: &AppState, id: i64, from: &[u8], tokens: ChatGptTokens) -> Outcome {
+pub(super) async fn run(
+    state: &AppState,
+    account: &Account,
+    from: &[u8],
+    tokens: ChatGptTokens,
+) -> Outcome {
+    let id = account.id;
     let holder = format!("{:032x}", rand::random::<u128>());
     if let Some(outcome) = claim(state, id, from, &holder).await {
         return outcome;
     }
-    let outcome = claimed(state, id, from, &holder, &tokens).await;
+    let outcome = claimed(state, account, from, &holder, &tokens).await;
     if outcome == Outcome::Ended {
         state.chatgpt.refreshes.note_ended(id, from);
         let marked = mark_ended(state, id, from).await;
@@ -152,11 +158,12 @@ async fn changed(state: &AppState, id: i64, from: &[u8]) -> Option<Outcome> {
 /// The steps with the claim in hand.
 async fn claimed(
     state: &AppState,
-    id: i64,
+    account: &Account,
     from: &[u8],
     holder: &str,
     tokens: &ChatGptTokens,
 ) -> Outcome {
+    let id = account.id;
     if let Some(outcome) = changed(state, id, from).await {
         return outcome;
     }
@@ -182,7 +189,7 @@ async fn claimed(
         client_id,
     };
     match issuer.refresh(tokens, &*state.clock).await {
-        Refresh::Renewed(new) => keep(state, id, from, &new).await,
+        Refresh::Renewed(new) => keep(state, account, from, &new).await,
         Refresh::Ended => {
             tracing::warn!(account_id = id, "the issuer refused the refresh");
             Outcome::Ended
@@ -195,8 +202,9 @@ async fn claimed(
 }
 
 /// Stores the new tokens in place of `from`, trying again for a while.
-async fn keep(state: &AppState, id: i64, from: &[u8], new: &ChatGptTokens) -> Outcome {
-    let sealed = state.master.seal(&new.to_json());
+async fn keep(state: &AppState, account: &Account, from: &[u8], new: &ChatGptTokens) -> Outcome {
+    let id = account.id;
+    let sealed = state.master.seal(account, &new.to_json());
     let check = state.master_check.as_deref();
     let deadline = Instant::now() + state.chatgpt.refreshes.waits().write;
     loop {
