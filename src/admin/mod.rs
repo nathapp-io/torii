@@ -10,6 +10,7 @@ mod keys;
 mod logins;
 mod names;
 mod parallel;
+mod probe;
 mod projects;
 mod refusals;
 mod reload;
