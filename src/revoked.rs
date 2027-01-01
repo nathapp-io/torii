@@ -1,6 +1,8 @@
 //! Taking an account out of use once its key is refused. A caller can have any
 //! key refused with a bad request, so only requests of torii's own count.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use axum::http::StatusCode;
 
 use crate::AppState;
@@ -83,7 +85,7 @@ async fn judge(
         Says::Refused { unauthorized } => unauthorized,
         Says::Nothing => return Ok(()),
     };
-    let doubt = state.pool.key_refused(taken, unauthorized);
+    let doubt = state.pool.key_refused(taken, unauthorized, place(provider));
     let Some(doubt) = doubt.filter(|doubt| doubt.refused >= ENOUGH) else {
         return Ok(());
     };
@@ -104,6 +106,13 @@ async fn judge(
     store
         .disable_account_holding(account_id, &sealed, REFUSED_KEY)
         .await
+}
+
+/// Where and how a check sends the key, as a number to compare.
+fn place(provider: &ProviderConfig) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (&provider.base_url, &provider.auth, &provider.test_path).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Sends the key, and where the provider's header is not known sends it in each

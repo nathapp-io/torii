@@ -10,6 +10,12 @@ use super::{Pool, Taken};
 /// A key is checked no more often, whatever the callers send.
 pub const CHECK_EVERY: Duration = Duration::from_secs(300);
 
+/// After this long without another, refused checks no longer count: short
+/// faults of a provider, days apart, must not add up against an account that no
+/// caller needed in between. Longer than any rest, after which a refused key is
+/// tried again.
+pub(super) const FORGOTTEN_AFTER: Duration = Duration::from_secs(2 * 3600);
+
 /// The refused checks of a key since its last good answer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Doubt {
@@ -18,6 +24,14 @@ pub struct Doubt {
     pub refused: u32,
     /// Those of them that were a 401.
     pub unauthorized: u32,
+}
+
+/// A doubt, and what would make it start anew.
+pub(super) struct Held {
+    doubt: Doubt,
+    last: SystemTime,
+    /// Where the key was refused.
+    at: u64,
 }
 
 impl Pool {
@@ -60,8 +74,9 @@ impl Pool {
     }
 
     /// The key was refused, with a 401 if `unauthorized`. Gives what there is
-    /// against it now; `None` when the account was cleared since.
-    pub fn key_refused(&self, taken: Taken, unauthorized: bool) -> Option<Doubt> {
+    /// against it now; `None` when the account was cleared since. `at` stands for
+    /// where the key was sent: a refusal elsewhere says nothing of it there.
+    pub fn key_refused(&self, taken: Taken, unauthorized: bool, at: u64) -> Option<Doubt> {
         let now = self.clock.now();
         let mut cooling = self.cooling();
         let state = cooling.entry(taken.id).or_default();
@@ -69,19 +84,28 @@ impl Pool {
             return None;
         }
         state.failures = Some(Failures::one_more(state.failures, now));
-        let doubt = state.doubt.get_or_insert(Doubt {
+        let counts = |held: &Held| {
+            let since = now.duration_since(held.last).unwrap_or_default();
+            held.at == at && since <= FORGOTTEN_AFTER
+        };
+        let before = state.doubt.take().filter(counts).map(|held| held.doubt);
+        let mut doubt = before.unwrap_or(Doubt {
             since: now,
             refused: 0,
             unauthorized: 0,
         });
         doubt.refused = doubt.refused.saturating_add(1);
         doubt.unauthorized = doubt.unauthorized.saturating_add(unauthorized.into());
-        Some(*doubt)
+        let last = now;
+        state.doubt = Some(Held { doubt, last, at });
+        Some(doubt)
     }
 
     /// What there is against the key now.
     pub fn doubt(&self, account_id: i64) -> Option<Doubt> {
-        self.cooling().get(&account_id)?.doubt
+        let cooling = self.cooling();
+        let held = cooling.get(&account_id)?.doubt.as_ref()?;
+        Some(held.doubt)
     }
 
     /// Has other accounts go first for a while.

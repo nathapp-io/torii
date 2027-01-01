@@ -1377,7 +1377,8 @@ disable_revoked = true
 `test_path` must refuse a wrong key. If it accepts any, a revoked one is never noticed.
 With `auth = "mirror"` torii does not know which header the provider reads, and tries each
 of the three it knows before it takes a key as refused. What the checks found is kept in
-memory, by each instance for itself, and a restart forgets it. A version from before this
+memory, by each instance for itself. A restart forgets it, and so do 2 hours without
+another refused check and a change of `base_url`, `auth` or `test_path`. A version from before this
 setting does not start with it in the config.
 
 ### Refreshing a ChatGPT sign-in

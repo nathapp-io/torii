@@ -1,6 +1,7 @@
 //! What torii's own requests with a key say about it.
 
 use super::*;
+use crate::pool::doubt::FORGOTTEN_AFTER;
 
 impl Fixture {
     fn taken(&self) -> Taken {
@@ -8,7 +9,7 @@ impl Fixture {
     }
 
     fn refused(&self, unauthorized: bool) -> Option<Doubt> {
-        self.pool.key_refused(self.taken(), unauthorized)
+        self.pool.key_refused(self.taken(), unauthorized, 1)
     }
 }
 
@@ -118,7 +119,7 @@ async fn a_check_of_a_cleared_account_says_nothing() {
     let before = f.taken();
     f.pool.clear(f.one);
 
-    assert_eq!(f.pool.key_refused(before, true), None);
+    assert_eq!(f.pool.key_refused(before, true, 1), None);
     f.pool.rest_refused(before);
     assert_eq!(f.cooling(), None);
     assert!(f.pool.failures(f.one).is_none());
@@ -153,4 +154,23 @@ async fn each_refused_check_counts_as_a_failure() {
 
     assert_eq!(f.pool.failures(f.one).unwrap().count, 3);
     assert!(!f.pool.is_proven(f.one));
+}
+
+#[tokio::test]
+async fn refused_checks_far_apart_or_at_another_place_do_not_add_up() {
+    let f = fixture().await;
+    f.refused(true);
+    f.clock.advance(FORGOTTEN_AFTER);
+    assert_eq!(f.refused(true).unwrap().refused, 2);
+    f.clock.advance(FORGOTTEN_AFTER + seconds(1));
+    let anew = Doubt {
+        since: f.clock.now(),
+        refused: 1,
+        unauthorized: 1,
+    };
+    assert_eq!(f.refused(true), Some(anew));
+
+    f.refused(true);
+
+    assert_eq!(f.pool.key_refused(f.taken(), true, 2), Some(anew));
 }

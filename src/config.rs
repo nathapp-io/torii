@@ -83,7 +83,7 @@ pub enum WireSetting {
 }
 
 /// How the real credential is sent upstream.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AuthStyle {
     Mirror,
     Bearer,

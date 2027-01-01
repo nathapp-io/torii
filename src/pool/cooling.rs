@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use super::doubt::Doubt;
+use super::doubt::Held;
 use super::failures::Failures;
 
 /// The first cooldown for a quota reply that names none; it then doubles.
@@ -36,7 +36,7 @@ pub(super) struct Cooling {
     /// How often a quota reply has begun or prolonged a rest.
     pub(super) quotas: u64,
     /// Since the last good answer.
-    pub(super) doubt: Option<Doubt>,
+    pub(super) doubt: Option<Held>,
     /// When the key was last checked.
     pub(super) checked: Option<SystemTime>,
     /// When a caller last got a good answer.

@@ -208,11 +208,11 @@ async fn a_key_refused_with_403_is_told() {
     }
     let pool = told.gateway.pool.clone();
     for _ in 0..2 {
-        pool.key_refused(pool.taken(1), false);
+        pool.key_refused(pool.taken(1), false, 1);
         assert!(told.over(5).await.is_empty());
     }
 
-    pool.key_refused(pool.taken(1), false);
+    pool.key_refused(pool.taken(1), false, 1);
     pool.rest_refused(pool.taken(1));
 
     let text = "Account one of prov is not working. Resting until 08:15 UTC, the provider refused \

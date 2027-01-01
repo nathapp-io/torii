@@ -4,6 +4,8 @@
 mod common;
 #[path = "revoked/doubtful.rs"]
 mod doubtful;
+#[path = "revoked/faults.rs"]
+mod faults;
 
 use std::time::Duration;
 
