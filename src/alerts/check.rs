@@ -3,6 +3,7 @@
 
 mod known;
 
+use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,7 +13,7 @@ use super::{Alert, WITHIN};
 use crate::calendar::{brief, rfc3339};
 use crate::config::{Config, ConfigError};
 use crate::paths::Home;
-use known::{Kept, News, Target, Trouble};
+use known::{Kept, Known, News, Target, Trouble};
 
 /// How long torii may take to answer, so that a restart is not told.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
@@ -21,6 +22,10 @@ const PAUSE: Duration = Duration::from_secs(1);
 const ANSWER: Duration = Duration::from_secs(5);
 /// A daily backup that is older than this is missing.
 const FRESH: Duration = Duration::from_secs(26 * 3600);
+/// How long the folder of the backups may take to answer, as one on another
+/// machine may not do at all.
+const LISTED: Duration = Duration::from_secs(30);
+const DOWN: &str = "torii does not answer. Its log may say why.";
 /// A Mac that was asleep makes up for a backup when it wakes, which takes a while.
 const CHECKS_OF_BACKUP: u32 = 2;
 
@@ -38,7 +43,7 @@ pub(crate) enum CheckError {
     #[error("{event} was not told: {fault}")]
     Told { event: &'static str, fault: Fault },
     #[error("the alerts that were told cannot be kept, so they may be told again: {0}")]
-    Kept(std::io::ErrorKind),
+    Kept(ErrorKind),
 }
 
 /// What a check found.
@@ -64,24 +69,23 @@ pub(crate) async fn check(
 ) -> Checked {
     let mut checked = Checked::default();
     let mut kept = match Kept::open(&home.alerts_check()) {
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => {
             checked.busy = true;
             return checked;
         }
-        Err(error) => {
-            checked.errors.push(CheckError::Kept(error.kind()));
-            None
-        }
-        Ok(kept) => Some(kept),
+        kept => kept.map_err(|error| error.kind()),
     };
-    let before = kept.as_ref().map(Kept::known).unwrap_or_default();
-    let mut known = before.clone();
+    let mut known = kept.as_ref().map(Kept::known).unwrap_or_default();
     match target(config) {
         Ok(target) => known.target = Some(target),
-        Err(CheckError::Config(error)) if before.target.is_some() => {
+        Err(CheckError::Config(error)) if known.target.is_some() => {
             checked.errors.push(CheckError::Remembered(error));
         }
         Err(error) => {
+            // Without a command there are no alerts, also once the config breaks.
+            if !matches!(error, CheckError::Config(_)) {
+                save(&mut kept, &Known::default(), &mut checked);
+            }
             checked.errors.push(error);
             return checked;
         }
@@ -89,35 +93,53 @@ pub(crate) async fn check(
     let Some(target) = known.target.clone() else {
         return checked;
     };
+    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = seconds.as_secs();
 
     let up = answers(target.listen, patience).await;
     checked.answers = Some(up);
-    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let (down, news) = before.down.step(!up, 1, seconds);
+    let (before, (after, news)) = (known.down, known.down.step(!up, 1, seconds));
     let alert = news.map(|news| match news {
-        News::There => Alert::new(
-            "torii_down",
-            "torii does not answer. Its log may say why.".to_string(),
-        ),
+        News::There => Alert::new("torii_down", DOWN.to_string()),
         News::Over => Alert::new("torii_up", "torii answers again.".to_string()),
     });
-    known.down = told(&mut checked, &target, alert, now, before.down, down).await;
+    known.down = told(&mut checked, &target, alert, now, before, after).await;
+    save(&mut kept, &known, &mut checked);
 
-    known.backup = Trouble::default();
-    if let Some(folder) = backups {
-        let (fresh, text) = backup(folder, now);
-        let (after, news) = before.backup.step(!fresh, CHECKS_OF_BACKUP, seconds);
-        let alert = news.map(|news| match news {
-            News::There => Alert::new("backup_missing", text.clone()),
-            News::Over => Alert::new("backup_made", "There is a fresh backup again.".to_string()),
-        });
-        known.backup = told(&mut checked, &target, alert, now, before.backup, after).await;
-        checked.backup = Some(text);
+    let Some(folder) = backups.map(Path::to_path_buf) else {
+        return checked;
+    };
+    let (fresh, text) = backup(move || crate::backup::newest(&folder, now), now, LISTED).await;
+    let before = known.backup;
+    let (mut after, mut news) = before.step(!fresh, CHECKS_OF_BACKUP, seconds);
+    known.backup = after;
+    if !save(&mut kept, &known, &mut checked) {
+        // The next check would not know of this one.
+        (after, news) = before.step(!fresh, 1, seconds);
     }
-    if let Some(Err(error)) = kept.as_mut().map(|kept| kept.keep(&known)) {
-        checked.errors.push(CheckError::Kept(error.kind()));
-    }
+    let alert = news.map(|news| match news {
+        News::There => Alert::new("backup_missing", text.clone()),
+        News::Over => Alert::new("backup_made", "There is a fresh backup again.".to_string()),
+    });
+    known.backup = told(&mut checked, &target, alert, now, before, after).await;
+    checked.backup = Some(text);
+    save(&mut kept, &known, &mut checked);
     checked
+}
+
+/// Returns whether the next check will know it. Says once why not.
+fn save(kept: &mut Result<Kept, ErrorKind>, known: &Known, checked: &mut Checked) -> bool {
+    let saved = match kept {
+        Ok(kept) => kept.keep(known).map_err(|error| error.kind()),
+        Err(kind) => Err(*kind),
+    };
+    let said = |errors: &[CheckError]| errors.iter().any(|e| matches!(e, CheckError::Kept(_)));
+    if let Err(kind) = saved
+        && !said(&checked.errors)
+    {
+        checked.errors.push(CheckError::Kept(kind));
+    }
+    saved.is_ok()
 }
 
 /// What is run and who is asked, by the config.
@@ -163,10 +185,11 @@ async fn told(
 
 /// Whether torii serves, which it may come to only within `patience`.
 async fn answers(listen: SocketAddr, patience: Duration) -> bool {
+    // torii needs the same client, and does not start without it.
+    let Ok(client) = crate::http_client() else {
+        return false;
+    };
     let ask = async {
-        let Ok(client) = crate::http_client() else {
-            return;
-        };
         let url = format!("http://{}/readyz", reachable(listen));
         while !is_ready(&client, &url).await {
             tokio::time::sleep(PAUSE).await;
@@ -194,16 +217,24 @@ fn reachable(listen: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, listen.port())
 }
 
-/// Whether there is a fresh backup in `folder`, and what to say of it. The
-/// folder is not named.
-fn backup(folder: &Path, now: SystemTime) -> (bool, String) {
-    let newest = match crate::backup::newest(folder, now) {
+/// Whether there is a fresh backup, and what to say of it, by what `newest` finds
+/// in the folder. The folder is not named.
+async fn backup(
+    newest: impl FnOnce() -> std::io::Result<Option<SystemTime>> + Send + 'static,
+    now: SystemTime,
+    within: Duration,
+) -> (bool, String) {
+    let listed = tokio::time::timeout(within, tokio::task::spawn_blocking(newest)).await;
+    let newest = match listed {
+        Ok(Ok(Ok(newest))) => Ok(newest),
+        Ok(Ok(Err(error))) => Err(error.kind()),
+        Ok(Err(_)) => Err(ErrorKind::Other),
+        Err(_) => Err(ErrorKind::TimedOut),
+    };
+    let newest = match newest {
         Ok(newest) => newest,
-        Err(error) => {
-            let text = format!(
-                "The folder of the backups cannot be read: {}.",
-                error.kind()
-            );
+        Err(kind) => {
+            let text = format!("The folder of the backups cannot be read: {kind}.");
             return (false, text);
         }
     };

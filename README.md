@@ -2066,7 +2066,8 @@ torii alerts check --backups ~/torii-backups         # one look now
 Each is told once, and again every 24 hours while it lasts. What was told is kept in
 `alerts-check.json` in the torii home, which also holds the program and the address of the
 last config that could be read: a broken config can be why torii is down. When the program
-fails, the next check tries again. The job writes only what failed, to
+fails, the next check tries again. When the file cannot be written, as on a full disk, each
+check tells what is wrong then. The job writes only what failed, to
 `~/.torii/logs/check.log`.
 
 - A torii that you stop yourself is told too, unless you run `check-off` first.

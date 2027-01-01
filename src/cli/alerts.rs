@@ -9,6 +9,7 @@ use super::{CliError, older};
 use crate::admin::Done;
 use crate::admin::client::Client;
 use crate::alerts::check::{PATIENCE, check};
+use crate::calendar::rfc3339;
 use crate::clock::{Clock, SystemClock};
 use crate::paths::Home;
 use crate::setup::config_file;
@@ -35,7 +36,8 @@ pub(super) async fn look(args: CheckArgs, home: &Home) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let (config, backups) = (config_file(home), args.backups.as_deref());
-    let checked = check(home, &config, backups, SystemClock.now(), PATIENCE).await;
+    let now = SystemClock.now();
+    let checked = check(home, &config, backups, now, PATIENCE).await;
     if checked.busy {
         println!("another check is under way");
     }
@@ -56,7 +58,8 @@ pub(super) async fn look(args: CheckArgs, home: &Home) -> ExitCode {
         println!("told: {event}");
     }
     for error in &checked.errors {
-        eprintln!("torii: {error}");
+        // In the log of a job the line has to say when.
+        eprintln!("torii: {} {error}", rfc3339(now));
     }
     ExitCode::from(u8::from(!checked.errors.is_empty()))
 }

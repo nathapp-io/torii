@@ -199,6 +199,13 @@ async fn without_a_command_or_a_port_nothing_is_looked_at() {
 
     assert!(matches!(no_command.errors[..], [CheckError::NoCommand]));
     assert!(matches!(no_port.errors[..], [CheckError::NoPort]));
+    // Nor is what was there before used for a config that is broken later.
+    place.write("zz-broken");
+    let broken = place.check(start() + 48 * HOUR, SHORT).await;
+    assert!(
+        matches!(broken.errors[..], [CheckError::Config(_)]),
+        "{broken:?}"
+    );
     assert_eq!(place.told().len(), 1);
 }
 
@@ -280,19 +287,52 @@ async fn two_checks_at_once_tell_it_once() {
     assert_eq!(place.told().len(), 1);
 }
 
-/// Better told twice than not at all.
+/// Better told at each check than not at all: a full disk ends the backups too.
 #[tokio::test]
 async fn it_tells_also_when_nothing_can_be_kept() {
     let place = Place::new().await;
     fs::create_dir(place.home().alerts_check()).unwrap();
+    let (home, folder) = (place.home(), place.backups());
 
-    let checked = place.check(start(), SHORT).await;
+    let checked = check(&home, &home.config(), Some(&folder), start(), SHORT).await;
 
     assert!(
         matches!(checked.errors[..], [CheckError::Kept(_)]),
         "{checked:?}"
     );
-    assert_eq!(checked.told, ["torii_down"]);
+    assert_eq!(checked.told, ["torii_down", "backup_missing"]);
+}
+
+#[tokio::test]
+async fn a_look_without_the_backups_forgets_nothing_of_them() {
+    let place = Place::new().await;
+    let server = place.serve(StatusCode::OK, "ready");
+    place.with_backups(start()).await;
+    place.with_backups(start() + HOUR).await;
+
+    place.check(start() + HOUR, LONG).await;
+    let after = place.with_backups(start() + HOUR).await;
+    place.backup_at("torii-20270115T090000Z");
+    let made = place.with_backups(start() + 2 * HOUR).await;
+    server.abort();
+
+    assert!(after.told.is_empty(), "{after:?}");
+    assert_eq!(made.told, ["backup_made"]);
+}
+
+#[tokio::test]
+async fn a_folder_that_does_not_answer_is_no_backup() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let hangs = move || {
+        let _ = held.recv();
+        Ok(None)
+    };
+
+    let (fresh, text) = backup(hangs, start(), SHORT).await;
+    drop(release);
+
+    assert!(!fresh);
+    assert_eq!(text, "The folder of the backups cannot be read: timed out.");
 }
 
 #[test]
