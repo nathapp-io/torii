@@ -12,7 +12,7 @@ use std::process::Output;
 use std::time::{Duration, Instant};
 
 use common::{
-    ANY_PORT, Canned, FakeUpstream, Served, TestDb, TestGateway, give_key, serve_listening, setup,
+    ANY_PORT, Canned, FakeUpstream, Served, TestDb, TestGateway, give_key, serve_logged, setup,
     torii, torii_serve,
 };
 use starting::{STARTING, no_child_starting};
@@ -432,10 +432,14 @@ async fn dropping_the_gateway_closes_the_port() {
     let home = tempfile::TempDir::new().unwrap();
     let db = TestDb::new(home.path()).await;
     give_key(home.path());
-    let address = free_port();
-    write_config(home.path(), &format!("{ANY_PORT}\n{}", ui(true, address)));
+    write_config(
+        home.path(),
+        &format!("{ANY_PORT}\n{}", ui(true, "127.0.0.1:0")),
+    );
     let setup = setup(home.path(), &db);
-    let (server, _) = serve_listening(setup, std::future::pending()).await;
+    let (server, log) = serve_logged(setup, std::future::pending()).await;
+    let (_, address) = log.split_once("web UI open address=").expect("no UI");
+    let address = address.split_whitespace().next().unwrap().parse().unwrap();
     assert_open(address).await;
 
     server.abort();

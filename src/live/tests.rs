@@ -191,7 +191,7 @@ async fn a_changed_listen_is_refused_whole() {
 
     let refused = reload(&live).await;
 
-    assert!(matches!(refused, Err(ReloadError::Listen)));
+    assert!(matches!(refused, Err(ReloadError::Listen("listen"))));
     assert_eq!(
         refused.unwrap_err().to_string(),
         "`listen` was changed, which needs a restart; nothing was applied"

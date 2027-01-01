@@ -32,7 +32,7 @@ async fn reload_config(gateway: Gateway, by: &'static str) -> Result<Changes, Ap
                 tracing::warn!(%error, by, "config not reloaded");
                 let status = match error {
                     ReloadError::Config(_) => StatusCode::BAD_REQUEST,
-                    ReloadError::Listen | ReloadError::Ui { .. } => StatusCode::CONFLICT,
+                    ReloadError::Listen(_) | ReloadError::Ui { .. } => StatusCode::CONFLICT,
                 };
                 Err(ApiError::new(status, error.to_string()))
             }

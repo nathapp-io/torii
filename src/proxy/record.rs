@@ -2,6 +2,7 @@
 //! recorded when it is dropped. So it is written once however the request ends,
 //! also when the caller goes away before there is a reply.
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use axum::http::{Method, StatusCode};
@@ -11,6 +12,7 @@ use super::RequestMeta;
 use super::load::Slot;
 use super::stream::Finished;
 use crate::AppState;
+use crate::metrics::Requests;
 use crate::store::{LedgerRow, cost};
 use crate::usage::Usage;
 use crate::wire::{GatewayErrorKind, Wire};
@@ -33,10 +35,13 @@ pub(super) struct RequestLog {
     account_id: Option<i64>,
     wire: Wire,
     pub(super) status: u16,
+    /// The status is the provider's, which may be any.
+    answered: bool,
     /// How many accounts the request was sent to.
     attempts: u32,
     /// Here, as this lives as long as the request: to the end of the reply.
     pub(super) slot: Option<Slot>,
+    ended: Arc<Requests>,
 }
 
 impl RequestLog {
@@ -45,6 +50,7 @@ impl RequestLog {
         at: SystemTime,
         provider: Option<String>,
         wire: Wire,
+        ended: Arc<Requests>,
     ) -> RequestLog {
         RequestLog {
             received,
@@ -54,8 +60,10 @@ impl RequestLog {
             account_id: None,
             wire,
             status: CALLER_GONE,
+            answered: false,
             attempts: 0,
             slot: None,
+            ended,
         }
     }
 
@@ -66,6 +74,9 @@ impl RequestLog {
 
 impl Drop for RequestLog {
     fn drop(&mut self) {
+        let left = !self.answered && self.status == CALLER_GONE;
+        let status = (!left).then_some(self.status);
+        self.ended.ended(self.provider.as_deref(), status);
         // A field with no value is left out of the line.
         tracing::info!(
             key_id = self.key_id,
@@ -149,6 +160,7 @@ impl Recorder {
         self.meta.account_id = Some(account_id);
         self.log.account_id = Some(account_id);
         self.log.status = status.as_u16();
+        self.log.answered = true;
     }
 
     /// The gateway answers itself because no account brought a reply. When the

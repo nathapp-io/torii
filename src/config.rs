@@ -16,6 +16,7 @@ mod chatgpt;
 mod file;
 mod ledger;
 mod load;
+mod metrics;
 mod paths;
 mod price;
 mod proxies;
@@ -116,6 +117,8 @@ pub struct Config {
     pub load: LoadConfig,
     pub ledger: LedgerConfig,
     pub alerts: AlertsConfig,
+    /// Where a collector reads; nowhere when `None`.
+    pub metrics: Option<SocketAddr>,
     pub trusted_proxies: TrustedProxies,
     pub chatgpt: ChatGptConfig,
     pub providers: BTreeMap<String, ProviderConfig>,
@@ -131,6 +134,7 @@ struct RawConfig {
     load: Option<load::RawLoad>,
     ledger: Option<ledger::RawLedger>,
     alerts: Option<alerts::RawAlerts>,
+    metrics: Option<metrics::RawMetrics>,
     trusted_proxies: Option<Vec<String>>,
     chatgpt: Option<chatgpt::RawChatGpt>,
     #[serde(default)]
@@ -169,6 +173,7 @@ impl Config {
         let load = load::read(raw.load)?;
         let ledger = ledger::read(raw.ledger)?;
         let alerts = alerts::read(raw.alerts)?;
+        let metrics = metrics::read(raw.metrics, listen, &ui)?;
         let trusted_proxies = proxies::read(raw.trusted_proxies)?;
         let chatgpt = chatgpt::read(raw.chatgpt)?;
         let mut providers: BTreeMap<_, _> = raw
@@ -187,6 +192,7 @@ impl Config {
             load,
             ledger,
             alerts,
+            metrics,
             trusted_proxies,
             chatgpt,
             providers,

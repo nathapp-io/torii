@@ -84,6 +84,22 @@ impl Sqlite {
         let db = self.clone();
         blocking(move || work(&mut *db.lock()?)).await
     }
+
+    /// `run` for what is written again and again in the background. It does not
+    /// wait for another's lock, and fails then: the connection is shared, and
+    /// every other call, those of requests too, would wait with it.
+    async fn run_at_once<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        self.run(move |conn| {
+            conn.busy_timeout(Duration::ZERO)?;
+            let done = work(conn);
+            conn.busy_timeout(BUSY_WAIT)?;
+            done
+        })
+        .await
+    }
 }
 
 /// A panic in `work` is `Poisoned`; the lock it held is poisoned with it.

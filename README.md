@@ -1060,6 +1060,8 @@ tiers = [
 | `alerts.limit_percent` | How full a limit is when it is first told of; from 1 to 99, by default 80. |
 | `load.parallel_per_key`, `load.parallel_per_project` | How many requests one key, or all keys of one project together, may have under way; from 1 to 4096. No cap by default. See [Parallel requests](#parallel-requests). |
 | `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. |
+| `metrics.listen` | The address of the port for a collector, `127.0.0.1:8062` by default. Without a `[metrics]` table there is no such port (see [Metrics](#metrics)). A change needs a restart. |
+| `metrics.allow_non_loopback` | `true` allows an address that other machines reach. |
 | `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
 | `chatgpt.issuer` | The issuer a ChatGPT sign-in talks to. Default `https://auth.openai.com`. `http` or `https`, no user name, password, query or fragment; plain `http` only to a loopback host, and there is no `allow_insecure_http` for it. A trailing slash makes no difference. |
 | `base_url` | Where `/p/<id>/<rest>` goes: `<base_url>/<rest>`. `http` or `https`, no credentials, query or fragment. |
@@ -1782,6 +1784,44 @@ neither is `torii account test`. An account that was deleted is not shown. The c
 by the hour, so `--since` begins at a full hour. They are stored once a minute and at a
 stop, as those of [refused requests](#refused-requests) are, and kept for 90 days. The
 web UI has the same on its page Health.
+
+## Metrics
+
+For a collector such as Prometheus, torii can open one more port:
+
+```toml
+[metrics]
+listen = "127.0.0.1:8062"
+```
+
+It has `GET /metrics`, in the Prometheus text format, and nothing else. It asks for no
+key, so an address that other machines reach needs `allow_non_loopback = true` beside
+it. If the port cannot be opened, torii says so in its log and serves without it. A
+change of the table needs a restart: `torii reload` refuses it.
+
+| Metric | Labels | What it is |
+|---|---|---|
+| `torii_requests_total` | `provider`, `status` | requests that have ended, as `2xx`, `4xx` and so on, or `left` when the caller left first; those that torii refused too |
+| `torii_attempts_total` | `provider`, `account_id`, `came` | requests sent to an account, by what came of them, as in [Health of the accounts](#health-of-the-accounts) |
+| `torii_reply_start_seconds` | `provider`, `account_id` | a histogram of the time until a good reply starts |
+| `torii_refusals_total` | `reason` | as in [Refused requests](#refused-requests) |
+| `torii_account_resting` | `provider`, `account_id` | 1 while an account rests after a failure, for accounts tried since the start |
+| `torii_requests_under_way` | | accepted requests whose reply has not ended |
+| `torii_body_memory_bytes` | | memory for request bodies, of `load.body_memory_mb` |
+| `torii_usage_rows_waiting` | | usage rows that wait for the database |
+| `torii_build_info` | `version` | always 1 |
+
+All of it counts from the start of this torii and for this instance only, so give each
+of several instances to the collector. A scrape does not ask the database, and still
+answers while that is away. The labels are provider ids, account ids and words of
+torii's own: no account name, key, project, model or tag.
+
+On a loopback address, only a request whose `Host` names this machine is answered, so
+that a page of another site cannot read it through your browser.
+
+On Kubernetes the collector is another pod: set `listen = "0.0.0.0:8062"` with
+`allow_non_loopback = true`, and add the port to the `ingress` of the NetworkPolicy in
+`deploy/kubernetes/torii.yaml`, from the collector only.
 
 ## Testing an account
 

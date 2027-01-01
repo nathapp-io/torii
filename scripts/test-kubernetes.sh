@@ -103,15 +103,16 @@ pod_restarts() {
 
 # The status of one request sent from the client pod, where the Service's name
 # resolves and the pods' addresses are reached. A request that could not be
-# made is 0.
+# made, or was not answered within secs (60 when not given), is 0.
 status() {
-    local url=$1 method=$2 path=$3 key=$4
-    kube exec -i client -- python3 - "$url" "$method" "$path" "$key" <<'PY' || echo 0
+    local url=$1 method=$2 path=$3 key=$4 secs=${5:-60}
+    kube exec -i client -- python3 - "$url" "$method" "$path" "$key" "$secs" <<'PY' || echo 0
 import http.client, sys
 from urllib.parse import urlsplit
 url, method, path, key = sys.argv[1:5]
+secs = float(sys.argv[5])
 parts = urlsplit(url)
-conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
+conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=secs)
 headers = {"authorization": "Bearer " + key}
 body = None
 if method == "POST":
@@ -363,9 +364,10 @@ key=$(kube exec "$pod" -- torii key create kubernetes-test) ||
 # --- AC-1: both pods ready, a request through the Service answered 200 -----
 
 # The Service needs a moment to have its endpoints and the node to program its
-# rules, so the request is repeated until it is answered.
+# rules, so the request is repeated until it is answered. Each try is short: a
+# connection that was begun before the rules were there may never be answered.
 service_answered() {
-    [ "$(status "http://torii:8060" POST /p/fake/v1/models "$key")" = 200 ]
+    [ "$(status "http://torii:8060" POST /p/fake/v1/models "$key" 5)" = 200 ]
 }
 wait_until 60 service_answered || {
     diag

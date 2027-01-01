@@ -107,6 +107,16 @@ pub async fn serve_listening(
     setup: Setup,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> (Task<anyhow::Result<()>>, String) {
+    let (server, log) = serve_logged(setup, shutdown).await;
+    (server, address_in(&log).expect("it listens"))
+}
+
+/// `serve_listening`, with all that was logged until then in place of the
+/// address.
+pub async fn serve_logged(
+    setup: Setup,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> (Task<anyhow::Result<()>>, String) {
     let captured = Captured::default();
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -121,8 +131,8 @@ pub async fn serve_listening(
     let waited = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let log = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
-            if let Some(address) = address_in(&log) {
-                return Some(address);
+            if address_in(&log).is_some() {
+                return Some(log);
             }
             if server.is_finished() {
                 return None;
@@ -131,7 +141,7 @@ pub async fn serve_listening(
         }
     });
     match waited.await.expect("serve neither listens nor ends") {
-        Some(address) => (server, address),
+        Some(log) => (server, log),
         None => panic!("serve ended: {:?}", server.await),
     }
 }

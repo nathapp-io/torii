@@ -15,6 +15,6 @@ pub use command::{give_key, setup, torii, torii_serve};
 pub use db::{Cell, TestDb};
 pub use gateway::TestGateway;
 pub use link::Link;
-pub use listening::{ANY_PORT, Served, serve_listening};
+pub use listening::{ANY_PORT, Served, serve_listening, serve_logged};
 pub use raw::{raw_request, raw_send};
 pub use upstream::{Canned, FakeUpstream, Seen};

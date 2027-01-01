@@ -3,6 +3,7 @@
 //! limit, or somebody who guesses keys, is seen.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::AppState;
@@ -38,7 +39,7 @@ pub struct Refused {
 }
 
 impl Reason {
-    const ALL: [Reason; 8] = [
+    pub(crate) const ALL: [Reason; 8] = [
         Reason::UnknownKey,
         Reason::Disabled,
         Reason::Expired,
@@ -79,12 +80,24 @@ const NO_KEY: i64 = 0;
 #[derive(Default)]
 pub struct Refusals {
     counts: Hourly<Of>,
+    /// Since the start, as `Reason::ALL` lists them.
+    since_start: [AtomicU64; Reason::ALL.len()],
 }
 
 impl Refusals {
     /// Counts a request that came `at` and was refused.
     pub fn note(&self, at: SystemTime, key_id: Option<i64>, reason: Reason) {
         self.counts.note(at, (key_id.unwrap_or(NO_KEY), reason));
+        if let Some(at) = Reason::ALL.iter().position(|one| *one == reason) {
+            self.since_start[at].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The counts since the start, as `Reason::ALL` lists the reasons.
+    pub(crate) fn since_start(&self) -> [u64; Reason::ALL.len()] {
+        self.since_start
+            .each_ref()
+            .map(|count| count.load(Ordering::Relaxed))
     }
 
     /// Adds the counts to those in the database, and lets go there of what is

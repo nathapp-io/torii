@@ -138,7 +138,13 @@ pub async fn handle(
         Err(_) => detect(&setting, ""),
     };
     // Only a configured id is logged: the caller chose the text in the path.
-    let mut log = RequestLog::new(received, at, found.map(|found| found.id.clone()), wire);
+    let mut log = RequestLog::new(
+        received,
+        at,
+        found.map(|found| found.id.clone()),
+        wire,
+        state.requests.clone(),
+    );
     let admitted = async {
         let (found, header) = match authenticate(&state, &head.headers).await {
             Ok(authenticated) => authenticated,

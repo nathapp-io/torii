@@ -19,6 +19,7 @@ pub mod limits;
 pub mod live;
 pub mod log_file;
 mod master;
+pub mod metrics;
 mod numbers;
 pub mod paths;
 pub mod pool;
@@ -90,6 +91,8 @@ const DRAIN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long storing the last usage rows may take after that, also well inside
 /// the `ExitTimeOut`. A refresh that has asked the issuer gets as long.
 const FLUSH_DEADLINE: Duration = Duration::from_secs(5);
+/// After what time the last counts are tried to be stored again.
+const AGAIN_IN: Duration = Duration::from_millis(50);
 
 /// What every request handler shares.
 #[derive(Clone)]
@@ -110,6 +113,8 @@ pub struct AppState {
     pub refusals: Arc<refusals::Refusals>,
     /// What came of the requests sent to each account.
     pub attempts: Arc<attempts::Attempts>,
+    /// The requests that have ended since the start.
+    pub requests: Arc<metrics::Requests>,
     pub alerts: Arc<alerts::Turn>,
     /// What this instance remembers about ChatGPT sign-ins.
     pub chatgpt: Arc<chatgpt::logins::ChatGptState>,
@@ -230,6 +235,7 @@ pub async fn serve_with(
     // Also when this future is dropped.
     let closing = ui::Closing(ui.clone());
     ui.start(&config.ui, &gateway).await;
+    let metrics = metrics::open(config.metrics).await;
     if let Some(warning) = config.open_paths_warning() {
         tracing::warn!("{warning}");
     }
@@ -254,6 +260,7 @@ pub async fn serve_with(
             () = turned_true(rushed) => {}
         }
     };
+    let metrics = metrics::serve(metrics, gateway.clone(), stopped.clone(), expired.clone());
     let operator_app = admin::build_admin_app(gateway);
     let operator = server::run(
         admin_listener,
@@ -293,7 +300,7 @@ pub async fn serve_with(
         std::future::pending::<()>().await;
     };
     tokio::select! {
-        _ = async { tokio::join!(data, operator, page) } => {}
+        _ = async { tokio::join!(data, operator, page, metrics) } => {}
         () = signalled => {}
     }
     drop(closing);
@@ -307,13 +314,16 @@ pub async fn serve_with(
         pool.settled(SETTLE_WAIT).await;
         let now = clock.now();
         let counted = async {
-            let (refused, tried) =
-                tokio::join!(refusals.store(&store, now), attempts.store(&store, now));
-            refused.and(tried)
+            // Neither waits for the lock of another program, so again and again.
+            while refusals.store(&store, now).await.is_err()
+                || attempts.store(&store, now).await.is_err()
+            {
+                tokio::time::sleep(AGAIN_IN).await;
+            }
         };
         let counted = tokio::time::timeout(FLUSH_DEADLINE, counted);
         let (flushed, counted) = tokio::join!(store.flush(FLUSH_DEADLINE), counted);
-        if !matches!(counted, Ok(Ok(()))) {
+        if counted.is_err() {
             tracing::error!(
                 "stopping before the last counts of refused requests and attempts were stored"
             );
@@ -363,6 +373,7 @@ async fn start(
         load: Arc::default(),
         refusals: Arc::default(),
         attempts: Arc::default(),
+        requests: Arc::default(),
         alerts: Arc::default(),
         chatgpt: Arc::default(),
     };

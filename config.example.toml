@@ -26,6 +26,12 @@ listen = "127.0.0.1:8060"
 # parallel_per_project = 128 # the same for all keys of a project together
 # body_memory_mb = 512       # for bodies kept for another attempt; 32 to 65536
 
+# A port for a collector such as Prometheus, which reads /metrics there. There is
+# none without the table. A change needs a restart:
+# [metrics]
+# listen = "127.0.0.1:8062"
+# allow_non_loopback = false # true for an address that other machines reach
+
 # How long usage is kept. Without it, for good. What is older is deleted. All
 # instances on one database need the same number:
 # [ledger]

@@ -88,8 +88,8 @@ pub struct ChangedProvider {
 pub enum ReloadError {
     #[error(transparent)]
     Config(#[from] ConfigError),
-    #[error("`listen` was changed, which needs a restart; nothing was applied")]
-    Listen,
+    #[error("`{0}` was changed, which needs a restart; nothing was applied")]
+    Listen(&'static str),
     #[error("the web UI cannot listen on {listen}: {cause}; nothing was applied")]
     Ui {
         listen: SocketAddr,
@@ -148,7 +148,10 @@ impl Live {
         // A changed one is never taken, so the one in use is still the one the
         // process started with.
         if config.listen != self.current().listen {
-            return Err(ReloadError::Listen);
+            return Err(ReloadError::Listen("listen"));
+        }
+        if config.metrics != self.current().metrics {
+            return Err(ReloadError::Listen("metrics"));
         }
         Ok(Pending {
             live: self,
@@ -178,10 +181,11 @@ impl Live {
 
 /// How the providers and the settings of `new` differ from those of `old`.
 fn changes(old: &Config, new: &Config) -> Changes {
-    // Without `..`, so that a new setting cannot be left out. `listen` and
-    // `ui` are the caller's to compare.
+    // Without `..`, so that a new setting cannot be left out. `listen`,
+    // `metrics` and `ui` are the caller's to compare.
     let Config {
         listen: _,
+        metrics: _,
         ui: _,
         stop: old_stop,
         load: old_load,
@@ -193,6 +197,7 @@ fn changes(old: &Config, new: &Config) -> Changes {
     } = old;
     let Config {
         listen: _,
+        metrics: _,
         ui: _,
         stop: new_stop,
         load: new_load,

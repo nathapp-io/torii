@@ -208,7 +208,7 @@ pub(super) async fn send(
     provider: &str,
     account_id: i64,
 ) -> Result<reqwest::Response, Failure> {
-    let attempt = Attempt::begin(state, account_id);
+    let attempt = Attempt::begin(state, provider, account_id);
     let sent = tokio::time::timeout(idle, request.send()).await;
     let (reason, cause, silent) = match sent {
         Ok(Ok(mut reply)) => {
