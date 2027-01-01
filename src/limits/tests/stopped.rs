@@ -131,30 +131,42 @@ async fn stops_fails_when_the_ledger_cannot_be_read() {
     assert!(stopped.is_err());
 }
 
-/// What a request lacked, which a cost rule alone does not say.
+/// What the requests lacked, which the rule alone does not say.
 #[tokio::test]
-async fn a_stop_says_what_the_request_lacked() {
+async fn a_stop_says_what_the_requests_lacked() {
     let now = at(WEDNESDAY + 1);
-    let rules = [rule("day:cost=5")];
-    for (usage, why) in [
-        (Usage::default(), Lacked::Usage),
-        (
-            Usage {
-                input: Some(5),
-                ..Usage::default()
-            },
-            Lacked::Price,
-        ),
+    let silent = LedgerRow {
+        at: at(WEDNESDAY),
+        usage: Usage::default(),
+        cost_usd: None,
+        billable: true,
+        ..ledger_row()
+    };
+    let no_price = LedgerRow {
+        usage: Usage {
+            input: Some(5),
+            ..Usage::default()
+        },
+        ..silent.clone()
+    };
+    // Such as a reply that names its cost alone.
+    let cost_alone = LedgerRow {
+        cost_usd: Some(0.5),
+        ..silent.clone()
+    };
+    for (rows, rules, why) in [
+        (vec![&silent], "day:cost=5", Lacked::Usage),
+        (vec![&no_price], "day:cost=5", Lacked::Price),
+        (vec![&no_price, &cost_alone], "day:cost=5", Lacked::Price),
+        (vec![&silent, &cost_alone], "day:cost=5", Lacked::Usage),
+        (vec![&no_price, &silent], "day:tokens=5", Lacked::Usage),
     ] {
         let db = TestDb::temporary().await;
         let store = db.store().await;
-        store.record(LedgerRow {
-            usage,
-            at: at(WEDNESDAY),
-            cost_usd: None,
-            billable: true,
-            ..ledger_row()
-        });
+        for row in &rows {
+            store.record((*row).clone());
+        }
+        let rules = [rule(rules)];
         let watched = [Watched {
             scope: Scope::Key(1),
             rules: &rules,
@@ -163,6 +175,6 @@ async fn a_stop_says_what_the_request_lacked() {
 
         let stopped = stops(&store, &watched, now).await.unwrap();
 
-        assert_eq!(stopped[0].as_ref().unwrap().lacked, why);
+        assert_eq!(stopped[0].as_ref().unwrap().lacked, why, "{rows:?}");
     }
 }

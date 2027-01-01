@@ -203,9 +203,12 @@ pub(super) fn usage(
             @if !alone { "Each trend has its own scale: compare its shape, not its height. " }
             @if groups.len() > TRENDS { "Only the " (TRENDS) " most used have a trend. " }
             "Days and hours count in UTC."
-            @if unknown {
-                " \u{201c}No usage reported\u{201d} counts requests that may cost money but did not "
-                "say how many tokens they used. Limits on tokens and cost miss them."
+        }
+        @if unknown {
+            p class="muted" {
+                "\u{201c}No usage reported\u{201d} counts requests that may cost money but did not "
+                "say how many tokens they used. Token limits miss them, and so do cost limits "
+                "unless the reply named its cost."
             }
         }
         @if partial { (partial_note()) }

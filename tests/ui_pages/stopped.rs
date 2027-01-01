@@ -195,7 +195,7 @@ async fn a_missing_price_is_named_as_the_reason() {
 
     let body = browser.page("projects/default").await;
 
-    let why = "a request's model has no price";
+    let why = "a request's model had no price";
     let row = row_of(&body, "dev").replace("&#39;", "'");
     assert!(row.contains(why), "{row}");
 }

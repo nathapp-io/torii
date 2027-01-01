@@ -60,7 +60,7 @@ pub(super) fn words(stop: &admin::Stopped, now: &str) -> String {
 pub(super) fn why(stop: &admin::Stopped) -> &'static str {
     match stop.lacked {
         Lacked::Usage => "a request reported no usage",
-        Lacked::Price => "a request's model has no price",
+        Lacked::Price => "a request's model had no price",
     }
 }
 

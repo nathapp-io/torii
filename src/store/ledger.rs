@@ -43,11 +43,6 @@ pub struct Totals {
     pub requests: u64,
     pub tokens: u64,
     pub cost_usd: f64,
-    /// Requests that the provider may bill for and that reported none of the
-    /// four token counts: those that `uncounted` counts toward tokens. A row
-    /// from before there was a mark for that counts when its reply was a 2xx on
-    /// a wire that reports usage.
-    pub unknown_usage: u64,
 }
 
 /// Whose requests a total counts.
@@ -138,6 +133,7 @@ impl Counted {
         Uncounted {
             tokens: u64::from(self.billable && !self.reports_tokens),
             cost: u64::from(self.billable && !self.reports_cost),
+            unpriced: u64::from(self.billable && !self.reports_cost && self.reports_tokens),
         }
     }
 }
@@ -148,7 +144,6 @@ impl Totals {
         self.requests += 1;
         self.tokens = self.tokens.saturating_add(row.tokens);
         self.cost_usd += row.cost_usd;
-        self.unknown_usage += row.uncounted().tokens;
     }
 }
 
@@ -171,6 +166,11 @@ pub struct ReportRow {
     pub counted: u64,
     /// Those of them with no cost.
     pub unpriced: u64,
+    /// Requests that the provider may bill for and that reported none of the
+    /// four token counts: those that `uncounted` counts toward tokens. A row
+    /// from before there was a mark for that counts when its reply was a 2xx on
+    /// a wire that reports usage.
+    pub unknown_usage: u64,
 }
 
 /// The length of time that a history is split by. In UTC, as limits count.

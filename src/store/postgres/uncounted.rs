@@ -13,12 +13,15 @@ use crate::store::{Scope, StoreError, Uncounted};
 const STEP: i64 = 6;
 
 /// The columns `uncounted` reads: the rows that may be billed and report no
-/// token count, and those of them that report no cost. A row from before there
-/// was a mark has none, so neither filter holds for it.
+/// token count, those that have no cost, and of these the ones that do report
+/// tokens. A row from before there was a mark has none, so it is in no number.
 pub(super) const UNCOUNTED: &str = "COUNT(*) FILTER (WHERE l.billable IS TRUE
         AND COALESCE(l.input_tokens, l.output_tokens,
                      l.cache_read_tokens, l.cache_write_tokens) IS NULL),
-    COUNT(*) FILTER (WHERE l.billable IS TRUE AND l.cost_usd IS NULL)";
+    COUNT(*) FILTER (WHERE l.billable IS TRUE AND l.cost_usd IS NULL),
+    COUNT(*) FILTER (WHERE l.billable IS TRUE AND l.cost_usd IS NULL
+        AND COALESCE(l.input_tokens, l.output_tokens,
+                     l.cache_read_tokens, l.cache_write_tokens) IS NOT NULL)";
 
 impl Postgres {
     /// `of` holds at least one scope and start time, in milliseconds. `except`
@@ -60,6 +63,7 @@ impl Postgres {
                         Ok(Uncounted {
                             tokens: count(0)?,
                             cost: count(1)?,
+                            unpriced: count(2)?,
                         })
                     })
                     .collect()

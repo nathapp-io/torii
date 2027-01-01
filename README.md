@@ -1571,9 +1571,11 @@ warnings when they apply:
 
 `torii usage` shows in `UNKNOWN_USAGE`, and the web UI under "No usage reported", how
 many requests may cost money but reported no tokens, such as speech or a stream that
-did not say. Token and cost limits miss them. These are the requests that
-[`uncounted refuse`](#stop-on-uncounted-use) stops at. For requests from before torii
-noted which may cost money, it counts successful ones of the formats that report usage.
+did not say. Token limits miss them, and so do cost limits unless the reply named its
+cost. With [`uncounted refuse`](#stop-on-uncounted-use) a token limit stops at such a
+request; a cost limit stops at one without a cost, also when it reported tokens but its
+model had no price. Of requests from before torii noted which may cost money, the
+number holds the successful ones of the formats that report usage.
 
 ### Parallel requests
 

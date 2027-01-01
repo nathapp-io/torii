@@ -244,7 +244,7 @@ async fn usage_names_the_requests_that_reported_none() {
         row_of(&body, "voice")
     );
     let meaning = "may cost money but did not say how many tokens they used. \
-                   Limits on tokens and cost miss them.";
+                   Token limits miss them, and so do cost limits unless the reply named its cost.";
     assert!(text(&body).contains(meaning), "{body}");
     assert!(!body.contains("Unknown usage"));
 }

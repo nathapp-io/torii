@@ -250,7 +250,7 @@ pub struct Watched<'a> {
 pub enum Lacked {
     /// Its reply reported no token counts, and so no cost either.
     Usage,
-    /// It reported tokens, but the config has no price for its model.
+    /// It reported tokens, but the config had no price for its model.
     Price,
 }
 
@@ -306,9 +306,10 @@ pub async fn stops(
                         Metric::Tokens => count.tokens > 0,
                         Metric::CostUsd => count.cost > 0,
                     };
-                    let lacked = match count.tokens {
-                        0 => Lacked::Price,
-                        _ => Lacked::Usage,
+                    // Of both, the one that the operator can put right.
+                    let lacked = match rule.metric == Metric::CostUsd && count.unpriced > 0 {
+                        true => Lacked::Price,
+                        false => Lacked::Usage,
                     };
                     let rule = rule.clone();
                     stops.then_some(Stop { rule, lacked })

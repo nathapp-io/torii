@@ -237,7 +237,6 @@ async fn use_by_key_tells_same_labels_apart() {
         requests,
         tokens: 10,
         cost_usd,
-        unknown_usage: requests - 1,
     };
     let [first, second] = &got[..] else {
         panic!("{got:?}");

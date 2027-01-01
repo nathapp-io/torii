@@ -13,11 +13,7 @@ use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, 
 pub(in crate::store) const TOTALS: &str = "COUNT(*),
     TOTAL(l.input_tokens) + TOTAL(l.output_tokens)
         + TOTAL(l.cache_read_tokens) + TOTAL(l.cache_write_tokens),
-    TOTAL(l.cost_usd),
-    COUNT(*) FILTER (WHERE COALESCE(l.billable = 1,
-            l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque')
-        AND COALESCE(l.input_tokens, l.output_tokens,
-                     l.cache_read_tokens, l.cache_write_tokens) IS NULL)";
+    TOTAL(l.cost_usd)";
 
 /// What a report reads after `TOTALS`, to tell how much of a cost is missing.
 /// The limit check has no use for it.
@@ -25,6 +21,14 @@ const PRICING: &str = "COUNT(*) FILTER (WHERE COALESCE(l.input_tokens, l.output_
         l.cache_read_tokens, l.cache_write_tokens) IS NOT NULL),
     COUNT(*) FILTER (WHERE COALESCE(l.input_tokens, l.output_tokens,
         l.cache_read_tokens, l.cache_write_tokens) IS NOT NULL AND l.cost_usd IS NULL)";
+
+/// What a report reads after `PRICING`: the requests that `UNCOUNTED` counts
+/// toward tokens. A row from before there was a mark is judged by its reply.
+/// Not in `TOTALS`, as no index holds the mark and every limit check reads those.
+const UNREPORTED: &str = "COUNT(*) FILTER (WHERE COALESCE(l.billable = 1,
+        l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque')
+    AND COALESCE(l.input_tokens, l.output_tokens,
+                 l.cache_read_tokens, l.cache_write_tokens) IS NULL)";
 
 impl Sqlite {
     /// Stores the rows, all or none, ignoring a uid that is already stored.
@@ -111,7 +115,7 @@ impl Sqlite {
             None => ("0".to_string(), String::new()),
         };
         let sql = format!(
-            "SELECT {name} AS name, {TOTALS}, {PRICING},
+            "SELECT {name} AS name, {TOTALS}, {PRICING}, {UNREPORTED},
                  {start} AS step
              FROM ledger l
              LEFT JOIN gateway_keys k ON k.id = l.key_id
@@ -128,8 +132,9 @@ impl Sqlite {
                 let report = ReportRow {
                     group: row.get(0)?,
                     totals: totals(row, 1)?,
-                    counted: count(5)?,
-                    unpriced: count(6)?,
+                    counted: count(4)?,
+                    unpriced: count(5)?,
+                    unknown_usage: count(6)?,
                 };
                 Ok((row.get(7)?, report))
             })?;
@@ -155,11 +160,12 @@ impl Sqlite {
                     key_id: row.get(0)?,
                     project_id: row.get(1)?,
                     totals: totals(row, 2)?,
-                    counted: count(6)?,
-                    unpriced: count(7)?,
+                    counted: count(5)?,
+                    unpriced: count(6)?,
                     uncounted: Uncounted {
-                        tokens: count(8)?,
-                        cost: count(9)?,
+                        tokens: count(7)?,
+                        cost: count(8)?,
+                        unpriced: count(9)?,
                     },
                 })
             })?;
@@ -214,6 +220,5 @@ fn totals(row: &Row<'_>, start: usize) -> rusqlite::Result<Totals> {
         requests: count(start)?,
         tokens: row.get::<_, f64>(start + 1)? as u64,
         cost_usd: row.get(start + 2)?,
-        unknown_usage: count(start + 3)?,
     })
 }
