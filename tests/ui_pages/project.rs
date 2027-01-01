@@ -152,6 +152,56 @@ async fn an_unknown_project_is_404_with_the_side_list() {
     assert_eq!(browser.get("projects/").await.status, 404);
 }
 
+/// A request that may be billed and said nothing of its use is in no sum.
+#[tokio::test]
+async fn a_limit_whose_sum_lacks_requests_says_so() {
+    let browser = Browser::open().await;
+    let limits = ["month:tokens=1000", "month:cost=20", "month:requests=9"];
+    for name in ["whole", "lacking"] {
+        browser.project(name, &limits).await;
+        let key = browser.key(name, &format!("{name}-dev"), &limits).await;
+        let row = used(browser.row(key, Duration::ZERO), 100, Some(3.2));
+        browser.record(1, billed(row)).await;
+        if name == "lacking" {
+            let silent = billed(browser.row(key, Duration::ZERO));
+            browser.record(1, silent).await;
+        }
+    }
+
+    let (whole, lacking) = (
+        browser.page("projects/whole").await,
+        browser.page("projects/lacking").await,
+    );
+    let all = browser.page("").await;
+    let note = "Partial: some requests did not say what they used or had no price set, so more \
+                was used than is shown.";
+
+    let full = [
+        "100 of 1,000 tokens this month",
+        "$3.20 of $20 this month",
+        "1 of 9 requests this month",
+    ];
+    let partial = [
+        "100 of 1,000 tokens this month (partial)",
+        "$3.20 of $20 this month (partial)",
+        "2 of 9 requests this month",
+    ];
+    for (body, name, expected) in [(&whole, "whole", full), (&lacking, "lacking", partial)] {
+        let shared = text(between(body, "<section class=\"shared\"", "</section>"));
+        let own = row_of(body, &format!("{name}-dev"));
+        for shown in expected {
+            assert!(shared.contains(shown), "{shown}: {shared}");
+            assert!(own.contains(shown), "{shown}: {own}");
+            assert!(row_of(&all, name).contains(shown), "{shown}: {all}");
+        }
+        let lacks = name == "lacking";
+        assert_eq!(shared.contains("(partial)"), lacks, "{shared}");
+        assert!(!shared.contains("requests this month (partial)"));
+        assert_eq!(shared.contains(note), lacks, "{shared}");
+    }
+    assert!(text(&all).contains(note));
+}
+
 #[tokio::test]
 async fn a_cost_limit_never_reads_a_missing_price_as_nothing_spent() {
     let browser = Browser::open().await;

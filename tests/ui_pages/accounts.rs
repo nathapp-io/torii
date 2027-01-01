@@ -143,7 +143,7 @@ async fn with_no_provider_the_accounts_page_says_what_to_do() {
 
     assert_eq!(reply.status, 200);
     assert!(
-        reply.body.contains("No provider is configured."),
+        text(&reply.body).contains("No provider is configured. Add one in the config file"),
         "{}",
         reply.body
     );

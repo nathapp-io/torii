@@ -340,3 +340,50 @@ data: {"type":"message_stop"}
         assert_eq!(got.billed, Some(0.25), "{stream}");
     }
 }
+
+/// A provider may close the stream right after its last event, or within the
+/// line that ends it.
+#[test]
+fn the_last_event_of_a_stream_needs_no_blank_line() {
+    for end in ["", "\n", "\r", "\r\n", "\n\n"] {
+        let last = r#"data: {"model":"m","usage":{"prompt_tokens":9,"completion_tokens":5}}"#;
+        let stream = format!("data: {{\"model\":\"m\"}}\n\n{last}{end}");
+
+        let got = tap(Wire::OpenAiChat, SSE, &[stream.as_bytes()]);
+
+        assert_eq!((got.input, got.output), (Some(9), Some(5)), "{end:?}");
+    }
+}
+
+#[test]
+fn an_event_that_is_cut_short_counts_nothing() {
+    let stream = r#"data: {"model":"m","usage":{"prompt_tokens":90,"completion_tokens":57}}"#;
+    for cut in 0..stream.len() {
+        let got = tap(Wire::OpenAiChat, SSE, &[&stream.as_bytes()[..cut]]);
+
+        assert_eq!(got, Usage::default(), "{}", &stream[..cut]);
+    }
+}
+
+#[test]
+fn a_byte_order_mark_before_the_reply_is_passed_over() {
+    let body = format!("\u{feff}{ANTHROPIC_BODY}");
+    let stream = format!(
+        "\u{feff}{}",
+        ANTHROPIC_STREAM.replace("event: message_start\n", "")
+    );
+    for (text, kind) in [
+        (&body, JSON),
+        (&body, None),
+        (&stream, SSE),
+        (&stream, None),
+    ] {
+        let bytes: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        for chunks in [&[text.as_bytes()][..], &bytes] {
+            let got = tap(Wire::AnthropicMessages, kind, chunks);
+
+            assert_eq!(got.input, Some(12), "{kind:?}");
+            assert_eq!(got.output, Some(57), "{kind:?}");
+        }
+    }
+}

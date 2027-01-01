@@ -292,7 +292,7 @@ fn forwardable(method: &Method, query: Option<&str>, headers: &HeaderMap) -> Res
         let message = "that method is not allowed";
         return Err(Refusal::new(GatewayErrorKind::MethodNotAllowed, message));
     }
-    if query.is_some_and(|query| query.contains(KEY_MARKER)) {
+    if query.is_some_and(|query| forward::holds(query, KEY_MARKER)) {
         let message = "gateway keys are not accepted in the query string";
         return Err(Refusal::new(GatewayErrorKind::BadRequest, message));
     }

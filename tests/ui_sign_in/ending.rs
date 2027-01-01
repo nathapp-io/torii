@@ -163,7 +163,7 @@ async fn the_command_writes_an_ipv6_forward_a_shell_takes() {
 async fn no_code_is_given_while_the_port_is_off() {
     let gateway = TestGateway::start("").await;
     let off = "torii: the web UI is off; set `enabled = true` under `[ui]` in \
-               config.toml and run `torii reload`\n";
+               the config file and run `torii reload`\n";
 
     assert_refused(&ui_command(gateway.home.path()).await, off);
     reload(&gateway, UI_ON).await;

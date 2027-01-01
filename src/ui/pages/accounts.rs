@@ -61,7 +61,7 @@ fn providers(
     html! {
         @if none {
             p class="empty" {
-                "No provider is configured. Add one in config.toml and run "
+                "No provider is configured. Add one in the config file and run "
                 code { "torii reload" } "."
             }
         }

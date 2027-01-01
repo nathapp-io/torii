@@ -13,6 +13,8 @@ use serde_json::Value;
 use crate::wire::Wire;
 use sse::SseSplitter;
 
+/// Some programs put it before text in UTF-8, where it means nothing.
+const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 /// The largest non-streamed reply that is read.
 const MAX_BODY_BYTES: usize = 8_388_608;
 
@@ -41,6 +43,8 @@ enum Source {
 
 pub struct UsageTap {
     source: Source,
+    /// How much of a byte order mark was passed over; `None` past the start.
+    mark: Option<usize>,
     reader: Reader,
     usage: Usage,
 }
@@ -65,6 +69,7 @@ impl UsageTap {
         };
         UsageTap {
             source,
+            mark: Some(0),
             reader: reader.unwrap_or(|_, _| {}),
             usage: Usage::default(),
         }
@@ -72,6 +77,7 @@ impl UsageTap {
 
     /// Takes the next bytes of the reply, split at any point.
     pub fn feed(&mut self, chunk: &[u8]) {
+        let chunk = self.past_mark(chunk);
         if matches!(self.source, Source::Unnamed) {
             // White space before it means nothing to either.
             let Some(first) = chunk.iter().find(|byte| !byte.is_ascii_whitespace()) else {
@@ -100,12 +106,34 @@ impl UsageTap {
     }
 
     pub fn finish(mut self) -> Usage {
-        if let Source::Body(body) = &self.source
-            && let Ok(document) = serde_json::from_slice(body)
-        {
+        // What was cut short is no JSON, and counts nothing.
+        let last = match self.source {
+            Source::Body(body) => serde_json::from_slice(&body).ok(),
+            Source::Stream(splitter) => splitter
+                .finish()
+                .and_then(|event| serde_json::from_str(&event.data).ok()),
+            Source::Unnamed | Source::Unread => None,
+        };
+        if let Some(document) = last {
             (self.reader)(&document, &mut self.usage);
         }
         self.usage
+    }
+
+    /// `chunk` without what it holds of a byte order mark that starts the reply.
+    fn past_mark<'a>(&mut self, mut chunk: &'a [u8]) -> &'a [u8] {
+        while let Some(passed) = self.mark
+            && let Some((first, rest)) = chunk.split_first()
+        {
+            self.mark = match BYTE_ORDER_MARK.get(passed) {
+                Some(byte) if byte == first => Some(passed + 1),
+                _ => None,
+            };
+            if self.mark.is_some() {
+                chunk = rest;
+            }
+        }
+        chunk
     }
 }
 

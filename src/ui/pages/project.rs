@@ -8,7 +8,7 @@ use maud::{Html as Markup, html};
 use serde::Deserialize;
 
 use super::chart::Shown;
-use super::figures::{Use, bar, partial_note, refused_until, rules, stamp, time};
+use super::figures::{Use, bar, lacking_note, refused_until, rules, stamp, time};
 use super::layout::{Current, Listed, View, as_of, page};
 use super::refusals::Refusals;
 use super::refused;
@@ -241,7 +241,7 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
                         }
                     }
                     @if limits.iter().any(|rule| Use::read(rule, scope, view.numbers).partial) {
-                        (partial_note())
+                        (lacking_note())
                     }
                     p class="muted" {
                         "Limits count in UTC: a day starts at midnight, a week on Monday, "
