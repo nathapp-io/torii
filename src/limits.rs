@@ -248,7 +248,7 @@ pub struct Watched<'a> {
 /// What a request lacked that could not be counted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lacked {
-    /// Its reply reported no token counts, and so no cost either.
+    /// Its reply reported no token counts.
     Usage,
     /// It reported tokens, but the config had no price for its model.
     Price,

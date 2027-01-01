@@ -1573,9 +1573,10 @@ warnings when they apply:
 many requests may cost money but reported no tokens, such as speech or a stream that
 did not say. Token limits miss them, and so do cost limits unless the reply named its
 cost. With [`uncounted refuse`](#stop-on-uncounted-use) a token limit stops at such a
-request; a cost limit stops at one without a cost, also when it reported tokens but its
-model had no price. Of requests from before torii noted which may cost money, the
-number holds the successful ones of the formats that report usage.
+request. A cost limit stops at any request that may cost money and has no cost, also
+one that reported tokens but whose model had no price. Of requests from before torii
+noted which may cost money, the number holds the successful ones of the formats that
+report usage.
 
 ### Parallel requests
 
