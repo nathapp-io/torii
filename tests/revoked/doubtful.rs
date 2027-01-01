@@ -111,29 +111,6 @@ async fn a_provider_moved_during_the_third_check_loses_no_account() {
     assert_eq!(s.gateway.pool.doubt(1).unwrap().refused, 2);
 }
 
-/// torii does not know which header such a provider reads, so that a good key
-/// may be refused for the header.
-#[tokio::test]
-async fn a_mirrored_key_is_tried_in_every_header() {
-    let mirror = "test_path = \"models\"\ndisable_revoked = true\n";
-    let s = setup(mirror, &["one", "two"]).await;
-    s.answer(&[401, 200, 401, 200]);
-    assert_eq!(s.send().await, 200);
-    let pool = &s.gateway.pool;
-    s.seen(4).await;
-    until("no rest", async || pool.cooling_reason(1).is_none()).await;
-    assert_eq!(s.secrets()[2..], ["Bearer sk-one", "sk-one"]);
-    assert_eq!(pool.doubt(1), None);
-    s.gateway.clock.advance(seconds(300));
-
-    s.answer(&[401, 200, 401, 401, 401]);
-    assert_eq!(s.send().await, 200);
-
-    s.refused(1, 1).await;
-    let last = s.upstream.seen().pop().unwrap();
-    assert_eq!(last.values("x-goog-api-key"), ["sk-one"]);
-}
-
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
 
