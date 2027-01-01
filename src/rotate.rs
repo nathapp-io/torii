@@ -13,7 +13,7 @@ use crate::master::handover;
 use crate::paths::Home;
 use crate::publish;
 use crate::reset::{check_there, open};
-use crate::sealer::Sealer;
+use crate::sealer::{Sealer, opens};
 use crate::secret::MasterKey;
 use crate::store::{Store, StoreError};
 
@@ -99,7 +99,7 @@ pub async fn rotate(setup: Setup, new_key_file: Option<PathBuf>) -> anyhow::Resu
     };
     let old = match Sealer::of_database(old, &check) {
         Ok(old) => old,
-        Err(old) => return finish(&store_home, keys, old, &check, sqlite),
+        Err(old) => return finish(&store, &store_home, keys, old, &check, sqlite).await,
     };
     refuse_unopened(&store, &old).await?;
     // The new key that is there already. All that is refused is, before
@@ -115,6 +115,16 @@ pub async fn rotate(setup: Setup, new_key_file: Option<PathBuf>) -> anyhow::Resu
             path.display()
         );
     }
+    let before = store.master_check_before().await?;
+    if let (Some((key, path)), Some(before)) = (&there, &before)
+        && opens(key, before)
+    {
+        bail!(
+            "{} holds the key that the database had before, so nothing was changed: what was \
+             sealed with it then would open again; make one that was never in use",
+            path.display()
+        );
+    }
     let copied = match &sqlite {
         Some(_) => Some(copy(&store, &store_home).await?),
         None => None,
@@ -125,7 +135,7 @@ pub async fn rotate(setup: Setup, new_key_file: Option<PathBuf>) -> anyhow::Resu
     };
     let new = match there {
         Some((new, _)) => new,
-        None => make(&store_home)?,
+        None => MasterKey::create_new(&handover::next(&store_home))?,
     };
     let new = Sealer::new(new, true);
     let value = new.check_value();
@@ -138,8 +148,8 @@ pub async fn rotate(setup: Setup, new_key_file: Option<PathBuf>) -> anyhow::Resu
         .map_err(|error| failure(&error, copied.as_deref()))?;
     if let Some(path) = &sqlite {
         flush(path).context(
-            "the database has its new master key, but it is not sure to be on the disk; start \
-             torii, which does the rest",
+            "the database has its new master key, but it is not sure to be on the disk; run the \
+             command again, which does the rest",
         )?;
     }
     drop(store);
@@ -162,7 +172,8 @@ pub async fn rotate(setup: Setup, new_key_file: Option<PathBuf>) -> anyhow::Resu
 
 /// For a key that is not the database's: a run before may have been cut off
 /// after the database had its new key. `old` is the key read.
-fn finish(
+async fn finish(
+    store: &Store,
     home: &Home,
     keys: Keys,
     old: MasterKey,
@@ -174,11 +185,9 @@ fn finish(
         Keys::Named { new, .. } => (new.clone(), true),
     };
     if !waits || Sealer::of_database(MasterKey::load(&new)?, check).is_err() {
-        let kept = match handover::kept_for(home, check) {
-            Some(path) => format!("; the key in {} is", path.display()),
-            None => String::new(),
-        };
-        bail!("the master key is not the one this database was set up with{kept}");
+        let known = handover::right_key(home, store, Some(&old), check).await?;
+        let known = known.map_or(String::new(), |known| format!("; {known}"));
+        bail!("the master key is not the one this database was set up with{known}");
     }
     let (key_file, old_key_file, named) = match keys {
         Keys::Home(home) => {
@@ -240,28 +249,20 @@ fn waiting(home: &Home) -> anyhow::Result<Option<(MasterKey, PathBuf)>> {
             old.display()
         );
     }
-    if handover::is_waiting(home)? {
-        let waiting = MasterKey::load(&path)
-            .with_context(|| format!("remove {} and run this again", path.display()))?;
-        return Ok(Some((waiting, path)));
-    }
-    Ok(None)
-}
-
-/// Makes the new key in the home, where it waits for the database to have it.
-fn make(home: &Home) -> anyhow::Result<MasterKey> {
-    let (path, old) = (handover::next(home), home.master_key());
-    let new = MasterKey::create_new(&path)?;
-    if std::fs::metadata(&path)?.uid() != std::fs::metadata(&old)?.uid() {
-        // It was made just now and nothing has it.
-        std::fs::remove_file(&path)?;
+    // The socket was made by this process, and a new key would be as well.
+    if std::fs::metadata(&old)?.uid() != std::fs::metadata(home.admin_sock())?.uid() {
         bail!(
             "{} belongs to another user; run this as the user that torii runs as, who could \
              not read the new key otherwise",
             old.display()
         );
     }
-    Ok(new)
+    if handover::is_waiting(home)? {
+        let waiting = MasterKey::load(&path)
+            .with_context(|| format!("remove {} and run this again", path.display()))?;
+        return Ok(Some((waiting, path)));
+    }
+    Ok(None)
 }
 
 /// The new key may take the old one's place only when the database has it for

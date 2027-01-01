@@ -10,8 +10,9 @@ use anyhow::Context;
 
 use crate::paths::Home;
 use crate::publish;
-use crate::sealer::Sealer;
+use crate::sealer::opens;
 use crate::secret::{MasterKey, SecretError};
+use crate::store::{Store, StoreError};
 
 /// The name of an old key that was kept, before the time in seconds.
 pub(crate) const KEPT: &str = "master.key.before-rotate-";
@@ -49,9 +50,36 @@ pub(crate) fn take_over(home: &Home) -> anyhow::Result<()> {
         })
 }
 
-/// The kept key that is the one of the database whose check value is `check`.
-pub(crate) fn kept_for(home: &Home, check: &[u8]) -> Option<PathBuf> {
-    find(home, |key| Sealer::of_database(key, check).ok().map(drop))
+/// What is known about the right key of a database, whose check value is
+/// `check`, when `key` is not it; `None` when nothing is. Said before anybody
+/// thinks that the key is lost, and resets it.
+pub(crate) async fn right_key(
+    home: &Home,
+    store: &Store,
+    key: Option<&MasterKey>,
+    check: &[u8],
+) -> Result<Option<String>, StoreError> {
+    let next = next(home);
+    if MasterKey::load(&next).is_ok_and(|key| opens(&key, check)) {
+        return Ok(Some(format!(
+            "the right one waits in {}, as `torii master-key rotate` was cut off: start torii \
+             or run that again, and it is put in its place",
+            next.display()
+        )));
+    }
+    if let Some(path) = find(home, |key| opens(&key, check).then_some(())) {
+        return Ok(Some(format!("the right one is in {}", path.display())));
+    }
+    let before = store.master_check_before().await?;
+    let changed = key
+        .zip(before)
+        .is_some_and(|(key, before)| opens(key, &before));
+    Ok(changed.then(|| {
+        "the key was changed with `torii master-key rotate`: use the new one, as the file of \
+         this one is still in use here; if the new one is lost, give torii a key that was never \
+         in use and see torii master-key reset"
+            .to_string()
+    }))
 }
 
 /// The first kept key that `fits`. One that cannot be read is passed over.

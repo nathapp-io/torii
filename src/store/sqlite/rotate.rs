@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use super::accounts::account;
 use super::schema::{TIED_STEP, oldest_compatible, raise_mark};
 use super::{Sqlite, check};
-use crate::store::master::NAME;
+use crate::store::master::{BEFORE, NAME};
 use crate::store::reset::Judged;
 use crate::store::{Account, StoreError};
 
@@ -36,6 +36,11 @@ impl Sqlite {
                     params![account.id, new],
                 )?;
             }
+            tx.execute(
+                "INSERT INTO meta (name, value) SELECT ?2, value FROM meta WHERE name = ?1
+                 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                params![NAME, BEFORE],
+            )?;
             tx.execute(
                 "UPDATE meta SET value = ?2 WHERE name = ?1",
                 params![NAME, value],

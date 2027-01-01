@@ -88,6 +88,9 @@ async fn a_reset_afterwards_keeps_the_ties() {
     let set = Set::up().await;
     assert_eq!(set.rotate().code, Some(0));
     let lost = MasterKey::load(&set.fresh.key_path()).unwrap();
+    for kept in set.files(super::KEPT) {
+        std::fs::remove_file(kept).unwrap();
+    }
     set.fresh.new_key();
 
     let ran = set.fresh.reset(&["--discard-secrets"]);

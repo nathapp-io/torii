@@ -73,9 +73,7 @@ impl Sealer {
 
     /// Whether `check` is a check value of this key, however it is sealed.
     pub(crate) fn opens(&self, check: &[u8]) -> bool {
-        [true, false]
-            .iter()
-            .any(|tied| self.key.open_for(check_owner(*tied), check).is_ok())
+        opens(&self.key, check)
     }
 
     /// A check value for this key, to be stored.
@@ -113,6 +111,13 @@ impl Sealer {
             false => Vec::new(),
         }
     }
+}
+
+/// Whether `check` is a check value of `key`, however it is sealed.
+pub(crate) fn opens(key: &MasterKey, check: &[u8]) -> bool {
+    [true, false]
+        .iter()
+        .any(|tied| key.open_for(check_owner(*tied), check).is_ok())
 }
 
 fn check_owner(tied: bool) -> &'static [u8] {

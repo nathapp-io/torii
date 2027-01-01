@@ -87,6 +87,14 @@ pub async fn reset(setup: Setup, discard: bool) -> anyhow::Result<Outcome> {
     let key = key.map(|key| Sealer::new(key, tied));
     let found = Found::read(&store, key.as_ref()).await?;
     found.refuse_the_right_key()?;
+    if let Some(check) = &found.check {
+        let key = key.as_ref().map(Sealer::key);
+        if let Some(known) = master::handover::right_key(&home, &store, key, check).await? {
+            anyhow::bail!(
+                "the master key of this database is not lost, so it is not reset: {known}"
+            );
+        }
+    }
     let mut outcome = Outcome {
         damaged: found
             .check

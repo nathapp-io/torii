@@ -60,7 +60,7 @@ async fn before_the_database_changed_torii_starts_as_before() {
     let mut served = set.serve();
 
     assert_eq!(set.secret_sent(&served).await, "sk-marker-one");
-    assert!(served.stop().contains("cut off before it changed anything"));
+    assert!(served.stop().contains("a master key waits in the home"));
     assert!(waiting.exists());
     // Run again, it takes the key that waits.
     let ran = set.rotate();
@@ -88,4 +88,35 @@ async fn a_backup_with_the_key_is_refused_until_it_is_finished() {
     assert_eq!(std::fs::read_dir(into.path()).unwrap().count(), 0);
     drop(set.serve());
     set.done(&args, b"");
+}
+
+/// The right key waits in the home, so nothing is lost and nothing may go.
+#[tokio::test]
+async fn a_reset_is_refused_until_it_is_finished() {
+    let set = before_the_files(true).await;
+    let before = set.fresh.contents().await;
+
+    for args in [&[][..], &["--discard-secrets"]] {
+        let ran = set.fresh.reset(args);
+
+        assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+        let waiting = set.file("master.key.new");
+        let said = ran.stderr.contains(waiting.to_str().unwrap());
+        assert!(said && ran.stderr.contains("rotate"), "{}", ran.stderr);
+    }
+    assert_eq!(set.fresh.contents().await, before);
+    drop(set.serve());
+    assert_finished(&set).await;
+}
+
+/// It may be the only one for another copy of the database.
+#[tokio::test]
+async fn nobody_is_told_to_remove_a_key_that_waits() {
+    let set = Set::up().await;
+    MasterKey::load_or_create(&set.file("master.key.new")).unwrap();
+
+    let log = set.serve().stop();
+
+    assert!(log.contains("master.key.new"), "{log}");
+    assert!(!log.contains("remove"), "{log}");
 }

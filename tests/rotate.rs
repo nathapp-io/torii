@@ -197,7 +197,7 @@ async fn the_copy_from_before_opens_with_the_kept_key() {
     let refused = set.run(&["serve"], b"");
 
     let kept = set.files(KEPT).remove(0);
-    let hint = format!("the key in {} is", kept.display());
+    let hint = format!("the right one is in {}", kept.display());
     assert!(refused.stderr.contains(&hint), "{}", refused.stderr);
     std::fs::rename(&kept, set.fresh.key_path()).unwrap();
     let served = set.serve();

@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::limits::{Metric, Window};
 use crate::live::Live;
 use crate::pool::Pool;
+use crate::sealer::Sealer;
 use crate::secret::MasterKey;
 use crate::store::{LedgerRow, Scope};
 use crate::testdb::TestDb;
@@ -56,7 +57,7 @@ impl Pages {
             arrival: Default::default(),
             pool: Arc::new(Pool::new(store.clone(), clock.clone())),
             store,
-            master: Arc::new(crate::sealer::Sealer::new(master.unwrap(), false)),
+            master: Arc::new(Sealer::new(master.unwrap(), false)),
             master_check: None,
             clock: clock.clone(),
             http: http_client().unwrap(),

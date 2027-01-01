@@ -9,7 +9,7 @@ use super::accounts::account;
 use super::reset::commit;
 use super::schema::{TIED_STEP, oldest_compatible, raise_mark};
 use super::{Postgres, begin};
-use crate::store::master::NAME;
+use crate::store::master::{BEFORE, NAME};
 use crate::store::reset::Judged;
 use crate::store::{Account, StoreError};
 
@@ -51,6 +51,14 @@ impl Postgres {
                             .execute(&mut *tx)
                             .await?;
                     }
+                    sqlx::query(
+                        "INSERT INTO meta (name, value) SELECT $2, value FROM meta WHERE name = $1
+                         ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                    )
+                    .bind(NAME)
+                    .bind(BEFORE)
+                    .execute(&mut *tx)
+                    .await?;
                     sqlx::query("UPDATE meta SET value = $2 WHERE name = $1")
                         .bind(NAME)
                         .bind(&value)

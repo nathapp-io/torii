@@ -85,3 +85,41 @@ async fn the_same_key_or_none_is_refused() {
     assert_eq!(set.fresh.contents().await, before);
     assert!(set.files(COPY).is_empty());
 }
+
+/// The variable still names the old file: no key is lost, so none is to be reset.
+#[tokio::test]
+async fn with_the_old_key_torii_says_that_it_was_changed() {
+    let (set, keys) = named().await;
+    let (old, new) = (keys.path().join("old"), keys.path().join("new"));
+    assert_eq!(rotate_to(&set, &old, &new).code, Some(0));
+    let before = set.fresh.contents().await;
+    let envs = [(VARIABLE, old.as_path())];
+
+    for args in [
+        &["serve"][..],
+        &["master-key", "reset"],
+        &["master-key", "reset", "--discard-secrets"],
+    ] {
+        let ran = run_with(set.fresh.path(), &set.fresh.db, args, b"", &envs);
+
+        assert_eq!(ran.code, Some(1), "{args:?}: {}", ran.stderr);
+        let said = ran
+            .stderr
+            .contains("changed with `torii master-key rotate`");
+        assert!(said, "{args:?}: {}", ran.stderr);
+    }
+    assert_eq!(set.fresh.contents().await, before);
+}
+
+/// With it, what was sealed before the ties would open again.
+#[tokio::test]
+async fn the_key_from_before_is_not_taken_back() {
+    let (set, keys) = named().await;
+    let (old, new) = (keys.path().join("old"), keys.path().join("new"));
+    assert_eq!(rotate_to(&set, &old, &new).code, Some(0));
+
+    let back = rotate_to(&set, &new, &old);
+
+    assert_eq!(back.code, Some(1), "{}", back.stderr);
+    assert!(back.stderr.contains("had before"), "{}", back.stderr);
+}

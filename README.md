@@ -842,17 +842,21 @@ the providers as well.
 If one secret does not open, nothing is changed, and the accounts are named. Else
 everything is sealed anew in one step. In the home, the old key stays as
 `master.key.before-rotate-<seconds>`, and on SQLite the database from before as
-`gateway.db.before-rotate-<seconds>`. To go back to them, stop torii, put both back
-under their own names, and remove `gateway.db-wal` and `gateway.db-shm`; what was
-changed since is lost.
+`gateway.db.before-rotate-<seconds>`. To go back to them, stop torii and first move
+the present `master.key` and `gateway.db`, with its `-wal` and `-shm` files, to a
+folder of their own: they belong together, and the new key opens nothing else. Then
+copy the two from before to `master.key` and `gateway.db`. What was changed since is
+not in them.
 
 If the command is cut off, start torii or run it again: the new key waits as
 `master.key.new` until the database has it, and either puts it in its place.
 
 Where `TORII_MASTER_KEY_FILE` names the key, torii only reads your files. Make the
 new one with `torii master-key new`, give its path with `--new-key-file`, and have
-the variable name it before you start torii again. So too when `master.key` is a
-link.
+the variable name it before you start torii again. Take a key that was never in use:
+with an earlier one, what was sealed then would open again. Here only the command
+itself finishes one that was cut off, so run it again. All of this also holds when
+`master.key` is a link.
 
 **Each secret is tied to its account** from the first rotation on. Before, whoever
 could write to the database, without having the key, could copy one account's
@@ -862,7 +866,9 @@ on such a database.
 
 ### A lost key
 
-If the lost key can be found or restored, do that. Otherwise
+If the lost key can be found or restored, do that. A key that was only changed is not
+lost (see [Changing the key](#changing-the-key)): torii says where it is when it
+knows, and then refuses the reset. Otherwise
 `torii master-key reset` gives the database the key torii has now.
 
 - **Discarded:** the account secrets that this key cannot open. Their accounts

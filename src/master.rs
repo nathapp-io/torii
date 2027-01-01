@@ -89,8 +89,9 @@ async fn settled(home: &Home, key: MasterKey, store: &Store) -> anyhow::Result<M
         Ok(right) => {
             tracing::warn!(
                 file = handover::NEXT,
-                "a rotation of the master key was cut off before it changed anything; run \
-                 `torii master-key rotate` again, or remove that file from the home"
+                "a master key waits in the home that this database does not have: `torii \
+                 master-key rotate` was cut off before it changed the database, or the file is \
+                 from another one; that command, run again, gives the database this key"
             );
             return Ok(right.into_key());
         }
@@ -201,13 +202,15 @@ async fn check(
                  database from a copy"
             );
         }
-        let kept = match handover::kept_for(home, stored) {
-            Some(kept) => format!("the key in {} is; ", kept.display()),
-            None => String::new(),
+        let more = match handover::right_key(home, store, Some(key.key()), stored).await? {
+            Some(known) => known,
+            None if key.is_tied() => "it has been changed with `torii master-key rotate` since; \
+                 use the newest key, and only if that is lost, see torii master-key reset"
+                .to_string(),
+            None => "if that key is lost, see torii master-key reset".to_string(),
         };
         anyhow::bail!(
-            "the master key is not the one this database was set up with (read from {}); \
-             {kept}if that key is lost, see torii master-key reset",
+            "the master key is not the one this database was set up with (read from {}); {more}",
             path.display()
         );
     }

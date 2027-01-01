@@ -110,9 +110,7 @@ fn report_rotated(rotated: &Rotated) {
     }
     let (new, old) = (rotated.key_file.display(), rotated.old_key_file.display());
     eprintln!("new master key: {new}; keep a copy of it on another machine");
-    eprintln!(
-        "old master key: {old}; backups made before today need it, so keep it as long as them"
-    );
+    eprintln!("old master key: {old}; backups made until now need it, so keep it as long as them");
     if let Some(copy) = &rotated.copy {
         eprintln!(
             "the database as it was, for the old key, is in {}",
