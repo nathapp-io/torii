@@ -69,6 +69,11 @@ if (navigator.clipboard) {
       } catch {
         button.textContent = "Not copied";
       }
+      // The button has a name of its own, so its text is not read out. Emptied
+      // first, as the same words again would not be either.
+      const said = button.nextElementSibling;
+      said.textContent = "";
+      setTimeout(() => (said.textContent = button.textContent), 100);
     });
   });
 }

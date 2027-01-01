@@ -82,7 +82,9 @@ pub(super) async fn list(State(state): State<AppState>) -> Result<Json<Vec<KeyIn
     let used = last_used(&state).await?;
     for key in &mut listed {
         key.last_used = used.get(&key.id).copied().map(rfc3339);
-        key.stopped_until = stopped.get(&Scope::Key(key.id)).cloned();
+        key.stopped_until = stopped
+            .get(&Scope::Key(key.id))
+            .map(|stop| stop.until.clone());
     }
     Ok(Json(listed))
 }

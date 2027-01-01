@@ -8,11 +8,11 @@ use maud::{Html as Markup, html};
 use super::figures::{rules, time};
 use super::layout::Listed;
 use crate::admin::{self, ApiError, Uncounted};
-use crate::limits::Metric;
+use crate::limits::{Lacked, Metric};
 use crate::store::Scope;
 use crate::ui::numbers::WAIT;
 
-pub(super) struct Stopped(Option<HashMap<Scope, String>>);
+pub(super) struct Stopped(Option<HashMap<Scope, admin::Stopped>>);
 
 impl Stopped {
     pub async fn read(listed: &Listed) -> Self {
@@ -25,7 +25,7 @@ impl Stopped {
     }
 
     async fn within(
-        lookup: impl Future<Output = Result<HashMap<Scope, String>, ApiError>>,
+        lookup: impl Future<Output = Result<HashMap<Scope, admin::Stopped>, ApiError>>,
     ) -> Self {
         Self(
             tokio::time::timeout(WAIT, lookup)
@@ -35,8 +35,8 @@ impl Stopped {
         )
     }
 
-    pub fn until(&self, scope: Scope) -> Option<&str> {
-        self.0.as_ref()?.get(&scope).map(String::as_str)
+    pub fn of(&self, scope: Scope) -> Option<&admin::Stopped> {
+        self.0.as_ref()?.get(&scope)
     }
 
     pub fn notice(&self) -> Markup {
@@ -48,11 +48,20 @@ impl Stopped {
     }
 }
 
-pub(super) fn words(until: &str, now: &str) -> String {
+pub(super) fn words(stop: &admin::Stopped, now: &str) -> String {
     format!(
-        "Stopped, refused until {}: a request could not be counted",
-        time(until, now)
+        "Stopped, refused until {}: {}",
+        time(&stop.until, now),
+        why(stop)
     )
+}
+
+/// What the request lacked that could not be counted.
+pub(super) fn why(stop: &admin::Stopped) -> &'static str {
+    match stop.lacked {
+        Lacked::Usage => "a request reported no usage",
+        Lacked::Price => "a request's model had no price",
+    }
 }
 
 /// What lets `who`, a key or a project's keys, go on. `command` is given the
@@ -65,6 +74,8 @@ pub(super) fn recovery(who: &str, command: &str) -> Markup {
                 (words) " " code { (command) } " "
                 button type="button" class="quiet" data-copy=(command) hidden
                     aria-label={ "Copy " (command) } { "Copy" }
+                // Read out when the script writes there.
+                span class="hidden" role="status" {}
             }
         }
     };
@@ -83,7 +94,7 @@ pub(super) fn setting(setting: Uncounted, limits: &[String], shown_stopped: bool
     });
     html! {
         @if setting == Uncounted::Refuse && counted && !shown_stopped {
-            p class="muted" { "Uncounted requests stop it." }
+            p class="muted" { "Stops after a request that its limits cannot count." }
         }
     }
 }
@@ -108,7 +119,7 @@ mod tests {
         let start = tokio::time::Instant::now();
         let stopped = Stopped::within(std::future::pending()).await;
         assert_eq!(start.elapsed(), WAIT);
-        assert!(stopped.until(Scope::Key(1)).is_none());
+        assert!(stopped.of(Scope::Key(1)).is_none());
         assert!(
             stopped
                 .notice()

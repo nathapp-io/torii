@@ -14,12 +14,15 @@ use crate::store::{Scope, StoreError, Uncounted};
 const STEP: i64 = 8;
 
 /// The columns `uncounted` reads: the rows that may be billed and report no
-/// token count, and those of them that report no cost. A row from before there
-/// was a mark has none, so neither filter holds for it.
+/// token count, those that have no cost, and of these the ones that do report
+/// tokens. A row from before there was a mark has none, so it is in no number.
 pub(in crate::store) const UNCOUNTED: &str = "COUNT(*) FILTER (WHERE l.billable = 1
         AND COALESCE(l.input_tokens, l.output_tokens,
                      l.cache_read_tokens, l.cache_write_tokens) IS NULL),
-    COUNT(*) FILTER (WHERE l.billable = 1 AND l.cost_usd IS NULL)";
+    COUNT(*) FILTER (WHERE l.billable = 1 AND l.cost_usd IS NULL),
+    COUNT(*) FILTER (WHERE l.billable = 1 AND l.cost_usd IS NULL
+        AND COALESCE(l.input_tokens, l.output_tokens,
+                     l.cache_read_tokens, l.cache_write_tokens) IS NOT NULL)";
 
 impl Sqlite {
     /// `of` holds at least one scope and start time, in milliseconds. `except`
@@ -64,6 +67,7 @@ impl Sqlite {
                     Ok(Uncounted {
                         tokens: count(1)?,
                         cost: count(2)?,
+                        unpriced: count(3)?,
                     })
                 })?;
                 result.extend(rows.collect::<Result<Vec<_>, _>>()?);

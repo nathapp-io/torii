@@ -130,8 +130,8 @@ impl<'a> View<'a> {
         self
     }
 
-    pub fn stopped_until(&self, scope: Scope) -> Option<&str> {
-        self.stopped?.until(scope)
+    pub fn stop_of(&self, scope: Scope) -> Option<&admin::Stopped> {
+        self.stopped?.of(scope)
     }
 
     pub fn today(&self, scope: Scope) -> String {

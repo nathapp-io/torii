@@ -127,7 +127,7 @@ pub(super) async fn limits(
         for rule in rules {
             problems.extend(limit(*subject, rule, &numbers, percent, now));
         }
-        if let Some(until) = stopped.get(&subject.scope()) {
+        if let Some(admin::Stopped { until, .. }) = stopped.get(&subject.scope()) {
             let text = format!(
                 "{} is stopped, as a request could not be counted. {}",
                 subject.name(),

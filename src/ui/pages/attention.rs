@@ -101,7 +101,7 @@ fn of_accounts(view: &View, accounts: &[AccountInfo]) -> Vec<Item> {
 fn of_limits(view: &View) -> Vec<Item> {
     let clock = view.listed.state.clock.now();
     let item = |name: String, project: &str, readable: bool, until: Option<String>, scope| {
-        let stopped = view.stopped_until(scope);
+        let stopped = view.stop_of(scope);
         let says = match (readable, &until) {
             (false, _) => "Its limits cannot be read, so its requests fail.".to_string(),
             (true, Some(until)) => {
@@ -109,7 +109,7 @@ fn of_limits(view: &View) -> Vec<Item> {
                 format!("Limit reached, refused until {ends}")
             }
             (true, None) => match stopped {
-                Some(until) => stopped::words(until, &stamp(clock)),
+                Some(stop) => stopped::words(stop, &stamp(clock)),
                 None => return None,
             },
         };
@@ -118,7 +118,7 @@ fn of_limits(view: &View) -> Vec<Item> {
             page: Some(format!("projects/{project}")),
             says,
             at: until
-                .or_else(|| stopped.map(str::to_string))
+                .or_else(|| stopped.map(|stop| stop.until.clone()))
                 .filter(|_| readable),
         })
     };

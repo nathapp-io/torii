@@ -33,7 +33,7 @@ async fn key_stops_at(
         since,
     }];
     let stopped = stops(&store, &watched, now).await.unwrap();
-    stopped[0].as_ref().map(|rule| rule.to_string())
+    stopped[0].as_ref().map(|stop| stop.rule.to_string())
 }
 
 /// `key_stops_at` for a key whose uncounted request is at `WEDNESDAY`.
@@ -129,4 +129,52 @@ async fn stops_fails_when_the_ledger_cannot_be_read() {
     let stopped = stops(&store, &watched, at(WEDNESDAY + 1)).await;
 
     assert!(stopped.is_err());
+}
+
+/// What the requests lacked, which the rule alone does not say.
+#[tokio::test]
+async fn a_stop_says_what_the_requests_lacked() {
+    let now = at(WEDNESDAY + 1);
+    let silent = LedgerRow {
+        at: at(WEDNESDAY),
+        usage: Usage::default(),
+        cost_usd: None,
+        billable: true,
+        ..ledger_row()
+    };
+    let no_price = LedgerRow {
+        usage: Usage {
+            input: Some(5),
+            ..Usage::default()
+        },
+        ..silent.clone()
+    };
+    // Such as a reply that names its cost alone.
+    let cost_alone = LedgerRow {
+        cost_usd: Some(0.5),
+        ..silent.clone()
+    };
+    for (rows, rules, why) in [
+        (vec![&silent], "day:cost=5", Lacked::Usage),
+        (vec![&no_price], "day:cost=5", Lacked::Price),
+        (vec![&no_price, &cost_alone], "day:cost=5", Lacked::Price),
+        (vec![&silent, &cost_alone], "day:cost=5", Lacked::Usage),
+        (vec![&no_price, &silent], "day:tokens=5", Lacked::Usage),
+    ] {
+        let db = TestDb::temporary().await;
+        let store = db.store().await;
+        for row in &rows {
+            store.record((*row).clone());
+        }
+        let rules = [rule(rules)];
+        let watched = [Watched {
+            scope: Scope::Key(1),
+            rules: &rules,
+            since: at(WEDNESDAY),
+        }];
+
+        let stopped = stops(&store, &watched, now).await.unwrap();
+
+        assert_eq!(stopped[0].as_ref().unwrap().lacked, why, "{rows:?}");
+    }
 }

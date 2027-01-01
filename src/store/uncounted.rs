@@ -12,11 +12,13 @@ use super::ledger::{Counted, millis};
 use super::{Backend, Scope, Store, StoreError};
 
 /// How many requests are uncounted: those that may be billed and report no
-/// token count, and those that report no cost.
+/// token count, and those that have no cost.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Uncounted {
     pub tokens: u64,
     pub cost: u64,
+    /// Those of `cost` that did report tokens: their model had no price.
+    pub unpriced: u64,
 }
 
 impl Uncounted {
@@ -24,6 +26,7 @@ impl Uncounted {
     fn add(&mut self, row: Uncounted) {
         self.tokens = self.tokens.saturating_add(row.tokens);
         self.cost = self.cost.saturating_add(row.cost);
+        self.unpriced = self.unpriced.saturating_add(row.unpriced);
     }
 }
 

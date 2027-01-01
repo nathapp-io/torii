@@ -54,6 +54,14 @@ fn counted() -> Usage {
     }
 }
 
+fn numbers(tokens: u64, cost: u64, unpriced: u64) -> Uncounted {
+    Uncounted {
+        tokens,
+        cost,
+        unpriced,
+    }
+}
+
 /// The numbers of one scope, from one start time.
 async fn uncounted(store: &Store, scope: Scope, since: SystemTime) -> Uncounted {
     let mut got = store.uncounted(&[(scope, since)]).await.unwrap();
@@ -77,7 +85,7 @@ async fn a_billable_row_that_reports_nothing_is_uncounted_for_tokens_and_cost() 
 
     let got = both(&s, Scope::Key(1), at(0)).await;
 
-    assert_eq!(got, Uncounted { tokens: 1, cost: 1 });
+    assert_eq!(got, numbers(1, 1, 0));
 }
 
 #[tokio::test]
@@ -90,7 +98,7 @@ async fn a_billable_row_with_token_counts_is_uncounted_for_cost_only() {
 
     let got = both(&s, Scope::Key(1), at(0)).await;
 
-    assert_eq!(got, Uncounted { tokens: 0, cost: 1 });
+    assert_eq!(got, numbers(0, 1, 1));
 }
 
 #[tokio::test]
@@ -103,7 +111,7 @@ async fn a_billable_row_with_a_cost_is_uncounted_for_tokens_only() {
 
     let got = both(&s, Scope::Key(1), at(0)).await;
 
-    assert_eq!(got, Uncounted { tokens: 1, cost: 0 });
+    assert_eq!(got, numbers(1, 0, 0));
 }
 
 #[tokio::test]
@@ -113,7 +121,7 @@ async fn a_row_that_may_not_be_billed_is_uncounted_for_nothing() {
 
     let got = both(&s, Scope::Key(1), at(0)).await;
 
-    assert_eq!(got, Uncounted { tokens: 0, cost: 0 });
+    assert_eq!(got, numbers(0, 0, 0));
 }
 
 #[tokio::test]
@@ -124,7 +132,7 @@ async fn a_row_from_before_the_time_of_the_scope_is_not_counted() {
 
     let got = both(&s, Scope::Key(1), at(2_000)).await;
 
-    assert_eq!(got, Uncounted { tokens: 1, cost: 1 });
+    assert_eq!(got, numbers(1, 1, 0));
 }
 
 #[tokio::test]
@@ -134,7 +142,7 @@ async fn a_row_at_the_time_of_the_scope_is_counted() {
 
     let got = both(&s, Scope::Key(1), at(2_000)).await;
 
-    assert_eq!(got, Uncounted { tokens: 1, cost: 1 });
+    assert_eq!(got, numbers(1, 1, 0));
 }
 
 #[tokio::test]
@@ -149,7 +157,7 @@ async fn a_row_that_still_waits_in_the_queue_is_counted() {
     stored(&s).await;
 
     assert_eq!(rows[0][0].int(), Some(0));
-    assert_eq!(waiting, Uncounted { tokens: 1, cost: 1 });
+    assert_eq!(waiting, numbers(1, 1, 0));
 }
 
 #[tokio::test]
@@ -162,7 +170,7 @@ async fn a_row_is_counted_once_after_it_is_stored() {
 
     let once = uncounted(&s, Scope::Key(1), at(0)).await;
     let again = uncounted(&s, Scope::Key(1), at(0)).await;
-    let expected = Uncounted { tokens: 1, cost: 1 };
+    let expected = numbers(1, 1, 0);
     assert_eq!((queued, once, again), (expected, expected, expected));
 }
 
@@ -185,7 +193,7 @@ async fn a_project_counts_the_requests_of_every_key_in_it() {
 
     let got = both(&s, Scope::Project(app), at(0)).await;
 
-    assert_eq!(got, Uncounted { tokens: 2, cost: 2 });
+    assert_eq!(got, numbers(2, 2, 0));
 }
 
 /// A key that is moved takes the row that waits along. The move is made before
@@ -219,7 +227,7 @@ async fn a_key_that_was_moved_takes_the_row_that_still_waits_with_it() {
     let after_away = uncounted(&s, Scope::Project(away), at(0)).await;
 
     assert_eq!(in_app, Uncounted::default());
-    assert_eq!(in_away, Uncounted { tokens: 1, cost: 1 });
+    assert_eq!(in_away, numbers(1, 1, 0));
     assert_eq!((after_app, after_away), (in_app, in_away));
 }
 
@@ -253,7 +261,7 @@ async fn a_key_moved_while_its_row_waits_takes_it_along() {
     let after_away = uncounted(&s, Scope::Project(away), at(0)).await;
 
     assert_eq!(in_app, Uncounted::default());
-    assert_eq!(in_away, Uncounted { tokens: 1, cost: 1 });
+    assert_eq!(in_away, numbers(1, 1, 0));
     assert_eq!((after_app, after_away), (in_app, in_away));
 }
 
@@ -273,13 +281,7 @@ async fn the_results_follow_the_order_of_the_pairs() {
     let got = s.uncounted(&of).await.unwrap();
 
     assert_eq!(queued, got);
-    assert_eq!(
-        got,
-        [
-            Uncounted { tokens: 0, cost: 1 },
-            Uncounted { tokens: 2, cost: 2 }
-        ]
-    );
+    assert_eq!(got, [numbers(0, 1, 1), numbers(2, 2, 0)]);
     assert!(s.uncounted(&[]).await.unwrap().is_empty());
 }
 
@@ -319,9 +321,9 @@ async fn a_row_stored_and_not_yet_confirmed_is_counted_once() {
     let expected: Vec<_> = (0..1001)
         .map(|n| {
             if n % 3 == 0 {
-                Uncounted { tokens: 1, cost: 1 }
+                numbers(1, 1, 0)
             } else {
-                Uncounted { tokens: 0, cost: 0 }
+                numbers(0, 0, 0)
             }
         })
         .collect();
@@ -362,5 +364,5 @@ async fn a_row_with_no_mark_in_the_database_is_not_counted() {
 
     let got = both(&s, Scope::Key(1), at(0)).await;
 
-    assert_eq!(got, Uncounted { tokens: 1, cost: 1 });
+    assert_eq!(got, numbers(1, 1, 0));
 }

@@ -49,7 +49,7 @@ async fn days_are_whole_and_hours_too() {
     let key = browser.key("default", "one-dev", &[]).await;
     let midnight = 6 * DAY + 8 * HOUR;
     for ago in [midnight, midnight + MINUTE, 23 * HOUR, 23 * HOUR + MINUTE] {
-        browser.record(1, browser.row(key, ago)).await;
+        browser.record(1, billed(browser.row(key, ago))).await;
     }
 
     let week = browser.page("usage?by=key&since=7d").await;

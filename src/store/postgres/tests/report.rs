@@ -122,3 +122,25 @@ async fn a_third_report_waits_for_its_turn_without_a_connection() {
     third.await.unwrap();
     hurried.report(GroupBy::Key, UNIX_EPOCH).await.unwrap();
 }
+
+/// A column outside the index would make each limit check read the table too.
+#[test]
+fn the_index_of_a_key_holds_every_column_that_a_limit_check_reads() {
+    let (_, index) = MIGRATIONS[0].split_once("INDEX ledger_by_key").unwrap();
+    let (index, _) = index.split_once(';').unwrap();
+    let held: Vec<&str> = index
+        .split(|c: char| !c.is_ascii_lowercase() && c != '_')
+        .collect();
+    let mut read = 0;
+
+    for rest in super::super::ledger::TOTALS.split("l.").skip(1) {
+        let column = rest
+            .split(|c: char| !c.is_ascii_lowercase() && c != '_')
+            .next()
+            .unwrap();
+        assert!(held.contains(&column), "{column} is not in the index");
+        read += 1;
+    }
+
+    assert_eq!(read, 5);
+}

@@ -57,8 +57,8 @@ pub use requests::RequestInfo;
 pub(crate) use requests::requests;
 pub use routes::build_admin_app;
 pub use ui::UiCode;
-pub(crate) use uncounted::stopped;
 pub use uncounted::{NewUncounted, Uncounted};
+pub(crate) use uncounted::{Stopped, stopped};
 
 /// Who asks for the changes made through this API, for the log.
 const BY_CLI: &str = "cli";

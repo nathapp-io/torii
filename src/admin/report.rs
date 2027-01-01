@@ -207,7 +207,7 @@ fn usage_row(row: ReportRow) -> UsageRow {
         requests: row.totals.requests,
         tokens: row.totals.tokens,
         cost_usd: row.totals.cost_usd,
-        unknown_usage: row.totals.unknown_usage,
+        unknown_usage: row.unknown_usage,
         counted: row.counted,
         unpriced: row.unpriced,
     }

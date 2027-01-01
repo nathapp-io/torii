@@ -9,6 +9,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 mod project;
 mod prune;
+mod unknown;
 
 /// Long enough for every row to be stored.
 const SOON: Duration = Duration::from_secs(10);
@@ -130,59 +131,6 @@ fn a_billed_cost_goes_before_the_price() {
     };
     assert_eq!(cost(&billed, Some(&PRICE)), Some(0.5));
     assert_eq!(cost(&billed, None), Some(0.5));
-}
-
-#[tokio::test]
-async fn totals_and_unknown_count() {
-    let db = TestDb::temporary().await;
-    let store = db.store().await;
-    assert_eq!(total(&store, 1, at(0)).await, Totals::default());
-    let known = LedgerRow {
-        usage: tokens(1, 2, 3, 4),
-        cost_usd: Some(0.5),
-        ..row(1, 100)
-    };
-    let partly = LedgerRow {
-        usage: Usage {
-            input: Some(100),
-            ..Usage::default()
-        },
-        cost_usd: Some(0.25),
-        ..row(1, 101)
-    };
-    let opaque = LedgerRow {
-        wire: Wire::Opaque,
-        ..row(1, 102)
-    };
-    // No counts, but no successful reply either.
-    let failed = [199, 300, 429, 499, 500].map(|status| LedgerRow {
-        status,
-        ..row(1, 103)
-    });
-    let no_content = LedgerRow {
-        status: 204,
-        ..row(1, 103)
-    };
-    for one in [known, partly, opaque, no_content, row(1, 103), row(2, 104)]
-        .iter()
-        .chain(&failed)
-    {
-        store.record(one.clone());
-    }
-
-    // The same from the queue as from the database.
-    let queued = total(&store, 1, at(0)).await;
-    stored(&store).await;
-    let got = total(&store, 1, at(0)).await;
-    assert_eq!(queued, got);
-
-    let expected = Totals {
-        requests: 10,
-        tokens: 110,
-        cost_usd: 0.75,
-        unknown_usage: 2,
-    };
-    assert_eq!(got, expected);
 }
 
 #[tokio::test]

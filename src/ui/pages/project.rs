@@ -178,11 +178,12 @@ fn intro(view: &View, project: &ProjectInfo) -> Markup {
                     (time(until, &stamp(now))) "."
                 }
             }
-            @else if let Some(until) = view.stopped_until(Scope::Project(project.id)) {
-                p class="notice stop" data-utc=(until) {
+            @else if let Some(stop) = view.stop_of(Scope::Project(project.id)) {
+                p class="notice stop" data-utc=(stop.until) {
                     strong { "Requests are stopped." }
-                    " A request could not be counted toward a shared limit. This project's keys are refused until "
-                    (time(until, &stamp(now))) "."
+                    " " (capital(stopped::why(stop))) ", so a shared limit cannot count it. "
+                    "This project's keys are refused until "
+                    (time(&stop.until, &stamp(now))) "."
                 }
                 (stopped::recovery("the project's keys",
                     &format!("torii project uncounted {}", project.name)))
@@ -196,6 +197,12 @@ fn intro(view: &View, project: &ProjectInfo) -> Markup {
             }
         }
     }
+}
+
+/// For the start of a sentence.
+fn capital(words: &str) -> String {
+    let (first, rest) = words.split_at(words.len().min(1));
+    first.to_uppercase() + rest
 }
 
 fn providers(list: &Option<Vec<String>>, all: &str) -> String {
@@ -215,7 +222,7 @@ fn shared(view: &View, project: &ProjectInfo) -> Markup {
             h2 class="hidden" { "Shared limits" }
             (stopped::cap(project.parallel, "At most"))
             (stopped::setting(project.uncounted, &project.limits,
-                project.enabled && view.stopped_until(scope).is_some()
+                project.enabled && view.stop_of(scope).is_some()
                     && refused_until(&rules(&project.limits).unwrap_or_default(), scope,
                         view.numbers, view.listed.state.clock.now()).is_none()))
             @match rules(&project.limits) {
@@ -304,12 +311,12 @@ fn key_state(view: &View, project: &ProjectInfo, key: &KeyInfo) -> Markup {
             } @else {
                 span class="reached" { "Limit reached" }
             }
-        } @else if let Some(until) = view.stopped_until(Scope::Key(key.id)) {
+        } @else if let Some(stop) = view.stop_of(Scope::Key(key.id)) {
             @if project.enabled {
-                span class="reached" data-utc=(until) { (stopped::words(until, &now)) }
+                span class="reached" data-utc=(stop.until) { (stopped::words(stop, &now)) }
                 (stopped::recovery("the key", &format!("torii key uncounted {}", key.id)))
             } @else {
-                span class="reached" { "Stopped: a request could not be counted" }
+                span class="reached" { "Stopped: " (stopped::why(stop)) }
             }
         } @else {
             (times::enabled(key, at))
@@ -338,7 +345,7 @@ fn own(view: &View, key: &KeyInfo) -> Markup {
     html! {
         (stopped::cap(key.parallel, "at most"))
         (stopped::setting(key.uncounted, &key.limits,
-            key.enabled && view.stopped_until(scope).is_some()
+            key.enabled && view.stop_of(scope).is_some()
                 && view.key_refused_until(key).is_none()))
         @match rules(&key.limits) {
             None => "unreadable",

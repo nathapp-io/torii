@@ -11,14 +11,11 @@ use crate::store::queue::Queued;
 use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, Uncounted};
 
 /// The columns `totals` reads. A sum of `BIGINT` cannot overflow.
-const TOTALS: &str = "COUNT(*),
+pub(super) const TOTALS: &str = "COUNT(*),
     (COALESCE(SUM(l.input_tokens), 0) + COALESCE(SUM(l.output_tokens), 0)
         + COALESCE(SUM(l.cache_read_tokens), 0)
         + COALESCE(SUM(l.cache_write_tokens), 0))::double precision,
-    COALESCE(SUM(l.cost_usd), 0)::double precision,
-    COUNT(*) FILTER (WHERE l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque'
-        AND COALESCE(l.input_tokens, l.output_tokens,
-                     l.cache_read_tokens, l.cache_write_tokens) IS NULL)";
+    COALESCE(SUM(l.cost_usd), 0)::double precision";
 
 /// What a report reads after `TOTALS`, to tell how much of a cost is missing.
 /// The limit check has no use for it.
@@ -26,6 +23,14 @@ const PRICING: &str = "COUNT(*) FILTER (WHERE COALESCE(l.input_tokens, l.output_
         l.cache_read_tokens, l.cache_write_tokens) IS NOT NULL),
     COUNT(*) FILTER (WHERE COALESCE(l.input_tokens, l.output_tokens,
         l.cache_read_tokens, l.cache_write_tokens) IS NOT NULL AND l.cost_usd IS NULL)";
+
+/// What a report reads after `PRICING`: the requests that `UNCOUNTED` counts
+/// toward tokens. A row from before there was a mark is judged by its reply.
+/// Not in `TOTALS`, as no index holds the mark and every limit check reads those.
+const UNREPORTED: &str = "COUNT(*) FILTER (WHERE COALESCE(l.billable,
+        l.status BETWEEN 200 AND 299 AND l.wire <> 'opaque')
+    AND COALESCE(l.input_tokens, l.output_tokens,
+                 l.cache_read_tokens, l.cache_write_tokens) IS NULL)";
 
 impl Postgres {
     /// Stores the rows, all or none, ignoring a uid that is already stored. One
@@ -122,7 +127,7 @@ impl Postgres {
         };
         // Sorted by byte, whatever the database's locale.
         let sql = format!(
-            "SELECT {name} COLLATE \"C\" AS name, {TOTALS}, {PRICING},
+            "SELECT {name} COLLATE \"C\" AS name, {TOTALS}, {PRICING}, {UNREPORTED},
                  {start} AS step
              FROM ledger l
              LEFT JOIN gateway_keys k ON k.id = l.key_id
@@ -137,8 +142,9 @@ impl Postgres {
             let report = ReportRow {
                 group: row.try_get(0)?,
                 totals: totals(row, 1)?,
-                counted: count(5)?,
-                unpriced: count(6)?,
+                counted: count(4)?,
+                unpriced: count(5)?,
+                unknown_usage: count(6)?,
             };
             Ok((row.try_get(7)?, report))
         })
@@ -160,11 +166,12 @@ impl Postgres {
                 key_id: row.try_get(0)?,
                 project_id: row.try_get(1)?,
                 totals: totals(row, 2)?,
-                counted: count(6)?,
-                unpriced: count(7)?,
+                counted: count(5)?,
+                unpriced: count(6)?,
                 uncounted: Uncounted {
-                    tokens: count(8)?,
-                    cost: count(9)?,
+                    tokens: count(7)?,
+                    cost: count(8)?,
+                    unpriced: count(9)?,
                 },
             })
         })
@@ -247,6 +254,5 @@ fn totals(row: &PgRow, start: usize) -> Result<Totals, StoreError> {
         requests: count(start)?,
         tokens: row.try_get::<f64, _>(start + 1)? as u64,
         cost_usd: row.try_get(start + 2)?,
-        unknown_usage: count(start + 3)?,
     })
 }
