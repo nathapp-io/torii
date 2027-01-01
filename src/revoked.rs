@@ -1,0 +1,162 @@
+//! Taking an account out of use once its key is refused. A caller can have any
+//! key refused with a bad request, so only requests of torii's own count.
+
+use axum::http::StatusCode;
+
+use crate::AppState;
+use crate::admin::{Probed, Verdict, probe};
+use crate::auth::KeyHeader;
+use crate::config::{AuthStyle, ProviderConfig};
+use crate::pool::Doubt;
+use crate::store::{Account, StoreError, log_unrecorded};
+
+const REFUSED_KEY: &str =
+    "the provider refused its key; give it a new one with `torii account replace`";
+/// How many refused checks in a row are no accident.
+const ENOUGH: u32 = 3;
+
+/// What a check says about the key.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Says {
+    Works,
+    Refused { unauthorized: bool },
+    Nothing,
+}
+
+impl Says {
+    fn of(status: Option<StatusCode>) -> Says {
+        match status.map(|status| (status, Verdict::of(status))) {
+            Some((_, Verdict::Works)) => Says::Works,
+            Some((status, Verdict::Refused)) => Says::Refused {
+                unauthorized: status == StatusCode::UNAUTHORIZED,
+            },
+            _ => Says::Nothing,
+        }
+    }
+
+    /// Of a key that was tried in one header and then in another.
+    fn and(self, other: Says) -> Says {
+        match (self, other) {
+            (Says::Works, _) | (_, Says::Works) => Says::Works,
+            (Says::Refused { unauthorized: one }, Says::Refused { unauthorized: two }) => {
+                Says::Refused {
+                    unauthorized: one && two,
+                }
+            }
+            _ => Says::Nothing,
+        }
+    }
+}
+
+/// Tries the account's key, and draws the conclusion.
+pub(crate) async fn check(state: AppState, provider: String, account_id: i64) {
+    let Some(provider) = state.config.providers.get(&provider) else {
+        return;
+    };
+    if let Err(error) = judge(&state, provider, account_id).await {
+        // The next check tries again.
+        log_unrecorded(&provider.id, &error);
+    }
+}
+
+async fn judge(
+    state: &AppState,
+    provider: &ProviderConfig,
+    account_id: i64,
+) -> Result<(), StoreError> {
+    let accounts = enabled(state, provider).await?;
+    let Some(account) = accounts.iter().find(|one| one.id == account_id) else {
+        return Ok(());
+    };
+    let Some((says, probed)) = ask(state, provider, account).await else {
+        return Ok(());
+    };
+    let Probed { taken, sealed, .. } = probed;
+    if state.superseded(provider) {
+        return Ok(());
+    }
+    let unauthorized = match says {
+        Says::Works => {
+            state.pool.key_works(taken);
+            return Ok(());
+        }
+        Says::Refused { unauthorized } => unauthorized,
+        Says::Nothing => return Ok(()),
+    };
+    let doubt = state.pool.key_refused(taken, unauthorized);
+    let Some(doubt) = doubt.filter(|doubt| doubt.refused >= ENOUGH) else {
+        return Ok(());
+    };
+    if !unauthorized {
+        // A key can be good for models and not for this path.
+        state.pool.rest_refused(taken);
+        return Ok(());
+    }
+    if doubt.unauthorized < ENOUGH || !another_works(state, provider, account_id, &doubt).await? {
+        return Ok(());
+    }
+    // The operator may have enabled it meanwhile.
+    if !state.pool.unchanged(taken) {
+        return Ok(());
+    }
+    tracing::error!(account_id, reason = REFUSED_KEY, "disabling the account");
+    let store = &state.store;
+    store
+        .disable_account_holding(account_id, &sealed, REFUSED_KEY)
+        .await
+}
+
+/// Sends the key, and where the provider's header is not known sends it in each
+/// until it works: a good key is refused in the wrong one. `None` when it
+/// cannot be sent.
+async fn ask(
+    state: &AppState,
+    provider: &ProviderConfig,
+    account: &Account,
+) -> Option<(Says, Probed)> {
+    let headers: &[Option<KeyHeader>] = match provider.auth {
+        AuthStyle::Mirror => &[
+            Some(KeyHeader::Bearer),
+            Some(KeyHeader::XApiKey),
+            Some(KeyHeader::XGoogApiKey),
+        ],
+        _ => &[None],
+    };
+    let mut asked: Option<(Says, Probed)> = None;
+    for used in headers {
+        let probed = probe(state, provider, account, *used).await.ok()?;
+        let says = Says::of(probed.status);
+        asked = Some(match asked {
+            None => (says, probed),
+            // With what was taken first: a change in between then shows.
+            Some((before, first)) => (before.and(says), first),
+        });
+        if says == Says::Works {
+            break;
+        }
+    }
+    asked
+}
+
+/// Whether another account has served since the doubt began. If none has, the
+/// provider may be refusing everybody, and with no other account a caller is
+/// better served by the provider's own reply.
+async fn another_works(
+    state: &AppState,
+    provider: &ProviderConfig,
+    account_id: i64,
+    doubt: &Doubt,
+) -> Result<bool, StoreError> {
+    let accounts = enabled(state, provider).await?;
+    let mut others = accounts.iter().filter(|one| one.id != account_id);
+    Ok(others.any(|one| state.pool.answered_since(one.id, doubt.since)))
+}
+
+async fn enabled(state: &AppState, provider: &ProviderConfig) -> Result<Vec<Account>, StoreError> {
+    let mut accounts = state.store.list_accounts(Some(&provider.id)).await?;
+    accounts.retain(|account| account.enabled);
+    Ok(accounts)
+}
+
+#[cfg(test)]
+mod tests;

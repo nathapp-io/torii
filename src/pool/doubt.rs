@@ -79,6 +79,11 @@ impl Pool {
         Some(*doubt)
     }
 
+    /// What there is against the key now.
+    pub fn doubt(&self, account_id: i64) -> Option<Doubt> {
+        self.cooling().get(&account_id)?.doubt
+    }
+
     /// Has other accounts go first for a while.
     pub fn rest_refused(&self, taken: Taken) {
         let now = self.clock.now();

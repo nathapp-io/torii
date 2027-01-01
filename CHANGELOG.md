@@ -80,6 +80,11 @@
 - A rest for a spent quota lasts as long as the provider asks: a later `retry-after`
   prolongs it, a 429 during the short rest after an error is no longer lost, and a
   success of a request that was sent before the 429 does not end it.
+- `disable_revoked = true` on a provider with a `test_path` takes an account out of use
+  once its key is refused. torii checks the key with requests of its own, as a caller's
+  request may be at fault. Three refusals with 401 disable the account if another one
+  works, three with 403 have it rest, and the alerts tell of both. An older version does
+  not start with the setting in the config.
 
 ## 0.2.0 - 2026-12-30
 

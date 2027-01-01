@@ -199,3 +199,26 @@ async fn an_account_that_is_deleted_or_disabled_does_not_work_again() {
 
     assert!(told.over(90).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_key_refused_with_403_is_told() {
+    let mut told = Told::new().await;
+    for name in ["one", "two"] {
+        told.gateway.account("prov", name, "secret").await;
+    }
+    let pool = told.gateway.pool.clone();
+    for _ in 0..2 {
+        pool.key_refused(pool.taken(1), false);
+        assert!(told.over(5).await.is_empty());
+    }
+
+    pool.key_refused(pool.taken(1), false);
+    pool.rest_refused(pool.taken(1));
+
+    let text = "Account one of prov is not working. Resting until 08:15 UTC, the provider refused \
+                its key.";
+    assert_eq!(told.texts().await, [text]);
+    assert!(told.over(4).await.is_empty());
+    told.serve(1);
+    assert_eq!(told.texts().await, ["Account one of prov works again."]);
+}

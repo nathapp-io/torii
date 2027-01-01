@@ -40,6 +40,8 @@ pub(crate) struct Probed {
     pub sent_in: String,
     /// The account as it was before its secret was read.
     pub taken: Taken,
+    /// The secret, as it is stored.
+    pub sealed: Vec<u8>,
 }
 
 /// Changes nothing. `used` is the header for a provider that mirrors the
@@ -89,6 +91,7 @@ pub(crate) async fn probe(
         latency: sent.elapsed(),
         sent_in,
         taken,
+        sealed,
     })
 }
 

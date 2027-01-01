@@ -28,6 +28,7 @@ mod publish;
 pub mod refusals;
 pub mod reset;
 pub mod retention;
+mod revoked;
 pub mod rotate;
 pub mod sealer;
 pub mod secret;

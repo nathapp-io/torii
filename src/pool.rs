@@ -85,7 +85,7 @@ fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
 
 /// Cooling state lives in memory. Session bindings live in the database on
 /// PostgreSQL, where every instance sees them, and in memory on SQLite. No
-/// reply from a provider disables an account.
+/// reply to a caller disables an account; see `revoked` for what can.
 pub struct Pool {
     store: Store,
     clock: Arc<dyn Clock>,
