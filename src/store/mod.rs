@@ -16,6 +16,7 @@ mod refusals;
 mod reports;
 mod requests;
 mod reset;
+mod rotate;
 mod sessions;
 mod sqlite;
 mod uncounted;
@@ -37,7 +38,7 @@ pub(crate) use refusals::RefusalRow;
 pub use requests::{RequestFilter, RequestOf, RequestRow};
 pub use reset::{Cleared, Reset};
 pub(crate) use sessions::{LIFETIME, REFRESH, SharedSessions};
-pub(crate) use sqlite::{copy_database, is_sound};
+pub(crate) use sqlite::{check_value, copy_database, is_sound};
 pub use uncounted::Uncounted;
 #[cfg(test)]
 pub(crate) use {
@@ -129,6 +130,8 @@ pub enum StoreError {
          the new key"
     )]
     MasterKeyChanged,
+    #[error("the secret of account {0} cannot be opened")]
+    SecretUnopened(i64),
     #[error("a copy can be made of a SQLite database only")]
     NoCopy,
     #[error("cannot write the copy: {0}")]

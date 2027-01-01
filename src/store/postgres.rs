@@ -14,6 +14,7 @@ mod refreshes;
 mod refusals;
 mod requests;
 mod reset;
+mod rotate;
 mod schema;
 mod sessions;
 mod target;

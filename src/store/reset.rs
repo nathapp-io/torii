@@ -25,6 +25,10 @@ pub struct Reset {
 pub(super) struct Judged(Option<Vec<u8>>);
 
 impl Judged {
+    pub(super) fn by(check: &[u8]) -> Judged {
+        Judged(Some(check.to_vec()))
+    }
+
     /// Refuses the reset if the value has changed since. `stored` is read in
     /// the transaction that writes.
     pub(super) fn still(&self, stored: Option<String>) -> Result<(), StoreError> {
@@ -50,7 +54,7 @@ impl Store {
         sealed: &[u8],
         judged: Option<&[u8]>,
         reason: &str,
-        opens: impl Fn(&[u8]) -> bool + Send + 'static,
+        opens: impl Fn(&Account, &[u8]) -> bool + Send + 'static,
     ) -> Result<Reset, StoreError> {
         let (text, judged) = (STANDARD.encode(sealed), Judged(judged.map(<[u8]>::to_vec)));
         match &*self.backend {

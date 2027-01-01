@@ -332,6 +332,9 @@ if you need to roll back. Without ever setting one, this upgrade leaves the
 database compatible
 with the preceding version (subject to the other restrictions here).
 
+After `torii master-key rotate`, no version from before that command starts on the
+database (see [Changing the key](#changing-the-key)).
+
 A version from before this one does not know that an account is deleted and,
 unless one of these has ever been set, starts on the database all the same. It lists
 a deleted account as a disabled one without a secret, under its name followed
@@ -792,7 +795,8 @@ named by `TORII_MASTER_KEY_FILE`, or else from `master.key` in the home.
 - A file named by the variable must exist; torii never creates it.
 - On SQLite, a missing `master.key` is made at start while there are no
   accounts. On PostgreSQL torii never makes one.
-- `torii master-key new` prints a new key and stores nothing.
+- `torii master-key new` prints a new key and stores nothing. To change the key of a
+  database, see [Changing the key](#changing-the-key).
 - The file holds either the 32 bytes themselves or their standard base64, with
   padding, as that command prints it.
 - It must be a file (a link to one is followed) that others cannot access and
@@ -816,6 +820,45 @@ A database from before it remembered its key may hold accounts that the key at
 hand opens none of. torii then starts, with a warning, and refuses
 `torii account add` and `torii account replace`: put the right key back and
 restart.
+
+### Changing the key
+
+`torii master-key rotate` gives the database a new key and keeps every account with
+its secret. Nothing else is asked of you: no secret has to be entered again.
+
+It changes the key only. If the old key may have been seen **together with** the
+database or a copy of it, the accounts' secrets may have been too: replace those at
+the providers as well.
+
+1. Stop torii; with PostgreSQL, every instance, and then copy the database as in
+   step 2 of [A lost key](#a-lost-key), as torii makes no copy of it. An instance
+   left running can no longer open the secrets, and would lose a sign-in that it
+   renews.
+2. Run `torii master-key rotate`, with the same `TORII_` variables as `serve`.
+3. Keep a copy of the new key on another machine. Keep the old one too, for as long
+   as you keep backups from before: they open only with it.
+4. Start torii again. With PostgreSQL, give every other instance the new key first.
+
+If one secret does not open, nothing is changed, and the accounts are named. Else
+everything is sealed anew in one step. In the home, the old key stays as
+`master.key.before-rotate-<seconds>`, and on SQLite the database from before as
+`gateway.db.before-rotate-<seconds>`. To go back to them, stop torii, put both back
+under their own names, and remove `gateway.db-wal` and `gateway.db-shm`; what was
+changed since is lost.
+
+If the command is cut off, start torii or run it again: the new key waits as
+`master.key.new` until the database has it, and either puts it in its place.
+
+Where `TORII_MASTER_KEY_FILE` names the key, torii only reads your files. Make the
+new one with `torii master-key new`, give its path with `--new-key-file`, and have
+the variable name it before you start torii again. So too when `master.key` is a
+link.
+
+**Each secret is tied to its account** from the first rotation on. Before, whoever
+could write to the database, without having the key, could copy one account's
+secret into the row of another, and torii would send it to that other provider. Now
+it does not open there. A version of torii from before this command does not start
+on such a database.
 
 ### A lost key
 
@@ -887,9 +930,9 @@ pg_restore --host=db.example.test --username=torii --dbname=torii_before_reset \
 Then put its name in place of the database's in the address torii is given, put
 the old key back, and start torii.
 
-Files in the home named `.master.key.tmp-…` or `.gateway.db.before-reset-…tmp-…`
-are what a process killed while writing a key or a copy left behind; the next
-start or reset removes them.
+Files in the home with `.tmp-` in their name, such as `.master.key.tmp-…` or
+`.gateway.db.before-reset-…tmp-…`, are what a process killed while writing a key or
+a copy left behind; the next start, rotation or reset removes them.
 
 ## Config reference
 

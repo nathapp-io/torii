@@ -25,6 +25,14 @@ impl AccountKind {
         }
     }
 
+    /// The name a backend stores it as.
+    pub(crate) fn stored(self) -> &'static str {
+        match self {
+            AccountKind::ApiKey => API_KEY_KIND,
+            AccountKind::ChatGpt => CHATGPT_KIND,
+        }
+    }
+
     /// How an operator gives an account of this kind a secret.
     pub fn without_secret(self) -> &'static str {
         match self {

@@ -25,6 +25,8 @@ mod publish;
 pub mod refusals;
 pub mod reset;
 pub mod retention;
+pub mod rotate;
+pub mod sealer;
 pub mod secret;
 mod server;
 mod setup;
@@ -68,10 +70,10 @@ pub use live::Gateway;
 use live::Live;
 use paths::Home;
 use pool::{Pool, SETTLE_WAIT};
-use secret::MasterKey;
+use sealer::Sealer;
 use server::turned_true;
 pub use setup::{Setup, SetupError, log_file as log_file_named};
-use store::{PgTarget, Store, StoreError};
+use store::{Account, PgTarget, Store, StoreError};
 
 /// The release, and the commit of the build where it is known.
 pub const VERSION: &str = env!("TORII_VERSION");
@@ -93,7 +95,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub arrival: live::Arrival,
     pub store: Store,
-    pub master: Arc<MasterKey>,
+    pub master: Arc<Sealer>,
     /// The database's check value as `master` opened it at start; `None` when
     /// there was none. A secret is stored only while it is still the same.
     pub master_check: Option<Arc<[u8]>>,
@@ -112,9 +114,9 @@ pub struct AppState {
 impl AppState {
     /// Whether the master key opens the account's stored secret; `None` when
     /// the account has none.
-    pub(crate) async fn secret_opens(&self, account_id: i64) -> Result<Option<bool>, StoreError> {
-        let sealed = self.store.account_secret(account_id).await?;
-        Ok((!sealed.is_empty()).then(|| self.master.open(&sealed).is_ok()))
+    pub(crate) async fn secret_opens(&self, account: &Account) -> Result<Option<bool>, StoreError> {
+        let sealed = self.store.account_secret(account.id).await?;
+        Ok((!sealed.is_empty()).then(|| self.master.open(account, &sealed).is_ok()))
     }
 }
 

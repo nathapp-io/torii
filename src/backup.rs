@@ -10,9 +10,10 @@ use anyhow::{Context, bail};
 
 use crate::Setup;
 use crate::calendar::rfc3339;
+use crate::sealer::Sealer;
 use crate::secret::MasterKey;
 use crate::shared::{OTHERS_WRITE, open_above};
-use crate::store::{copy_database, is_sound};
+use crate::store::{check_value, copy_database, is_sound};
 
 const DATABASE: &str = "gateway.db";
 const CONFIG: &str = "config.toml";
@@ -150,8 +151,18 @@ fn fill(setup: &Setup, work: &Path, options: Options) -> anyhow::Result<bool> {
             .clone()
             .unwrap_or_else(|| setup.home.master_key());
         // Read as `serve` does, so that what is copied is a key.
+        let copied = work.join(MASTER_KEY);
         MasterKey::load(&key).context("cannot copy the master key")?;
-        copy_file(&key, &work.join(MASTER_KEY)).context("cannot copy the master key")?;
+        copy_file(&key, &copied).context("cannot copy the master key")?;
+        // A rotation may have come between the two, or been cut off.
+        let check = check_value(&copy).context("cannot read the copy of the database")?;
+        let key = MasterKey::load(&copied).context("cannot copy the master key")?;
+        if check.is_some_and(|check| Sealer::of_database(key, &check).is_err()) {
+            bail!(
+                "the master key is not the one of the database, so the backup was not kept; start \
+                 torii, which says more, and try again"
+            );
+        }
     }
     sync(work)?;
     Ok(has_config)

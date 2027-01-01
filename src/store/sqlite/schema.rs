@@ -122,7 +122,13 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
         count  INTEGER NOT NULL,
         PRIMARY KEY (hour, key_id, reason)
     );",
+    // 10: changes no table. From this step on a version knows secrets that are
+    // tied to their accounts; the mark is raised to it when they first are.
+    "",
 ];
+
+/// The step from which a version knows secrets tied to their accounts.
+pub(super) const TIED_STEP: i64 = 10;
 
 /// The step that added the expiry of a key and the caps of its own.
 pub(super) const TIMES_STEP: i64 = 9;
@@ -159,18 +165,21 @@ fn usable_by_this_build(conn: &Connection) -> Result<bool, StoreError> {
     if !marked {
         return Ok(false);
     }
-    let oldest = conn
-        .query_row(
-            "SELECT value FROM meta WHERE name = 'oldest_compatible'",
-            [],
-            |row| {
-                let text = row.get_ref(0)?.as_str().ok();
-                Ok(text.and_then(|text| text.parse::<usize>().ok()))
-            },
-        )
-        .optional()?
-        .flatten();
-    Ok(oldest.is_some_and(|oldest| oldest <= MIGRATIONS.len()))
+    let known = MIGRATIONS.len() as i64;
+    Ok(oldest_compatible(conn)?.is_some_and(|oldest| (0..=known).contains(&oldest)))
+}
+
+/// The mark, if it is there and can be read.
+pub(super) fn oldest_compatible(conn: &Connection) -> Result<Option<i64>, StoreError> {
+    let found = conn.query_row(
+        "SELECT value FROM meta WHERE name = 'oldest_compatible'",
+        [],
+        |row| {
+            let text = row.get_ref(0)?.as_str().ok();
+            Ok(text.and_then(|text| text.parse().ok()))
+        },
+    );
+    Ok(found.optional()?.flatten())
 }
 
 /// Raises the mark to `step`, the one that added a setting which an older

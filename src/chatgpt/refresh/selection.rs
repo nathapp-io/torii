@@ -21,7 +21,7 @@ pub(crate) async fn tokens_for(
 ) -> Result<Pick, StoreError> {
     let mut rejudged = 0;
     loop {
-        let Ok(secret) = state.master.open(&sealed) else {
+        let Ok(secret) = state.master.open(account, &sealed) else {
             tracing::error!(
                 account_id = account.id,
                 reason = UNOPENED_SECRET,
@@ -69,7 +69,7 @@ pub(crate) async fn tokens_for(
         let outcome = if held {
             Outcome::FailedForNow
         } else {
-            refresh(state, account.id, &sealed, tokens.clone()).await
+            refresh(state, account, &sealed, tokens.clone()).await
         };
         // What is stored wins, whatever the refresh did: a new sign-in too.
         let selected = state.pool.taken(account.id);
@@ -87,14 +87,14 @@ pub(crate) async fn tokens_for(
         if stored != sealed || outcome == Outcome::Over {
             rejudged += 1;
             if rejudged > MAX_REJUDGED {
-                return Ok(failed_for_now(state, account.id, stored, selected));
+                return Ok(failed_for_now(state, account, stored, selected));
             }
             sealed = stored;
             taken = selected;
             continue;
         }
         if outcome == Outcome::FailedForNow {
-            return Ok(failed_for_now(state, account.id, stored, selected));
+            return Ok(failed_for_now(state, account, stored, selected));
         }
         // Ended: the account is disabled, and the next one is tried.
         return Ok(Pick::Next);
@@ -103,13 +103,13 @@ pub(crate) async fn tokens_for(
 
 /// Tokens that have not expired are used as they are; expired ones rest the
 /// account.
-fn failed_for_now(state: &AppState, id: i64, sealed: Vec<u8>, taken: Taken) -> Pick {
-    if state.chatgpt.refreshes.locally_ended(id, &sealed) {
+fn failed_for_now(state: &AppState, account: &Account, sealed: Vec<u8>, taken: Taken) -> Pick {
+    if state.chatgpt.refreshes.locally_ended(account.id, &sealed) {
         return Pick::Next;
     }
     let tokens = state
         .master
-        .open(&sealed)
+        .open(account, &sealed)
         .ok()
         .and_then(|secret| ChatGptTokens::from_json(&secret));
     match tokens {

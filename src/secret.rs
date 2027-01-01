@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
-use chacha20poly1305::aead::Aead;
+use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
@@ -83,13 +83,18 @@ impl MasterKey {
     /// Writes a random key to `path`, which must not exist yet.
     pub(crate) fn create_new(path: &Path) -> Result<MasterKey, SecretError> {
         let key = MasterKey::generate();
-        publish::new_file(path, |_, file| file.write_all(&key.0[..])).map_err(|source| {
+        key.write_to(path)?;
+        Ok(key)
+    }
+
+    /// Writes the key to `path`, which must not exist yet.
+    pub(crate) fn write_to(&self, path: &Path) -> Result<(), SecretError> {
+        publish::new_file(path, |_, file| file.write_all(&self.0[..])).map_err(|source| {
             SecretError::Io {
                 path: path.to_path_buf(),
                 cause: source,
             }
-        })?;
-        Ok(key)
+        })
     }
 
     /// Reads the key at `path`: a file of exactly 32 bytes is a raw key, and
@@ -146,6 +151,10 @@ impl MasterKey {
         }
     }
 
+    pub(crate) fn is(&self, other: &MasterKey) -> bool {
+        self.0[..] == other.0[..]
+    }
+
     pub fn generate() -> MasterKey {
         let mut key = MasterKey(Box::default());
         rand::fill(&mut key.0[..]);
@@ -157,10 +166,19 @@ impl MasterKey {
         STANDARD.encode(&self.0[..])
     }
 
-    /// Returns a random nonce followed by the ciphertext.
     pub fn seal(&self, plain: &[u8]) -> Vec<u8> {
+        self.seal_for(b"", plain)
+    }
+
+    /// Returns a random nonce followed by the ciphertext, which opens only with
+    /// the same `owner`. An empty one is as none.
+    pub(crate) fn seal_for(&self, owner: &[u8], plain: &[u8]) -> Vec<u8> {
         let nonce: [u8; NONCE_LEN] = rand::random();
-        match self.cipher().encrypt(&XNonce::from(nonce), plain) {
+        let payload = Payload {
+            msg: plain,
+            aad: owner,
+        };
+        match self.cipher().encrypt(&XNonce::from(nonce), payload) {
             Ok(ciphertext) => [nonce.as_slice(), &ciphertext].concat(),
             // Only reachable past the cipher's 256 GiB message limit. The empty
             // result is rejected by `open`.
@@ -170,11 +188,25 @@ impl MasterKey {
 
     /// What was sealed. It is wiped when dropped.
     pub fn open(&self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+        self.open_for(b"", sealed)
+    }
+
+    pub(crate) fn open_for(
+        &self,
+        owner: &[u8],
+        sealed: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, SecretError> {
         let (nonce, ciphertext) = sealed
             .split_first_chunk::<NONCE_LEN>()
             .ok_or(SecretError::Unsealable)?;
         self.cipher()
-            .decrypt(&XNonce::from(*nonce), ciphertext)
+            .decrypt(
+                &XNonce::from(*nonce),
+                Payload {
+                    msg: ciphertext,
+                    aad: owner,
+                },
+            )
             .map(Zeroizing::new)
             .map_err(|_| SecretError::Unsealable)
     }

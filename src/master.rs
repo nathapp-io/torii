@@ -8,15 +8,15 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use crate::paths::Home;
+use crate::sealer::Sealer;
 use crate::secret::{MasterKey, SHORTEST_SEALED, SecretError};
 use crate::store::Store;
 
-/// What is sealed and stored for a later start to open.
-const MASTER_CHECK: &[u8] = b"torii master key check";
+pub(crate) mod handover;
 
 /// What the gateway runs with from its start on.
 pub(crate) struct AtStart {
-    pub key: MasterKey,
+    pub key: Sealer,
     /// The stored check value the key opened; `None` when there was none.
     pub check: Option<Vec<u8>>,
 }
@@ -33,11 +33,10 @@ pub(crate) async fn at_start(
         Some(path) => (named_key(&path)?, path),
         None => {
             let path = home.master_key();
-            (in_home(&path, store, shared).await?, path)
+            (in_home(home, &path, store, shared).await?, path)
         }
     };
-    let check = check(&key, &path, store, shared).await?;
-    Ok(AtStart { key, check })
+    check(key, &path, home, store, shared).await
 }
 
 /// The key in the file `TORII_MASTER_KEY_FILE` names, which is not made.
@@ -52,12 +51,17 @@ fn named_key(path: &Path) -> anyhow::Result<MasterKey> {
 
 /// The key in the home. A new one is made only on SQLite and only while there
 /// are no accounts: it could not open the secrets of those there are.
-async fn in_home(path: &Path, store: &Store, shared: bool) -> anyhow::Result<MasterKey> {
+async fn in_home(
+    home: &Home,
+    path: &Path,
+    store: &Store,
+    shared: bool,
+) -> anyhow::Result<MasterKey> {
     let present = path
         .try_exists()
         .with_context(|| format!("cannot look for {}", path.display()))?;
     if present {
-        return Ok(MasterKey::load(path)?);
+        return settled(home, MasterKey::load(path)?, store).await;
     }
     if shared {
         return Err(none_for_postgresql(path));
@@ -70,6 +74,36 @@ async fn in_home(path: &Path, store: &Store, shared: bool) -> anyhow::Result<Mas
         );
     }
     Ok(MasterKey::load_or_create(path)?)
+}
+
+/// `key`, or the one that a rotation which was cut off has given the database
+/// and not put in its place yet; then this does so.
+async fn settled(home: &Home, key: MasterKey, store: &Store) -> anyhow::Result<MasterKey> {
+    if !handover::is_waiting(home)? {
+        return Ok(key);
+    }
+    let Some(check) = store.master_check().await? else {
+        return Ok(key);
+    };
+    let key = match Sealer::of_database(key, &check) {
+        Ok(right) => {
+            tracing::warn!(
+                file = handover::NEXT,
+                "a rotation of the master key was cut off before it changed anything; run \
+                 `torii master-key rotate` again, or remove that file from the home"
+            );
+            return Ok(right.into_key());
+        }
+        Err(key) => key,
+    };
+    let Ok(new) = Sealer::of_database(MasterKey::load(&handover::next(home))?, &check) else {
+        // Which is refused with what is known about it.
+        return Ok(key);
+    };
+    handover::keep(home, &key)?;
+    handover::take_over(home)?;
+    tracing::info!("finished a rotation of the master key that was cut off");
+    Ok(new.into_key())
 }
 
 fn none_for_postgresql(path: &Path) -> anyhow::Error {
@@ -118,54 +152,62 @@ pub(crate) fn for_reset(
     Ok((path, key))
 }
 
-/// A check value for `key`, to be stored.
-pub(crate) fn check_value(key: &MasterKey) -> Vec<u8> {
-    key.seal(MASTER_CHECK)
-}
-
 /// Refuses a key that is not the database's, and stores the check value where
-/// there is none. Says how many accounts the key does not open, and returns the
-/// check value it does open.
+/// there is none. Says how many accounts the key does not open.
 async fn check(
-    key: &MasterKey,
+    key: MasterKey,
     path: &Path,
+    home: &Home,
     store: &Store,
     shared: bool,
-) -> anyhow::Result<Option<Vec<u8>>> {
+) -> anyhow::Result<AtStart> {
     // Read before the check value: an instance stores that before it adds an
     // account, so one that is seen here has its check value seen below.
     let accounts = store.list_accounts(None).await?;
+    let found = store.master_check().await?;
+    let key = match &found {
+        Some(check) => Sealer::of_database(key, check),
+        None => Err(key),
+    };
+    // Where no check value says how the secrets are sealed, the schema does.
+    let (key, right) = match key {
+        Ok(key) => (key, true),
+        Err(key) => (Sealer::new(key, store.secrets_tied().await?), false),
+    };
     // An account may have no secret, which says nothing about the key.
     let (mut secrets, mut unreadable) = (0, 0);
     for account in &accounts {
         let sealed = store.account_secret(account.id).await?;
         if !sealed.is_empty() {
             secrets += 1;
-            unreadable += usize::from(key.open(&sealed).is_err());
+            unreadable += usize::from(key.open(account, &sealed).is_err());
         }
     }
-    let opens = |sealed: &[u8]| key.open(sealed).is_ok_and(|plain| *plain == MASTER_CHECK);
-    let stored = match store.master_check().await? {
-        Some(other) if !opens(&other) && !shared && accounts.is_empty() => {
-            store.replace_master_check(&key.seal(MASTER_CHECK)).await?;
+    let stored = match found {
+        Some(_) if !right && !shared && accounts.is_empty() => {
+            store.replace_master_check(&key.check_value()).await?;
             store.master_check().await?
         }
         None if secrets == 0 || unreadable < secrets => {
-            Some(store.keep_master_check(&key.seal(MASTER_CHECK)).await?)
+            Some(store.keep_master_check(&key.check_value()).await?)
         }
         found => found,
     };
     // What is stored decides: another instance may have stored it just now.
-    if let Some(stored) = stored.as_deref().filter(|stored| !opens(stored)) {
+    if let Some(stored) = stored.as_deref().filter(|stored| !key.opens(stored)) {
         if stored.len() < SHORTEST_SEALED {
             anyhow::bail!(
                 "the master key check value stored in this database is damaged; restore the \
                  database from a copy"
             );
         }
+        let kept = match handover::kept_for(home, stored) {
+            Some(kept) => format!("the key in {} is; ", kept.display()),
+            None => String::new(),
+        };
         anyhow::bail!(
-            "the master key is not the one this database was set up with (read from {}); if that \
-             key is lost, see torii master-key reset",
+            "the master key is not the one this database was set up with (read from {}); \
+             {kept}if that key is lost, see torii master-key reset",
             path.display()
         );
     }
@@ -175,5 +217,5 @@ async fn check(
             "some stored secrets could not be opened"
         );
     }
-    Ok(stored)
+    Ok(AtStart { key, check: stored })
 }

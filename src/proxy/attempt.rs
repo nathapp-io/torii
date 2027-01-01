@@ -118,7 +118,7 @@ async fn credentialed(
         );
         return Ok(None);
     }
-    let Ok(secret) = state.master.open(&sealed) else {
+    let Ok(secret) = state.master.open(account, &sealed) else {
         tracing::error!(
             account_id = account.id,
             reason = UNOPENED_SECRET,

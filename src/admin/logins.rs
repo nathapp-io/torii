@@ -18,6 +18,7 @@ use crate::chatgpt::browser::Browser;
 use crate::chatgpt::issuer::{Authorized, Issuer, IssuerError, Poll};
 use crate::chatgpt::logins::{Finish, Found, Login, Way};
 use crate::config::AuthStyle;
+use crate::sealer::Owner;
 use crate::store::{AccountKind, StoreError};
 
 const UNKNOWN_PROVIDER: &str = "`provider` is not configured";
@@ -281,7 +282,12 @@ async fn store_tokens(
     finished(async move {
         // Held until the write has committed, even if the poll is dropped.
         let _turn = turn;
-        let sealed = state.master.seal(&tokens);
+        let owner = Owner {
+            kind: AccountKind::ChatGpt,
+            provider: &provider,
+            name: &name,
+        };
+        let sealed = state.master.seal(owner, &tokens);
         let existing = state
             .store
             .list_accounts(Some(&provider))

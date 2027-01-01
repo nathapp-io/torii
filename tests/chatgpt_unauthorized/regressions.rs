@@ -61,9 +61,11 @@ async fn refused_replacement_is_not_retried_or_used_by_a_peer_after_claim_expiry
                 write: Duration::from_secs(2),
             });
     }
-    let id = state.store.list_accounts(None).await.unwrap()[0].id;
+    let account = state.store.list_accounts(None).await.unwrap().remove(0);
+    let id = account.id;
     let sealed = state.store.account_secret(id).await.unwrap();
-    let tokens = ChatGptTokens::from_json(&state.master.open(&sealed).unwrap()).unwrap();
+    let opened = state.master.open(&account, &sealed).unwrap();
+    let tokens = ChatGptTokens::from_json(&opened).unwrap();
     s.gateway.db.execute(
         "CREATE TRIGGER no_marker BEFORE INSERT ON refresh_claims WHEN NEW.holder = 'ended'
          BEGIN SELECT RAISE(ABORT, 'refused'); END;
@@ -78,7 +80,7 @@ async fn refused_replacement_is_not_retried_or_used_by_a_peer_after_claim_expiry
     s.issuer
         .enqueue(reply(400, json!({"error": "invalid_grant"})));
     assert_eq!(
-        refresh::refresh(state, id, &sealed, tokens).await,
+        refresh::refresh(state, &account, &sealed, tokens).await,
         refresh::Outcome::Ended
     );
     held.send(()).unwrap();

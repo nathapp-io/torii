@@ -12,6 +12,7 @@ use tokio::sync::{Notify, watch};
 use super::tokens::ChatGptTokens;
 use crate::AppState;
 use crate::pool::Taken;
+use crate::store::Account;
 
 /// Tokens with no more life than this are refreshed before they are used.
 const MIN_LIFE_SECS: i64 = 5 * 60;
@@ -235,7 +236,13 @@ pub(crate) use selection::{selected, tokens_for};
 /// Refreshes the account's tokens, or joins the refresh under way from the
 /// same secret. A refresh from another secret is waited for, and is `Over`.
 /// Joining, the hold after a failure and starting are one step under one lock.
-pub async fn refresh(state: &AppState, id: i64, from: &[u8], tokens: ChatGptTokens) -> Outcome {
+pub async fn refresh(
+    state: &AppState,
+    account: &Account,
+    from: &[u8],
+    tokens: ChatGptTokens,
+) -> Outcome {
+    let id = account.id;
     let refreshes = &state.chatgpt.refreshes;
     let (done, joined) = {
         let mut running = refreshes.running();
@@ -254,14 +261,14 @@ pub async fn refresh(state: &AppState, id: i64, from: &[u8], tokens: ChatGptToke
                         done: done.clone(),
                     },
                 );
-                let state = state.clone();
+                let (state, account) = (state.clone(), account.clone());
                 tokio::spawn(async move {
                     let mut guard = Forget {
                         refreshes: &state.chatgpt.refreshes,
                         id,
                         armed: true,
                     };
-                    let outcome = run(&state, id, &from, tokens).await;
+                    let outcome = run(&state, &account, &from, tokens).await;
                     // The hold is published before the entry goes, under the
                     // lock that decides who starts a refresh.
                     {

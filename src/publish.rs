@@ -8,8 +8,9 @@ use std::io::ErrorKind;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::master::handover::{KEPT, NEXT};
 use crate::paths::Home;
-use crate::reset::COPY_NAME;
+use crate::{reset, rotate};
 
 /// For its owner only.
 const MODE: u32 = 0o600;
@@ -122,7 +123,7 @@ fn write_in_place(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// So that the name of the file at `path` is on disk too.
-fn sync_directory(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> std::io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
@@ -179,9 +180,12 @@ fn is_leftover(name: &str, key: &Path) -> bool {
     if random.len() != 32 || !random.bytes().all(hex) {
         return false;
     }
-    let seconds = made.strip_prefix(COPY_NAME);
-    let copy = seconds.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-    copy || (!journal && key.file_name().is_some_and(|key| key == made))
+    let dated = |prefix| {
+        let seconds = made.strip_prefix(prefix);
+        seconds.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let is_key = || made == NEXT || dated(KEPT) || key.file_name().is_some_and(|key| key == made);
+    dated(reset::COPY_NAME) || dated(rotate::COPY_NAME) || (!journal && is_key())
 }
 
 /// The steps a test can have fail, as a file system does that cannot do them.

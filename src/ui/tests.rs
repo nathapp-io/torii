@@ -56,7 +56,7 @@ impl Pages {
             arrival: Default::default(),
             pool: Arc::new(Pool::new(store.clone(), clock.clone())),
             store,
-            master: Arc::new(master.unwrap()),
+            master: Arc::new(crate::sealer::Sealer::new(master.unwrap(), false)),
             master_check: None,
             clock: clock.clone(),
             http: http_client().unwrap(),

@@ -5,7 +5,9 @@ use crate::auth::KeyHeader;
 use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
 use crate::pool::Pool;
+use crate::sealer::{Owner, Sealer};
 use crate::secret::MasterKey;
+use crate::store::AccountKind;
 use crate::testdb::TestDb;
 
 async fn setup() -> (TestDb, AppState, Account, Vec<u8>) {
@@ -15,7 +17,12 @@ async fn setup() -> (TestDb, AppState, Account, Vec<u8>) {
     let config =
         Config::parse("[providers.codex]\nbase_url = 'http://127.0.0.1:1'\nauth = 'chatgpt'")
             .unwrap();
-    let master = Arc::new(MasterKey::generate());
+    let master = Arc::new(Sealer::new(MasterKey::generate(), true));
+    let owner = Owner {
+        kind: AccountKind::ChatGpt,
+        provider: "codex",
+        name: "one",
+    };
     let now = seconds(clock.now());
     let tokens = ChatGptTokens {
         access_token: "replacement".into(),
@@ -24,7 +31,7 @@ async fn setup() -> (TestDb, AppState, Account, Vec<u8>) {
         expires_at: now + 3600,
         obtained_at: now,
     };
-    let sealed = master.seal(&tokens.to_json());
+    let sealed = master.seal(owner, &tokens.to_json());
     let account = store
         .sign_in_account("codex", "one", &sealed, None)
         .await
@@ -103,9 +110,10 @@ async fn a_locally_refused_replacement_cannot_supply_retry_headers_without_a_sha
 #[tokio::test]
 async fn fresh_tokens_are_checked_against_the_exact_current_secret() {
     let (_db, state, account, current) = setup().await;
-    let mut old = ChatGptTokens::from_json(&state.master.open(&current).unwrap()).unwrap();
+    let mut old =
+        ChatGptTokens::from_json(&state.master.open(&account, &current).unwrap()).unwrap();
     old.access_token = "stale".into();
-    let stale = state.master.seal(&old.to_json());
+    let stale = state.master.seal(&account, &old.to_json());
     let provider = &state.config.providers["codex"];
     let pick = refresh::tokens_for(
         &state,
