@@ -6,6 +6,8 @@ mod common;
 mod doubtful;
 #[path = "revoked/faults.rs"]
 mod faults;
+#[path = "revoked/meanwhile.rs"]
+mod meanwhile;
 #[path = "revoked/mirrored.rs"]
 mod mirrored;
 

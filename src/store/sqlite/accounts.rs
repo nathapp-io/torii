@@ -162,20 +162,21 @@ impl Sqlite {
         .await
     }
 
-    pub(in crate::store) async fn disable_account_holding(
+    pub(in crate::store) async fn disable_holding(
         &self,
         id: i64,
         sealed: &[u8],
         reason: &str,
-    ) -> Result<(), StoreError> {
+        only_enabled: bool,
+    ) -> Result<bool, StoreError> {
         let (sealed, reason) = (sealed.to_vec(), reason.to_string());
         self.run(move |conn| {
-            conn.execute(
+            let changed = conn.execute(
                 "UPDATE accounts SET enabled = 0, disabled_reason = ?3
-                 WHERE id = ?1 AND secret = ?2",
-                params![id, sealed, reason],
+                 WHERE id = ?1 AND secret = ?2 AND (enabled = 1 OR NOT ?4)",
+                params![id, sealed, reason, only_enabled],
             )?;
-            Ok(())
+            Ok(changed > 0)
         })
         .await
     }

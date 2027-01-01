@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 use super::cooling::CoolingReason;
 use super::failures::Failures;
 use super::{Pool, Taken};
+use crate::store::Account;
 
 /// A key is checked no more often, whatever the callers send.
 pub const CHECK_EVERY: Duration = Duration::from_secs(300);
@@ -22,7 +23,7 @@ pub struct Doubt {
     /// When the first one was.
     pub since: SystemTime,
     pub refused: u32,
-    /// Those of them that were a 401.
+    /// The last ones in a row that were a 401.
     pub unauthorized: u32,
 }
 
@@ -95,7 +96,10 @@ impl Pool {
             unauthorized: 0,
         });
         doubt.refused = doubt.refused.saturating_add(1);
-        doubt.unauthorized = doubt.unauthorized.saturating_add(unauthorized.into());
+        doubt.unauthorized = match unauthorized {
+            true => doubt.unauthorized.saturating_add(1),
+            false => 0,
+        };
         let last = now;
         state.doubt = Some(Held { doubt, last, at });
         Some(doubt)
@@ -106,6 +110,17 @@ impl Pool {
         let cooling = self.cooling();
         let held = cooling.get(&account_id)?.doubt.as_ref()?;
         Some(held.doubt)
+    }
+
+    /// Drops what there is against accounts that are disabled: whoever enables
+    /// one wants it to start anew, and may do so through another instance.
+    pub(super) fn forget_disabled(&self, accounts: &[Account]) {
+        let mut cooling = self.cooling();
+        for account in accounts.iter().filter(|account| !account.enabled) {
+            if let Some(state) = cooling.get_mut(&account.id) {
+                state.doubt = None;
+            }
+        }
     }
 
     /// Has other accounts go first for a while.

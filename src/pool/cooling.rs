@@ -93,19 +93,18 @@ impl Cooling {
         self.strikes = self.strikes.saturating_add(1);
     }
 
-    /// Rests the account for a quota reply. While it rests already, the reply
-    /// counts only if it names a later end, which is the provider's own word,
-    /// or if the rest is the short one after an error.
+    /// Rests the account for a quota reply. While it rests for one already, the
+    /// reply counts only if it names a later end, which is the provider's own
+    /// word. A rest for something else becomes one for quota, and ends no sooner.
     pub(super) fn quota(&mut self, now: SystemTime, retry_after: Option<Duration>) {
-        let after_error = self.reason == Some(CoolingReason::Transient);
-        if self.is_cooling(now) && !after_error {
+        if self.is_cooling(now) && self.reason == Some(CoolingReason::Quota) {
             let until = retry_after.map(|wait| now + wait.min(MAX_COOLDOWN));
             if until <= self.until {
                 return;
             }
             self.until = until;
         } else {
-            // Of an error's rest only the end is kept, if it is later.
+            // Of the other rest only the end is kept, if it is later.
             let until = self.until;
             self.until = None;
             self.strike(now, retry_after, CoolingReason::Quota);

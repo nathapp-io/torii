@@ -1362,8 +1362,8 @@ disable_revoked = true
   account. The caller does not wait for it.
 - If the key works, a rest that the refusal began ends. An answer other than 2xx, 401
   and 403 says nothing.
-- After three refused checks with no good answer to a caller between them, all with 401,
-  the account is **disabled**, but only if another account of the provider has served a
+- After three checks in a row that were refused with 401, with no good answer to a caller
+  between them, the account is **disabled**, but only if another account of the provider has served a
   request meanwhile. So a fault at the provider that refuses everybody disables nobody,
   and a provider's only account stays in use.
 - A key that is refused with 403 may still be good for models, so its account is never
@@ -1387,8 +1387,8 @@ tries the key in each of the three it knows:
 So a check is up to seven requests, of at most 10 seconds each. Name the header in `auth` if
 you know it: then it is one.
 
-What the checks found is kept in memory, by each instance for itself. A restart forgets
-it, and so do 2 hours without another refused check and a change of `base_url`, `auth` or
+What the checks found is kept in memory, by each instance for itself. Disabling the account or a
+restart forgets it, and so do 2 hours without another refused check and a change of `base_url`, `auth` or
 `test_path`. A version from before this setting does not start with it in the config.
 
 ### Refreshing a ChatGPT sign-in

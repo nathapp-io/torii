@@ -162,9 +162,31 @@ impl Store {
         sealed: &[u8],
         reason: &str,
     ) -> Result<(), StoreError> {
+        self.disable_holding(id, sealed, reason, false).await?;
+        Ok(())
+    }
+
+    /// The same, but leaves one that is disabled already with its reason. False
+    /// when nothing changed.
+    pub async fn disable_enabled_account_holding(
+        &self,
+        id: i64,
+        sealed: &[u8],
+        reason: &str,
+    ) -> Result<bool, StoreError> {
+        self.disable_holding(id, sealed, reason, true).await
+    }
+
+    async fn disable_holding(
+        &self,
+        id: i64,
+        sealed: &[u8],
+        reason: &str,
+        only_enabled: bool,
+    ) -> Result<bool, StoreError> {
         match &*self.backend {
-            Backend::Sqlite(db) => db.disable_account_holding(id, sealed, reason).await,
-            Backend::Postgres(db) => db.disable_account_holding(id, sealed, reason).await,
+            Backend::Sqlite(db) => db.disable_holding(id, sealed, reason, only_enabled).await,
+            Backend::Postgres(db) => db.disable_holding(id, sealed, reason, only_enabled).await,
         }
     }
 

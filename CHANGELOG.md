@@ -82,7 +82,7 @@
   success of a request that was sent before the 429 does not end it.
 - `disable_revoked = true` on a provider with a `test_path` takes an account out of use
   once its key is refused. torii checks the key with requests of its own, as a caller's
-  request may be at fault. Three refusals with 401 disable the account if another one
+  request may be at fault. Three in a row with 401 disable the account if another one
   works, three with 403 have it rest, and the alerts tell of both. With `auth = "mirror"`
   it finds the header that the provider reads with a made-up key. An older version does
   not start with the setting in the config.

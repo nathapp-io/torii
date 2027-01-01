@@ -95,7 +95,7 @@ async fn judge(
         return Ok(());
     };
     let Probed { taken, sealed, .. } = probed;
-    if state.superseded(provider) {
+    if !still_asked_for(state, provider) {
         return Ok(());
     }
     let unauthorized = match says {
@@ -122,11 +122,21 @@ async fn judge(
     if !state.pool.unchanged(taken) {
         return Ok(());
     }
-    tracing::error!(account_id, reason = REFUSED_KEY, "disabling the account");
     let store = &state.store;
-    store
-        .disable_account_holding(account_id, &sealed, REFUSED_KEY)
-        .await
+    let disabled = store.disable_enabled_account_holding(account_id, &sealed, REFUSED_KEY);
+    // Not if the operator was faster, whose reason then stays.
+    if disabled.await? {
+        tracing::error!(account_id, reason = REFUSED_KEY, "disabled the account");
+        state.pool.clear(account_id);
+    }
+    Ok(())
+}
+
+/// Whether the config in use now would have the key checked in the same way.
+fn still_asked_for(state: &AppState, provider: &ProviderConfig) -> bool {
+    let config = state.config_now();
+    let now = config.providers.get(&provider.id);
+    now.is_some_and(|now| now.disable_revoked && place(now) == place(provider))
 }
 
 /// Where and how a check sends the key, as a number to compare.
