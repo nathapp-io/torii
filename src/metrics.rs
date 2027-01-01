@@ -10,17 +10,20 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
+use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use crate::AppState;
 use crate::attempts::Ended;
 use crate::refusals::Reason;
 use crate::server::{self, Bounds};
+use crate::ui::loopback_host;
+use crate::{AppState, Gateway};
 
 const FORMAT: &str = "text/plain; version=0.0.4; charset=utf-8";
 const BOUNDS: Bounds = Bounds {
@@ -30,26 +33,29 @@ const BOUNDS: Bounds = Bounds {
     unread: Duration::from_secs(30),
 };
 
+const LEFT: &str = "left";
+const CLASSES: [&str; 6] = ["1xx", "2xx", "3xx", "4xx", "5xx", LEFT];
+
 /// The requests that have ended, by provider and class of status.
 #[derive(Default)]
 pub struct Requests(Mutex<BTreeMap<(Option<String>, &'static str), u64>>);
 
 impl Requests {
-    /// `provider` is a configured one, or `None`.
-    pub(crate) fn ended(&self, provider: Option<&str>, status: u16) {
+    /// `provider` is a configured one, or `None`; `status` is `None` when the
+    /// caller left before there was one.
+    pub(crate) fn ended(&self, provider: Option<&str>, status: Option<u16>) {
         let class = match status {
-            crate::proxy::CALLER_GONE => "left",
-            100..200 => "1xx",
-            200..300 => "2xx",
-            300..400 => "3xx",
-            400..500 => "4xx",
-            _ => "5xx",
+            None => LEFT,
+            Some(100..200) => "1xx",
+            Some(200..300) => "2xx",
+            Some(300..400) => "3xx",
+            Some(400..500) => "4xx",
+            Some(_) => "5xx",
         };
         // Nothing that holds it can leave a count half changed.
         let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *counts
-            .entry((provider.map(str::to_string), class))
-            .or_default() += 1;
+        let of = (provider.map(str::to_string), class);
+        *counts.entry(of).or_default() += 1;
     }
 
     fn counts(&self) -> BTreeMap<(Option<String>, &'static str), u64> {
@@ -82,14 +88,26 @@ pub(crate) async fn open(listen: Option<SocketAddr>) -> Option<TcpListener> {
 /// Serves the port, if it is open, for as long as the callers' port is served.
 pub(crate) async fn serve(
     listener: Option<TcpListener>,
-    state: AppState,
+    gateway: Gateway,
     stopped: watch::Receiver<bool>,
     expired: watch::Receiver<bool>,
 ) {
     let Some(listener) = listener else {
         return;
     };
-    let app = Router::new().route("/metrics", get(page)).with_state(state);
+    // A port for this machine only has no business with another name: a page of
+    // another site could have made it lead here.
+    let alone = listener.local_addr().is_ok_and(|at| at.ip().is_loopback());
+    let guard = move |request: Request, next: Next| async move {
+        match alone && loopback_host(request.headers()).is_none() {
+            true => StatusCode::FORBIDDEN.into_response(),
+            false => next.run(request).await,
+        }
+    };
+    let app = Router::new()
+        .route("/metrics", get(page))
+        .layer(middleware::from_fn(guard))
+        .with_state(gateway);
     server::run(
         listener,
         move |_| app.clone(),
@@ -129,7 +147,13 @@ pub fn text(state: &AppState) -> String {
         "Requests that have ended, by the class of their status; `left` when the caller left \
          before there was one. No provider when none of that name is configured.",
     );
-    for ((provider, status), count) in state.requests.counts() {
+    // All from the start, as a collector sees no rise in what was not there.
+    let configured = state.config.providers.keys();
+    let mut counts: BTreeMap<_, u64> = configured
+        .flat_map(|id| CLASSES.map(|class| ((Some(id.clone()), class), 0)))
+        .collect();
+    counts.extend(state.requests.counts());
+    for ((provider, status), count) in counts {
         let provider = provider.unwrap_or_default();
         page.sample(name, &[("provider", &provider), ("status", status)], count);
     }

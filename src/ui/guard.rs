@@ -90,7 +90,7 @@ fn only(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
 
 /// The `Host`, if it names this machine. Any port is taken, for a tunnel. A
 /// foreign name that resolves to this machine is not one that does.
-fn loopback_host(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn loopback_host(headers: &HeaderMap) -> Option<&str> {
     only(headers, HOST).filter(|host| is_loopback(host))
 }
 

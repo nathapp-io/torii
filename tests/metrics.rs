@@ -182,6 +182,39 @@ async fn a_caller_that_left_has_a_class_of_its_own() {
     until(&gateway, left, 1.0).await;
 }
 
+/// Some APIs answer that themselves, and then nobody has left.
+#[tokio::test]
+async fn a_provider_that_answers_499_is_no_caller_that_left() {
+    let (upstream, gateway, key) = setup("").await;
+    upstream.enqueue(Canned::new(499, &[], vec![]));
+
+    assert_eq!(post(&gateway, &key, "/p/prov/v1/messages").await, 499);
+
+    let found = until(
+        &gateway,
+        "torii_requests_total{provider=\"prov\",status=\"4xx\"}",
+        1.0,
+    )
+    .await;
+    assert_eq!(
+        found["torii_requests_total{provider=\"prov\",status=\"left\"}"],
+        0.0
+    );
+}
+
+/// Else a collector would not see the first failure as a rise.
+#[tokio::test]
+async fn every_provider_has_every_class_from_the_start() {
+    let (_upstream, gateway, _) = setup("").await;
+
+    let found = read(&gateway);
+
+    for class in ["2xx", "4xx", "5xx", "left"] {
+        let name = format!("torii_requests_total{{provider=\"prov\",status=\"{class}\"}}");
+        assert_eq!(found.get(&name), Some(&0.0), "{name}");
+    }
+}
+
 /// The steps of a histogram hold all that is at most as long.
 #[tokio::test]
 async fn the_steps_add_up() {
@@ -283,6 +316,20 @@ async fn it_is_off_by_default() {
     let (_db, served) = serve(home.path(), "").await;
 
     assert_eq!(logged(&served, "metrics"), None);
+}
+
+/// A page of another site whose name was made to lead to this machine.
+#[tokio::test]
+async fn on_loopback_a_foreign_host_is_refused() {
+    let home = tempfile::TempDir::new().unwrap();
+    let (_db, served) = serve(home.path(), "[metrics]\nlisten = \"127.0.0.1:0\"\n").await;
+    let address = logged(&served, "metrics open").expect("no line about it");
+    let url = format!("http://{address}/metrics");
+
+    for (host, status) in [("attacker.example", 403), ("localhost:8062", 200)] {
+        let request = client().get(&url).header("host", host);
+        assert_eq!(request.send().await.unwrap().status(), status, "{host}");
+    }
 }
 
 /// As with the web UI: callers are more important.

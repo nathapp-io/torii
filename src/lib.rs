@@ -60,7 +60,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use axum::extract::{ConnectInfo, FromRef};
+use axum::extract::ConnectInfo;
 use axum::routing::{any, get};
 use axum::{Extension, Router};
 use tokio::net::TcpListener;
@@ -258,12 +258,7 @@ pub async fn serve_with(
             () = turned_true(rushed) => {}
         }
     };
-    let metrics = metrics::serve(
-        metrics,
-        AppState::from_ref(&gateway),
-        stopped.clone(),
-        expired.clone(),
-    );
+    let metrics = metrics::serve(metrics, gateway.clone(), stopped.clone(), expired.clone());
     let operator_app = admin::build_admin_app(gateway);
     let operator = server::run(
         admin_listener,

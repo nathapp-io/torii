@@ -44,7 +44,6 @@ use forward::{filter_response_headers, normalise_rest, upstream_url};
 use limit::{over_limit, too_many};
 pub use load::Load;
 use reach::reachable;
-pub(crate) use record::CALLER_GONE;
 use record::{Recorder, RequestLog};
 pub use slowdown::Slowdown;
 use stream::{Finished, tee_body};

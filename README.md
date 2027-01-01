@@ -1816,7 +1816,11 @@ of several instances to the collector. A scrape does not ask the database, and s
 answers while that is away. The labels are provider ids, account ids and words of
 torii's own: no account name, key, project, model or tag.
 
-On Kubernetes, add the port to the `ingress` of the NetworkPolicy in
+On a loopback address, only a request whose `Host` names this machine is answered, so
+that a page of another site cannot read it through your browser.
+
+On Kubernetes the collector is another pod: set `listen = "0.0.0.0:8062"` with
+`allow_non_loopback = true`, and add the port to the `ingress` of the NetworkPolicy in
 `deploy/kubernetes/torii.yaml`, from the collector only.
 
 ## Testing an account

@@ -18,6 +18,7 @@ use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{any, get, post};
 use serde::Deserialize;
 
+pub(crate) use guard::loopback_host;
 pub(crate) use port::Closing;
 pub use port::{UiPort, UiState};
 
