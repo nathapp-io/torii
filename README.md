@@ -1375,11 +1375,15 @@ disable_revoked = true
 `torii account enable <id>` with the old one.
 
 `test_path` must refuse a wrong key. If it accepts any, a revoked one is never noticed.
-With `auth = "mirror"` torii does not know which header the provider reads, and tries each
-of the three it knows before it takes a key as refused. What the checks found is kept in
-memory, by each instance for itself. A restart forgets it, and so do 2 hours without
-another refused check and a change of `base_url`, `auth` or `test_path`. A version from before this
-setting does not start with it in the config.
+With `auth = "mirror"` torii does not know which header the provider reads, and tries the
+key in each of the three it knows until it works. Where it gets a good answer torii sends
+a made-up key (`torii-made-up-key`) in the same header: if that gets one too, the provider
+does not look there, and the answer says nothing. So a check is up to six requests. Name
+the header in `auth` if you know it; then it is one.
+
+What the checks found is kept in memory, by each instance for itself. A restart forgets
+it, and so do 2 hours without another refused check and a change of `base_url`, `auth` or
+`test_path`. A version from before this setting does not start with it in the config.
 
 ### Refreshing a ChatGPT sign-in
 

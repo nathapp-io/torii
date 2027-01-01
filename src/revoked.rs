@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use axum::http::StatusCode;
 
 use crate::AppState;
-use crate::admin::{Probed, Verdict, probe};
+use crate::admin::{Probed, Verdict, probe, probe_made_up};
 use crate::auth::KeyHeader;
 use crate::config::{AuthStyle, ProviderConfig};
 use crate::pool::Doubt;
@@ -21,7 +21,11 @@ const ENOUGH: u32 = 3;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Says {
     Works,
-    Refused { unauthorized: bool },
+    Refused {
+        unauthorized: bool,
+    },
+    /// It was in a header that the provider does not look at.
+    Unread,
     Nothing,
 }
 
@@ -36,10 +40,26 @@ impl Says {
         }
     }
 
+    /// Of a key that got a good answer in a header, by what a made-up one got.
+    fn beside(made_up: Option<StatusCode>) -> Says {
+        match made_up {
+            Some(status) if status.is_success() => Says::Unread,
+            // Of these the key is not the cause.
+            Some(
+                StatusCode::PAYMENT_REQUIRED
+                | StatusCode::REQUEST_TIMEOUT
+                | StatusCode::TOO_MANY_REQUESTS,
+            ) => Says::Nothing,
+            Some(status) if status.is_client_error() => Says::Works,
+            _ => Says::Nothing,
+        }
+    }
+
     /// Of a key that was tried in one header and then in another.
     fn and(self, other: Says) -> Says {
         match (self, other) {
             (Says::Works, _) | (_, Says::Works) => Says::Works,
+            (Says::Unread, says) | (says, Says::Unread) => says,
             (Says::Refused { unauthorized: one }, Says::Refused { unauthorized: two }) => {
                 Says::Refused {
                     unauthorized: one && two,
@@ -83,7 +103,7 @@ async fn judge(
             return Ok(());
         }
         Says::Refused { unauthorized } => unauthorized,
-        Says::Nothing => return Ok(()),
+        Says::Unread | Says::Nothing => return Ok(()),
     };
     let doubt = state.pool.key_refused(taken, unauthorized, place(provider));
     let Some(doubt) = doubt.filter(|doubt| doubt.refused >= ENOUGH) else {
@@ -116,8 +136,9 @@ fn place(provider: &ProviderConfig) -> u64 {
 }
 
 /// Sends the key, and where the provider's header is not known sends it in each
-/// until it works: a good key is refused in the wrong one. `None` when it
-/// cannot be sent.
+/// until it works: a good key is refused in the wrong one. A good answer counts
+/// only where a made-up key gets none, as the path may be open to anybody.
+/// `None` when it cannot be sent.
 async fn ask(
     state: &AppState,
     provider: &ProviderConfig,
@@ -134,7 +155,10 @@ async fn ask(
     let mut asked: Option<(Says, Probed)> = None;
     for used in headers {
         let probed = probe(state, provider, account, *used).await.ok()?;
-        let says = Says::of(probed.status);
+        let says = match (Says::of(probed.status), used) {
+            (Says::Works, Some(used)) => Says::beside(probe_made_up(state, provider, *used).await),
+            (says, _) => says,
+        };
         asked = Some(match asked {
             None => (says, probed),
             // With what was taken first: a change in between then shows.
