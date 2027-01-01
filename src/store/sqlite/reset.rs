@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use super::accounts::account;
 use super::{Sqlite, check};
 use crate::publish;
-use crate::store::master::NAME;
+use crate::store::master::{BEFORE, NAME};
 use crate::store::reset::{Cleared, Judged, Reset};
 use crate::store::{Account, StoreError};
 
@@ -55,6 +55,7 @@ impl Sqlite {
                  ON CONFLICT (name) DO UPDATE SET value = excluded.value",
                 params![NAME, value],
             )?;
+            tx.execute("DELETE FROM meta WHERE name = ?1", params![BEFORE])?;
             tx.commit()?;
             Ok(Reset { cleared, kept })
         })

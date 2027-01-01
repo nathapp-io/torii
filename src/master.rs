@@ -204,7 +204,7 @@ async fn check(
         }
         let more = match handover::right_key(home, store, Some(key.key()), stored).await? {
             Some(known) => known,
-            None if key.is_tied() => "it has been changed with `torii master-key rotate` since; \
+            None if key.is_tied() => "it may have been changed with `torii master-key rotate`; \
                  use the newest key, and only if that is lost, see torii master-key reset"
                 .to_string(),
             None => "if that key is lost, see torii master-key reset".to_string(),

@@ -162,6 +162,12 @@ fn report_dry_run(outcome: &Outcome) {
         "warning: if the service sets TORII_MASTER_KEY_FILE or other TORII_ variables, set the \
          same ones here, or this may be the wrong key"
     );
+    if outcome.rotated {
+        eprintln!(
+            "warning: the key of this database may only have been changed, with `torii \
+             master-key rotate`; look for the newest key first, also on other machines"
+        );
+    }
     if outcome.damaged {
         eprintln!(
             "warning: the master key check value stored in this database is damaged; restoring \

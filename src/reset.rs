@@ -42,6 +42,8 @@ pub struct Outcome {
     pub done: bool,
     /// The stored check value was too short to be sealed data.
     pub damaged: bool,
+    /// Whether the key has been changed by a rotation before.
+    pub rotated: bool,
     /// The SQLite database; `None` for PostgreSQL.
     pub database: Option<PathBuf>,
     pub key_file: PathBuf,
@@ -90,9 +92,7 @@ pub async fn reset(setup: Setup, discard: bool) -> anyhow::Result<Outcome> {
     if let Some(check) = &found.check {
         let key = key.as_ref().map(Sealer::key);
         if let Some(known) = master::handover::right_key(&home, &store, key, check).await? {
-            anyhow::bail!(
-                "the master key of this database is not lost, so it is not reset: {known}"
-            );
+            anyhow::bail!("nothing was reset: {known}");
         }
     }
     let mut outcome = Outcome {
@@ -105,6 +105,7 @@ pub async fn reset(setup: Setup, discard: bool) -> anyhow::Result<Outcome> {
         kept: found.kept,
         copy: None,
         done: false,
+        rotated: tied,
         database: sqlite,
         key_file,
         key_source,

@@ -63,7 +63,8 @@ pub(crate) async fn right_key(
     if MasterKey::load(&next).is_ok_and(|key| opens(&key, check)) {
         return Ok(Some(format!(
             "the right one waits in {}, as `torii master-key rotate` was cut off: start torii \
-             or run that again, and it is put in its place",
+             or run that again, and it is put in its place; where TORII_MASTER_KEY_FILE names \
+             the key, or master.key is gone, copy it to that path yourself",
             next.display()
         )));
     }
@@ -75,9 +76,9 @@ pub(crate) async fn right_key(
         .zip(before)
         .is_some_and(|(key, before)| opens(key, &before));
     Ok(changed.then(|| {
-        "the key was changed with `torii master-key rotate`: use the new one, as the file of \
-         this one is still in use here; if the new one is lost, give torii a key that was never \
-         in use and see torii master-key reset"
+        "the key was changed with `torii master-key rotate`, and torii here still reads the old \
+         one: give it the new one; if that is lost, give it a key that was never in use, and see \
+         torii master-key reset"
             .to_string()
     }))
 }

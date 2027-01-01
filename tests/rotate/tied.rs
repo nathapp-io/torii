@@ -93,9 +93,18 @@ async fn a_reset_afterwards_keeps_the_ties() {
     }
     set.fresh.new_key();
 
+    let dry = set.fresh.reset(&[]);
     let ran = set.fresh.reset(&["--discard-secrets"]);
 
+    assert!(
+        dry.stderr.contains("may only have been changed"),
+        "{}",
+        dry.stderr
+    );
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    // The key from before the rotation is one like any other from now on.
+    let sql = "SELECT value FROM meta WHERE name = 'master_check_before'";
+    assert!(set.fresh.db.rows(sql).await.is_empty());
     let check = set.fresh.store.master_check().await.unwrap().unwrap();
     assert!(Sealer::of_database(lost, &check).is_err());
     assert!(set.sealer(&set.fresh.key_path()).await.unwrap().is_tied());

@@ -8,7 +8,7 @@ use sqlx::{Row, Transaction};
 use super::accounts::account;
 use super::errors::server_left;
 use super::{Postgres, begin};
-use crate::store::master::NAME;
+use crate::store::master::{BEFORE, NAME};
 use crate::store::reset::{Cleared, Judged, Reset};
 use crate::store::{Account, StoreError};
 
@@ -88,6 +88,10 @@ impl Postgres {
                             had_secret,
                         });
                     }
+                    sqlx::query("DELETE FROM meta WHERE name = $1")
+                        .bind(BEFORE)
+                        .execute(&mut *tx)
+                        .await?;
                     commit(tx, &committing).await?;
                     Ok(Reset { cleared, kept })
                 })
