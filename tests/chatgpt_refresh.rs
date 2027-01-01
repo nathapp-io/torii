@@ -8,6 +8,8 @@ mod persistence;
 mod regressions;
 #[path = "chatgpt_refresh/stopping.rs"]
 mod stopping;
+#[path = "chatgpt_refresh/stuck.rs"]
+mod stuck;
 
 use std::time::{Duration, Instant};
 

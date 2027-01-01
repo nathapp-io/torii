@@ -185,7 +185,7 @@ pub struct AccountInfo {
     pub id: i64,
     pub provider: String,
     pub name: String,
-    /// `active`, `cooling`, `disabled` or `unreadable`.
+    /// `active`, `cooling`, `disabled`, `unreadable` or `stuck`.
     pub state: String,
     pub until: Option<String>,
     pub reason: Option<String>,

@@ -156,8 +156,9 @@ fn actions(view: &View, account: &AccountInfo, up: bool, down: bool) -> Markup {
     let at = format!("{}/accounts/{}", view.base, account.id);
     let name = account.name.as_str();
     // One that is ready has nothing to wake, one without a secret cannot be
-    // enabled, and enabling an enabled one does not make its secret open.
-    let stuck = account.state == "unreadable" && account.enabled;
+    // enabled, and enabling an enabled one does not make its secret open or
+    // its sign-in good.
+    let stuck = matches!(account.state.as_str(), "unreadable" | "stuck") && account.enabled;
     let enable =
         account.state != "active" && account.reason.as_deref() != Some(NO_SECRET) && !stuck;
     html! {
@@ -182,7 +183,7 @@ fn dot(account: &AccountInfo) -> &'static str {
     match account.state.as_str() {
         "active" => "ready",
         "cooling" => "resting",
-        "unreadable" => "bad",
+        "unreadable" | "stuck" => "bad",
         _ => "off",
     }
 }
@@ -193,7 +194,7 @@ fn state(account: &AccountInfo, now: &str) -> Markup {
     let rests = account.until.as_deref().filter(|_| kind == "resting");
     html! {
         span class={ "state " (kind) } data-utc=[rests] { (words) }
-        @if account.state == "unreadable" {
+        @if matches!(account.state.as_str(), "unreadable" | "stuck") {
             span class="todo muted" {
                 "Run "
                 code {

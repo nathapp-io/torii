@@ -3,6 +3,8 @@
 use serde_json::{Value, json};
 
 use crate::operator::*;
+use torii::sealer::Owner;
+use torii::store::AccountKind;
 
 const GONE: &str = "This project no longer exists.";
 const CHANGED: &str = "This project was changed in the meantime. Nothing was changed.";
@@ -278,6 +280,32 @@ async fn an_account_whose_secret_is_unreadable_says_what_to_do() {
     operator.led_to(&reply);
     let body = operator.page("accounts").await;
     assert!(body.contains(&enable), "{body}");
+}
+
+/// Enabling it would not make its sign-in good.
+#[tokio::test]
+async fn a_stuck_account_says_to_sign_in_again_and_cannot_be_enabled() {
+    let operator = Operator::open().await;
+    let store = &operator.ui.gateway.store;
+    let check = operator.ui.gateway.state.master_check.as_deref();
+    let owner = Owner {
+        kind: AccountKind::ChatGpt,
+        provider: "openai-codex",
+        name: "mine",
+    };
+    let sealed = operator.ui.gateway.state.master.seal(owner, b"{}");
+    let signed = store
+        .sign_in_account("openai-codex", "mine", &sealed, check)
+        .await;
+    let id = signed.unwrap().id;
+    assert!(store.claim_refresh(id, "gone", 1, 2).await.unwrap());
+    assert!(store.fence_refresh(id, "gone", &sealed, 1).await.unwrap());
+
+    let body = operator.page("accounts").await;
+
+    let todo = "<code>torii account login openai-codex mine</code>";
+    assert!(body.contains("Stuck: ") && body.contains(todo), "{body}");
+    assert!(!body.contains(&format!("accounts/{id}/enable")), "{body}");
 }
 
 #[tokio::test]

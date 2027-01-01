@@ -337,7 +337,7 @@ pub async fn serve_with(
         tracing::error!(lost, "stopping before all usage rows were stored");
     }
     if !refreshed {
-        tracing::error!("stopping before a refreshed sign-in was stored");
+        tracing::error!("stopping before the refresh of a sign-in had ended");
     }
     Ok(())
 }

@@ -86,6 +86,14 @@
   works, three with 403 have it rest, and the alerts tell of both. With `auth = "mirror"`
   it finds the header that the provider reads with a made-up key. An older version does
   not start with the setting in the config.
+- A refresh of a ChatGPT sign-in no longer leaves the account unusable when torii ends
+  just after the new tokens were stored, and a stop waits for that step. An account that
+  a crash did leave so is listed as `stuck`, with the command that mends it, in the web UI
+  and the alerts too, where it was shown as active; and only the first request waits 30
+  seconds for it.
+- Deleting old usage no longer holds up requests on SQLite while another program has the
+  database locked. It is tried again a minute later.
+- A gateway key in the path of a request is refused with 400, as one in the query is.
 
 ## 0.2.0 - 2026-12-30
 

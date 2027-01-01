@@ -75,6 +75,7 @@ pub(crate) fn words(account: &AccountInfo, now: &str) -> String {
             format!("Resting until {}, {why}", brief(until, now))
         }
         "unreadable" => format!("Secret unreadable: {reason}"),
+        "stuck" => format!("Stuck: {reason}"),
         // Most reasons say so themselves.
         _ => match reason.strip_prefix("disabled ") {
             Some(how) => format!("Disabled {how}"),

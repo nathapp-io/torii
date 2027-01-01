@@ -22,7 +22,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::request::Parts;
-use axum::http::{Method, StatusCode};
+use axum::http::{Method, StatusCode, Uri};
 use axum::response::Response;
 use tokio::time::Instant;
 
@@ -171,7 +171,7 @@ pub async fn handle(
         log.key_id = Some(key.id);
         let provider = permitted(&state, &key, &project, &provider)?;
         let headers = forwarded_headers(provider, head.headers.clone());
-        forwardable(&head.method, head.uri.query(), &headers)?;
+        forwardable(&head.method, &head.uri, &headers)?;
         let rest = rest
             .map_err(|_| Refusal::new(GatewayErrorKind::BadRequest, "the path is not allowed"))?;
         reachable(provider, &head.method, &rest, &headers)?;
@@ -286,14 +286,21 @@ fn permitted<'a>(
 /// Refuses requests that would hand a secret to the wrong party. A provider
 /// answers `TRACE` by echoing the headers, the account's credential among them,
 /// and `CONNECT` asks for a tunnel, so only the listed methods are forwarded.
-/// A query and the headers left are forwarded as written, so they must not carry
-/// a gateway key.
-fn forwardable(method: &Method, query: Option<&str>, headers: &HeaderMap) -> Result<(), Refusal> {
+/// The path, the query and the headers left are forwarded as written, so they
+/// must not carry a gateway key.
+fn forwardable(method: &Method, uri: &Uri, headers: &HeaderMap) -> Result<(), Refusal> {
     if !FORWARDED_METHODS.contains(method) {
         let message = "that method is not allowed";
         return Err(Refusal::new(GatewayErrorKind::MethodNotAllowed, message));
     }
-    if query.is_some_and(|query| forward::holds(query, KEY_MARKER)) {
+    if forward::holds(uri.path(), KEY_MARKER) {
+        let message = "gateway keys are not accepted in the path";
+        return Err(Refusal::new(GatewayErrorKind::BadRequest, message));
+    }
+    if uri
+        .query()
+        .is_some_and(|query| forward::holds(query, KEY_MARKER))
+    {
         let message = "gateway keys are not accepted in the query string";
         return Err(Refusal::new(GatewayErrorKind::BadRequest, message));
     }

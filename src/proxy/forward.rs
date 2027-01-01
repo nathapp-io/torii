@@ -73,13 +73,13 @@ fn hex(digit: u8) -> Result<u8, BadPath> {
         .ok_or(BadPath)
 }
 
-/// Whether `marker` is in `query` once its percent code is read, also code within
+/// Whether `marker` is in `text`, a path or a query, once its percent code is read, also code within
 /// code: whoever decodes it in the end must not find it. `marker` holds no hex
 /// digit, so reading code never takes it apart.
-pub fn holds(query: &str, marker: &str) -> bool {
+pub fn holds(text: &str, marker: &str) -> bool {
     let digit = |byte: u8| char::from(byte).to_digit(16);
-    let mut read: Vec<u8> = Vec::with_capacity(query.len());
-    for byte in query.bytes() {
+    let mut read: Vec<u8> = Vec::with_capacity(text.len());
+    for byte in text.bytes() {
         read.push(byte);
         // What a code stands for may end another one.
         while let [.., b'%', high, low] = read[..]

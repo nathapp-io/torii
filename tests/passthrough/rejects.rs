@@ -271,6 +271,31 @@ async fn gateway_key_in_query_is_400_and_never_forwarded() {
 }
 
 #[tokio::test]
+async fn gateway_key_in_path_is_400_and_never_forwarded() {
+    let (upstream, gateway, key) = setup("").await;
+
+    for written in [
+        "torii_abc/models",
+        "v1/torii_abc",
+        "v1/x:torii_abc",
+        "v1/a%2574orii_b",
+    ] {
+        let request = client()
+            .get(gateway.url(&format!("/p/prov/{written}")))
+            .header("x-api-key", &key);
+        let (status, body) = status_and_body(request).await;
+
+        assert_eq!(status, 400, "{written}");
+        assert_eq!(body["error"]["type"], "gateway_bad_request");
+        assert_eq!(
+            body["error"]["message"],
+            "gateway keys are not accepted in the path"
+        );
+    }
+    assert!(upstream.seen().is_empty());
+}
+
+#[tokio::test]
 async fn error_body_uses_the_addressed_wire_shape() {
     let (_, gateway, _) = setup("").await;
 

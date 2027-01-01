@@ -75,3 +75,23 @@ async fn when_a_key_was_last_used_does_not_change() {
     assert_eq!(store.last_used().await.unwrap(), before);
     assert_eq!(left(&db).await, [(1, 20)]);
 }
+
+/// Requests share the one connection, and would wait with it.
+#[tokio::test]
+async fn a_sqlite_lock_of_another_program_is_not_waited_for() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let path = tmp.path().join("gateway.db");
+    let store = Store::open(&path).await.unwrap();
+    let mut other = Connection::open(&path).unwrap();
+    let lock = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let started = std::time::Instant::now();
+
+    let pruned = store.prune_ledger(at(100), 1000).await;
+
+    assert!(pruned.unwrap_err().is_unavailable());
+    assert!(started.elapsed() < Duration::from_secs(2));
+    lock.rollback().unwrap();
+    assert_eq!(busy_wait(&store), 5_000);
+}

@@ -1,5 +1,7 @@
 //! The SQL of sign-ins and refresh claims.
 
+use sqlx::PgConnection;
+
 use super::accounts::{account, lock_accounts};
 use super::{Postgres, begin, check};
 use crate::store::accounts::CHATGPT_KIND;
@@ -39,12 +41,7 @@ impl Postgres {
                 .await?;
                 let added = account(&found.ok_or(StoreError::DuplicateAccount)?)?;
                 // A new sign-in supersedes a refused or unresolved exchange.
-                sqlx::query(
-                    "DELETE FROM refresh_claims WHERE account_id = $1 AND until = 9223372036854775807",
-                )
-                .bind(added.id)
-                .execute(&mut *tx)
-                .await?;
+                remove_fence(&mut tx, added.id).await?;
                 tx.commit().await?;
                 Ok(added)
             })
@@ -76,8 +73,13 @@ impl Postgres {
                 .bind(new)
                 .execute(&mut *tx)
                 .await?;
+                let changed = done.rows_affected() > 0;
+                // With the new tokens the exchange is settled, whoever ends now.
+                if changed {
+                    remove_fence(&mut tx, id).await?;
+                }
                 tx.commit().await?;
-                Ok(done.rows_affected() > 0)
+                Ok(changed)
             })
         })
         .await
@@ -230,4 +232,13 @@ impl Postgres {
         })
         .await
     }
+}
+
+/// Removes the account's fence or refusal; an ordinary claim stays.
+async fn remove_fence(tx: &mut PgConnection, id: i64) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM refresh_claims WHERE account_id = $1 AND until = 9223372036854775807")
+        .bind(id)
+        .execute(tx)
+        .await?;
+    Ok(())
 }
