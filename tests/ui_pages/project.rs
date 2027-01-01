@@ -156,7 +156,7 @@ async fn an_unknown_project_is_404_with_the_side_list() {
 #[tokio::test]
 async fn a_limit_whose_sum_lacks_requests_says_so() {
     let browser = Browser::open().await;
-    let limits = ["month:tokens=1000", "month:cost=20", "month:requests=9"];
+    let limits = ["month:tokens=1000", "month:cost=20", "month:requests=90"];
     for name in ["whole", "lacking"] {
         browser.project(name, &limits).await;
         let key = browser.key(name, &format!("{name}-dev"), &limits).await;
@@ -179,12 +179,12 @@ async fn a_limit_whose_sum_lacks_requests_says_so() {
     let full = [
         "100 of 1,000 tokens this month",
         "$3.20 of $20 this month",
-        "1 of 9 requests this month",
+        "1 of 90 requests this month",
     ];
     let partial = [
         "100 of 1,000 tokens this month (partial)",
         "$3.20 of $20 this month (partial)",
-        "2 of 9 requests this month",
+        "2 of 90 requests this month",
     ];
     for (body, name, expected) in [(&whole, "whole", full), (&lacking, "lacking", partial)] {
         let shared = text(between(body, "<section class=\"shared\"", "</section>"));
@@ -200,6 +200,45 @@ async fn a_limit_whose_sum_lacks_requests_says_so() {
         assert_eq!(shared.contains(note), lacks, "{shared}");
     }
     assert!(text(&all).contains(note));
+    let beside = side(&all);
+    assert!(
+        beside.contains("lacking 2 16% of cost this month (partial)"),
+        "{beside}"
+    );
+    assert!(
+        beside.contains("whole 1 16% of cost this month"),
+        "{beside}"
+    );
+    assert!(
+        !beside.contains("whole 1 16% of cost this month (partial)"),
+        "{beside}"
+    );
+}
+
+/// A key's own limits are explained below the keys, also without a shared one.
+#[tokio::test]
+async fn a_partial_limit_of_a_key_alone_is_explained() {
+    let browser = Browser::open().await;
+    let note = "Partial: some requests did not say what they used or had no price set";
+    for (name, explained) in [("whole", false), ("lacking", true)] {
+        browser.project(name, &[]).await;
+        let label = format!("{name}-dev");
+        let key = browser.key(name, &label, &["day:tokens=1000"]).await;
+        let row = used(browser.row(key, Duration::ZERO), 100, Some(0.1));
+        browser.record(1, billed(row)).await;
+        if explained {
+            let silent = billed(browser.row(key, Duration::ZERO));
+            browser.record(1, silent).await;
+        }
+    }
+
+    for (name, explained) in [("whole", false), ("lacking", true)] {
+        let body = browser.page(&format!("projects/{name}")).await;
+
+        assert_eq!(body.matches(note).count(), usize::from(explained), "{body}");
+        let own = row_of(&body, &format!("{name}-dev"));
+        assert_eq!(own.contains("tokens today (partial)"), explained, "{own}");
+    }
 }
 
 #[tokio::test]

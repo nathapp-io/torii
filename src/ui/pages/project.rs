@@ -288,7 +288,16 @@ fn keys(view: &View, project: &ProjectInfo, beside: (&LastUse, &Refusals)) -> Ma
     }
     let columns = ["Key", "Providers", "Today", "Own limits", "State", ACTIONS];
     let label = format!("Keys of {}", project.name);
-    table(&label, &columns, rows)
+    let mut keys = view.listed.keys.iter();
+    let partial = keys.any(|key| {
+        let limits = rules(&key.limits).unwrap_or_default();
+        let lacks = |rule| Use::read(rule, Scope::Key(key.id), view.numbers).partial;
+        key.project == project.name && limits.iter().any(lacks)
+    });
+    html! {
+        (table(&label, &columns, rows))
+        @if partial { (lacking_note()) }
+    }
 }
 
 /// Whether requests with the key go through, as far as it is up to the key.

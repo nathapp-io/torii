@@ -318,15 +318,16 @@ fn fullness(used: &Use, other: bool) -> Markup {
     let exact = used.percent.unwrap_or_default();
     // Rounded down, so that only a reached limit reads as 100%.
     let percent = exact.floor();
+    let lacking = if used.partial { " (partial)" } else { "" };
     html! {
         @if used.reached {
             (bar(exact, None))
-            " " span class="note reached" { "Limit reached: " (used.limit) }
+            " " span class="note reached" { "Limit reached: " (used.limit) (lacking) }
         } @else if other {
             (bar(exact, None))
-            " " span class="note" { (percent) "% of " (used.limit) }
+            " " span class="note" { (percent) "% of " (used.limit) (lacking) }
         } @else {
-            (bar(exact, Some(&format!("fullest limit {percent}% used"))))
+            (bar(exact, Some(&format!("fullest limit {percent}% used{lacking}"))))
         }
     }
 }

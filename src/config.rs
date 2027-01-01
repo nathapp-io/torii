@@ -247,9 +247,8 @@ fn without_value(message: &str) -> String {
 /// The parser names types of Rust.
 fn in_words(expected: &str) -> &str {
     match expected {
-        "u8" => "a whole number from 0 to 255",
-        "u16" => "a whole number from 0 to 65535",
-        "u32" | "u64" | "usize" => "a whole number, 0 or more",
+        // Each setting has limits of its own, which are checked after this.
+        "u8" | "u16" | "u32" | "u64" | "usize" => "a whole number, not negative and not too large",
         "f64" => "a number",
         "a boolean" => "true or false",
         "a string" => "text in quotes",
