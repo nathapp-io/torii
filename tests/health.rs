@@ -262,3 +262,36 @@ async fn a_database_that_is_gone_costs_no_reply() {
     assert!(attempts.store(&gateway.store, now).await.is_err());
     assert_eq!(post(&gateway, &key).await, 200);
 }
+
+/// SQLite has one connection, for which every request would wait too.
+#[tokio::test]
+async fn counts_do_not_wait_for_the_lock_of_another_program() {
+    let (_upstream, gateway, key) = setup("").await;
+    if gateway.db.is_postgres() {
+        return;
+    }
+    let now = gateway.clock.now();
+    gateway.state.attempts.note(now, 1, Came::Ok, None);
+    let reason = torii::refusals::Reason::Limit;
+    gateway.state.refusals.note(now, Some(1), reason);
+    let held = gateway.db.hold_ledger().await;
+    // Far less than the 5 seconds that a statement may wait, and far more than
+    // one that does not wait takes.
+    let soon = Duration::from_secs(4);
+
+    let (store, state) = (&gateway.store, &gateway.state);
+    let stored = async {
+        let attempts = state.attempts.store(store, now).await;
+        (attempts, state.refusals.store(store, now).await)
+    };
+    let (attempts, refusals) = tokio::time::timeout(soon, stored).await.expect("it waited");
+
+    assert!(attempts.is_err() && refusals.is_err());
+    held.release().await;
+    // Nothing was lost by that.
+    assert_eq!(post(&gateway, &key).await, 200);
+    state.attempts.store(store, now).await.unwrap();
+    state.refusals.store(store, now).await.unwrap();
+    let stored = counted(&Attempts::default(), store).await;
+    assert_eq!(stored, [(1, Came::Ok, 2)]);
+}

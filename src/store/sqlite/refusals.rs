@@ -11,7 +11,7 @@ impl Sqlite {
         rows: Vec<RefusalRow>,
         oldest: i64,
     ) -> Result<(), StoreError> {
-        self.run(move |conn| {
+        self.run_at_once(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             {
                 let mut statement = tx.prepare(

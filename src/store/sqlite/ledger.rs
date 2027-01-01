@@ -1,12 +1,10 @@
 //! The SQL of the usage ledger.
 
-use std::time::Duration;
-
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior, params};
 
+use super::Sqlite;
 use super::uncounted::UNCOUNTED;
-use super::{BUSY_WAIT, Sqlite};
 use crate::store::ledger::{integer, millis};
 use crate::store::queue::Queued;
 use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, Uncounted};
@@ -28,18 +26,10 @@ const PRICING: &str = "COUNT(*) FILTER (WHERE COALESCE(l.input_tokens, l.output_
         l.cache_read_tokens, l.cache_write_tokens) IS NOT NULL AND l.cost_usd IS NULL)";
 
 impl Sqlite {
-    /// Stores the rows, all or none, ignoring a uid that is already stored. It
-    /// does not wait for another's lock: the connection is shared, and every
-    /// other call would wait with it.
+    /// Stores the rows, all or none, ignoring a uid that is already stored.
     pub(in crate::store) async fn insert_rows(&self, rows: &[Queued]) -> Result<(), StoreError> {
         let rows = rows.to_vec();
-        self.run(move |conn| {
-            conn.busy_timeout(Duration::ZERO)?;
-            let inserted = insert(conn, &rows);
-            conn.busy_timeout(BUSY_WAIT)?;
-            inserted
-        })
-        .await
+        self.run_at_once(move |conn| insert(conn, &rows)).await
     }
 
     /// `of` holds at least one scope and start time, in milliseconds. `except`

@@ -91,6 +91,8 @@ const DRAIN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long storing the last usage rows may take after that, also well inside
 /// the `ExitTimeOut`. A refresh that has asked the issuer gets as long.
 const FLUSH_DEADLINE: Duration = Duration::from_secs(5);
+/// After what time the last counts are tried to be stored again.
+const AGAIN_IN: Duration = Duration::from_millis(50);
 
 /// What every request handler shares.
 #[derive(Clone)]
@@ -312,13 +314,16 @@ pub async fn serve_with(
         pool.settled(SETTLE_WAIT).await;
         let now = clock.now();
         let counted = async {
-            let (refused, tried) =
-                tokio::join!(refusals.store(&store, now), attempts.store(&store, now));
-            refused.and(tried)
+            // Neither waits for the lock of another program, so again and again.
+            while refusals.store(&store, now).await.is_err()
+                || attempts.store(&store, now).await.is_err()
+            {
+                tokio::time::sleep(AGAIN_IN).await;
+            }
         };
         let counted = tokio::time::timeout(FLUSH_DEADLINE, counted);
         let (flushed, counted) = tokio::join!(store.flush(FLUSH_DEADLINE), counted);
-        if !matches!(counted, Ok(Ok(()))) {
+        if counted.is_err() {
             tracing::error!(
                 "stopping before the last counts of refused requests and attempts were stored"
             );

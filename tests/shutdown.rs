@@ -109,8 +109,11 @@ async fn a_row_held_up_by_a_lock_is_stored_before_serve_returns() {
 
     ended.expect("serve did not return").unwrap().unwrap();
     assert!(waiting, "serve returned with a row not stored");
-    let rows = prepared.db.rows("SELECT COUNT(*) FROM ledger").await;
-    assert_eq!(rows, [[Cell::Int(1)]]);
+    // And so are the counts, which are tried again until then.
+    for table in ["ledger", "attempts"] {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        assert_eq!(prepared.db.rows(&sql).await, [[Cell::Int(1)]], "{table}");
+    }
 }
 
 #[tokio::test]
