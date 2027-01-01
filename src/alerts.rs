@@ -2,6 +2,7 @@
 //! goes by what the first page of the web UI shows under "Needs attention".
 
 mod accounts;
+pub(crate) mod check;
 mod look;
 mod run;
 mod watch;

@@ -83,6 +83,11 @@ impl Home {
         self.dir.join("config.toml")
     }
 
+    /// What `torii alerts check` has told, for its next run.
+    pub fn alerts_check(&self) -> PathBuf {
+        self.dir.join("alerts-check.json")
+    }
+
     pub fn db(&self) -> PathBuf {
         self.dir.join("gateway.db")
     }

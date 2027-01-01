@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, bail};
 
 use crate::Setup;
-use crate::calendar::rfc3339;
+use crate::calendar::{days_from_date, rfc3339};
 use crate::sealer::Sealer;
 use crate::secret::MasterKey;
 use crate::shared::{OTHERS_WRITE, open_above};
@@ -288,6 +288,33 @@ fn is_name(name: &str) -> bool {
         })
 }
 
+/// The time in such a name; `None` for one that no clock shows.
+fn time_of(name: &str) -> Option<SystemTime> {
+    let time = name.strip_prefix(PREFIX).filter(|_| is_name(name))?;
+    let number = |from: usize, to: usize| time.get(from..to)?.parse::<u64>().ok();
+    let days = days_from_date(number(0, 4)?, number(4, 6)?, number(6, 8)?)?;
+    let (hour, minute, second) = (number(9, 11)?, number(11, 13)?, number(13, 15)?);
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
+}
+
+/// When the newest whole backup in `folder` was made, leaving out those from
+/// after `now`: a clock that was ahead once would hide that there are no more.
+pub(crate) fn newest(folder: &Path, now: SystemTime) -> std::io::Result<Option<SystemTime>> {
+    let mut newest = None;
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        let made = name_of(&path).and_then(time_of);
+        if made > newest && made <= Some(now) && path.join(DATABASE).is_file() {
+            newest = made;
+        }
+    }
+    Ok(newest)
+}
+
 fn private_directory(path: &Path, with_parents: bool) -> std::io::Result<()> {
     DirBuilder::new()
         .recursive(with_parents)
@@ -323,3 +350,6 @@ fn sync(path: &Path) -> std::io::Result<()> {
 fn parent(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
 }
+
+#[cfg(test)]
+mod tests;

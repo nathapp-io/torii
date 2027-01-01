@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Installs torii as a launchd user service, or removes it with `uninstall`.
 # `backup-daily <dir>` adds a daily backup to that folder, `backup-off` ends it.
+# `check-on [<dir>]` adds a job that tells when torii is down, or when the folder
+# has no fresh backup; `check-off` ends it.
 # Safe to run again. The torii home is $TORII_HOME, or ~/.torii.
 set -euo pipefail
 
@@ -8,6 +10,7 @@ label=io.torii
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 home=${TORII_HOME:-$HOME/.torii}
 backup=$label.backup
+check=$label.check
 agents=$HOME/Library/LaunchAgents
 domain=gui/$(id -u)
 
@@ -27,7 +30,7 @@ unload() {
     fail "the running $1 did not stop"
 }
 
-# Loads the job $1 from its template, with the log files $2 and $3 and the
+# Loads the job $1 from its template, with the files $2 and $3 for its output and the
 # command line that follows.
 load() {
     local job=$1 out=$2 err=$3 plist=$agents/$1.plist at=0 argument
@@ -47,8 +50,8 @@ load() {
         plutil -replace EnvironmentVariables.TORII_LOG_FILE \
             -string "$home/logs/torii.log" "$plist"
     fi
-    plutil -replace StandardOutPath -string "$home/logs/$out" "$plist"
-    plutil -replace StandardErrorPath -string "$home/logs/$err" "$plist"
+    plutil -replace StandardOutPath -string "$out" "$plist"
+    plutil -replace StandardErrorPath -string "$err" "$plist"
     launchctl bootstrap "$domain" "$plist"
 }
 
@@ -66,7 +69,7 @@ install_service() {
         echo "wrote $home/config.toml from the example; edit it, then run this again"
     fi
 
-    load "$label" torii.out.log torii.err.log "$home/bin/torii" serve
+    load "$label" "$home/logs/torii.out.log" "$home/logs/torii.err.log" "$home/bin/torii" serve
     echo "installed $label, $("$home/bin/torii" --version); binary $home/bin/torii, logs $home/logs/"
 }
 
@@ -78,7 +81,7 @@ backup_daily() {
     "$home/bin/torii" backup --help >/dev/null 2>&1 ||
         fail "the installed torii is too old for this; run this without arguments first"
     mkdir -p "$home/logs" "$agents"
-    load "$backup" backup.log backup.log "$home/bin/torii" backup "$folder" --keep 14
+    load "$backup" "$home/logs/backup.log" "$home/logs/backup.log" "$home/bin/torii" backup "$folder" --keep 14
     echo "a backup to $folder every day at 03:30, the newest 14 are kept; log $home/logs/backup.log"
     echo "to make one now: launchctl kickstart $domain/$backup"
 }
@@ -88,7 +91,31 @@ backup_off() {
     rm -f "$agents/$backup.plist"
 }
 
+# Looks every five minutes, and now, which also shows whether it works.
+check_on() {
+    local words=(alerts check)
+    if [[ $# == 1 ]]; then
+        [[ $1 == /* ]] || fail "the backup folder must be an absolute path"
+        words+=(--backups "$1")
+    fi
+    [[ -x $home/bin/torii ]] || fail "torii is not installed; run this without arguments first"
+    "$home/bin/torii" alerts check --help >/dev/null 2>&1 ||
+        fail "the installed torii is too old for this; run this without arguments first"
+    TORII_HOME=$home "$home/bin/torii" "${words[@]}" ||
+        fail "the check does not work, so it was not turned on"
+    mkdir -p "$home/logs" "$agents"
+    # What it finds is told; only what fails is worth a line in a log.
+    load "$check" /dev/null "$home/logs/check.log" "$home/bin/torii" "${words[@]}"
+    echo "a check every 5 minutes; log $home/logs/check.log"
+}
+
+check_off() {
+    unload "$check"
+    rm -f "$agents/$check.plist"
+}
+
 uninstall_service() {
+    check_off
     backup_off
     unload "$label"
     rm -f "$agents/$label.plist" "$home/bin/torii"
@@ -104,5 +131,11 @@ case "$#:${1:-}" in
         backup_off
         echo "no daily backup any more; the backups are left in place"
         ;;
-    *) fail "usage: install-service.sh [uninstall | backup-daily <dir> | backup-off]" ;;
+    1:check-on) check_on ;;
+    2:check-on) check_on "$2" ;;
+    1:check-off)
+        check_off
+        echo "nothing tells any more when torii is down"
+        ;;
+    *) fail "usage: install-service.sh [uninstall | backup-daily <dir> | backup-off | check-on [<dir>] | check-off]" ;;
 esac

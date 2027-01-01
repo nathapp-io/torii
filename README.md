@@ -1212,6 +1212,7 @@ torii refused --since 24h     # which keys were refused, why and how often
 torii requests --failed       # single requests; also --key, --project, --account
 torii health                  # how often each account fails, and how soon it replies
 torii alerts test             # runs the command under [alerts] with a test alert
+torii alerts check            # tells when torii does not answer; see Alerts
 torii usage --by key --since 24h   # key, project, provider, account, model or tag; <n>h or <n>d
 ```
 
@@ -2043,8 +2044,41 @@ checked for a script that is given as an argument.
 
 Which alerts were told is not stored: after a restart those that still hold are told once
 more. Of several instances, each tells what it sees, so give only one of them `[alerts]`.
-torii cannot tell you that it is down itself, or that a daily backup failed: let something
-else watch `GET /readyz` and the backup's log.
+
+#### When torii is down, or a backup is missing
+
+torii cannot tell you that itself. `torii alerts check` can: it looks once from outside,
+runs the same program under `[alerts]`, and ends. With the launchd service,
+`deploy/install-service.sh` runs it every 5 minutes:
+
+```sh
+deploy/install-service.sh check-on ~/torii-backups   # or without a folder: only torii
+deploy/install-service.sh check-off                  # no more of it
+torii alerts check --backups ~/torii-backups         # one look now
+```
+
+| `event` | When |
+|---|---|
+| `torii_down` | `GET /readyz` on the address of the config did not answer with `ready` for 30 seconds |
+| `backup_missing` | two checks in a row found no backup from the last 26 hours in the folder, or could not read it |
+| `torii_up`, `backup_made` | that is over |
+
+Each is told once, and again every 24 hours while it lasts. What was told is kept in
+`alerts-check.json` in the torii home, which also holds the program and the address of the
+last config that could be read: a broken config can be why torii is down. When the program
+fails, the next check tries again. When the file cannot be written, as on a full disk, each
+check tells what is wrong then. The job writes only what failed, to
+`~/.torii/logs/check.log`.
+
+- A torii that you stop yourself is told too, unless you run `check-off` first.
+- A Mac that is switched off at 03:30 makes no backup that day, which is told. One that
+  sleeps makes it on waking up.
+- Nothing is told while the Mac is off, sleeps or nobody is signed in. Only another
+  machine can notice that.
+- `/readyz` does not look at the database, so a database that is away is not noticed.
+- Before you go back to a version without this command, run `check-off`.
+
+On Linux, run the command from cron or a systemd timer, as the user of torii.
 
 A version from before alerts does not start with `[alerts]` in the config.
 
@@ -2120,7 +2154,7 @@ cluster of its own made with `kind`, and removes the cluster and what it made.
 deploy/install-service.sh uninstall
 ```
 
-This stops the service and the daily backup, if there is one, and removes their
+This stops the service, and the daily backup and the check if they are on, and removes their
 plists and the installed binary. Backups stay. The home
 directory is left in place. With SQLite, delete it to remove the keys, accounts
 and ledger.

@@ -80,6 +80,13 @@ impl Setup {
     }
 }
 
+/// The config file of a torii in `home`. Apart from `Setup`, which fails when the
+/// address of the database cannot be read.
+pub fn config_file(home: &Home) -> PathBuf {
+    let path = std::env::var_os(CONFIG_FILE).filter(|value| !value.is_empty());
+    path.map_or_else(|| home.config(), PathBuf::from)
+}
+
 /// Where `serve` writes its log; stderr without one. Apart from `Setup`, as the
 /// log comes first. A relative path would depend on where torii is started.
 pub fn log_file() -> Result<Option<PathBuf>, SetupError> {

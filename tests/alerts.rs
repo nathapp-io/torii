@@ -2,6 +2,8 @@
 
 #[path = "alerts/accounts.rs"]
 mod accounts;
+#[path = "alerts/check.rs"]
+mod check;
 mod common;
 #[path = "alerts/service.rs"]
 mod service;
