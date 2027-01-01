@@ -10,7 +10,7 @@ use axum::response::Json;
 use serde::{Deserialize, Serialize};
 
 use super::ApiError;
-use super::report::{DEFAULT_SINCE, span};
+use super::report::{DEFAULT_SINCE, SinceQuery, span};
 use crate::AppState;
 use crate::calendar::rfc3339;
 use crate::refusals::Refused;
@@ -25,12 +25,6 @@ pub struct RefusedRow {
     pub count: u64,
     /// The start of the last hour in which there was one, in RFC 3339.
     pub last_hour: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct SinceQuery {
-    since: Option<String>,
 }
 
 /// The most refused first.

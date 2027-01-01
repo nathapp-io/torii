@@ -224,6 +224,7 @@ async fn a_database_of_the_previous_version_lists_its_enabled_account() {
          ALTER TABLE gateway_keys DROP COLUMN parallel;
          ALTER TABLE projects DROP COLUMN parallel;
          DROP TABLE refusals;
+         DROP TABLE attempts;
          PRAGMA user_version = 6;",
         "ALTER TABLE accounts DROP COLUMN deleted;
          ALTER TABLE gateway_keys DROP COLUMN uncounted_since;
@@ -234,6 +235,7 @@ async fn a_database_of_the_previous_version_lists_its_enabled_account() {
          ALTER TABLE gateway_keys DROP COLUMN parallel;
          ALTER TABLE projects DROP COLUMN parallel;
          DROP TABLE refusals;
+         DROP TABLE attempts;
          UPDATE meta SET value = '4' WHERE name = 'schema_version';",
     )
     .await;

@@ -13,6 +13,8 @@ mod clarity;
 mod common;
 #[path = "ui_pages/expiry.rs"]
 mod expiry;
+#[path = "ui_pages/health.rs"]
+mod health;
 #[path = "ui_pages/lists.rs"]
 mod lists;
 #[path = "ui_pages/project.rs"]

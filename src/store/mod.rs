@@ -2,6 +2,7 @@
 //! rules are here and beside it; the SQL is in the backend.
 
 mod accounts;
+mod attempts;
 mod keys;
 mod ledger;
 mod listing;
@@ -28,6 +29,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 
 pub use accounts::{Account, AccountKind};
+pub(crate) use attempts::{AttemptRow, AttemptSum};
 pub use keys::{FoundKey, FoundProject, GatewayKey, KeyChange, KeyTimes};
 pub use ledger::{GroupBy, KeyUse, LedgerRow, ReportRow, Scope, Step, StepRow, Totals, cost};
 pub use listing::{ListedKey, ListedProject};

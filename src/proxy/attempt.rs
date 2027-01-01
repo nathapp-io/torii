@@ -13,6 +13,7 @@ use super::forward::filter_request_headers;
 use super::stream::IdleTimeout;
 use super::unauthorized::{self, Call, Retry};
 use crate::AppState;
+use crate::attempts::{Attempt, Came};
 use crate::auth::{CHATGPT_ACCOUNT_ID, KeyHeader, apply_chatgpt, apply_credential};
 use crate::chatgpt::refresh;
 use crate::config::{AuthStyle, ProviderConfig};
@@ -199,6 +200,7 @@ fn cause_chain(error: &dyn std::error::Error, host: Option<&str>) -> Option<Stri
 
 /// Waits for the reply's status and headers, for at most the idle timeout.
 pub(super) async fn send(
+    state: &AppState,
     request: RequestBuilder,
     host: Option<String>,
     idle: Duration,
@@ -206,9 +208,13 @@ pub(super) async fn send(
     provider: &str,
     account_id: i64,
 ) -> Result<reqwest::Response, Failure> {
+    let attempt = Attempt::begin(state, account_id);
     let sent = tokio::time::timeout(idle, request.send()).await;
     let (reason, cause) = match sent {
         Ok(Ok(mut reply)) => {
+            let now = state.clock.now();
+            let outcome = classify_at(Some(reply.status()), reply.headers(), now);
+            attempt.ended(Came::of(&outcome));
             reply.extensions_mut().insert(IdleTimeout(idle));
             return Ok(reply);
         }
@@ -223,7 +229,10 @@ pub(super) async fn send(
     Err(match streamed {
         Some(upload) if upload.caller_failed() => Failure::Caller,
         Some(_) => Failure::Unattributed,
-        None => Failure::Provider,
+        None => {
+            attempt.ended(Came::NoReply);
+            Failure::Provider
+        }
     })
 }
 
@@ -271,7 +280,7 @@ pub(super) async fn run(
         *attempts += 1;
 
         let host = outbound.url.host_str().map(str::to_string);
-        match send(request, host, idle, streamed, provider, account.id).await {
+        match send(state, request, host, idle, streamed, provider, account.id).await {
             Ok(mut reply) => {
                 let now = state.clock.now();
                 let mut outcome = classify_at(Some(reply.status()), reply.headers(), now);

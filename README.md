@@ -1208,6 +1208,7 @@ torii key delete 2            # for good
 torii status                  # each account, today's requests and tokens (UTC), live sessions
 torii refused --since 24h     # which keys were refused, why and how often
 torii requests --failed       # single requests; also --key, --project, --account
+torii health                  # how often each account fails, and how soon it replies
 torii alerts test             # runs the command under [alerts] with a test alert
 torii usage --by key --since 24h   # key, project, provider, account, model or tag; <n>h or <n>d
 ```
@@ -1749,6 +1750,38 @@ did not report any. torii keeps no text of a request or a reply.
 A request that torii refused itself is not in the list, as it never reached a provider:
 see [Refused requests](#refused-requests).
 
+## Health of the accounts
+
+When one account fails and the next one serves the request, the caller notices nothing,
+and the usage reports name only the second. `torii health` shows both:
+
+```sh
+torii health                 # the last 24 hours
+torii health --since 7d      # at most 90 days; also --json
+```
+
+It counts every request that was sent to an account, by what came of it:
+
+| Column | What it was |
+|---|---|
+| `QUOTA` | 402 or 429: out of quota, or too many requests |
+| `REFUSED` | 401: the account's secret was refused |
+| `ERRORS` | a status of 500 or more |
+| `NO_REPLY` | the provider was not reached, or did not answer within `idle_timeout_secs` |
+| `REJECTED` | another status of 400 or more, which is about the request |
+| `UNANSWERED` | the caller left, or its upload broke off, before there was a reply |
+
+`FAILED` is the share of the first four among all attempts. `USUAL_MS` and `SLOW_MS` are
+the times until the status and headers of a good reply arrive, not until its end, so a
+long answer is not a slow one: half of the replies start within the first, and 95 of 100
+within the second. They are kept in steps, and right to about a tenth.
+
+One request can be several attempts. A request that torii refused itself is none, and
+neither is `torii account test`. An account that was deleted is not shown. The counts are
+by the hour, so `--since` begins at a full hour. They are stored once a minute and at a
+stop, as those of [refused requests](#refused-requests) are, and kept for 90 days. The
+web UI has the same on its page Health.
+
 ## Testing an account
 
 `torii account test <id>` sends one `GET` with the account's secret and says what came
@@ -1781,7 +1814,7 @@ with it in the config.
 ## Listings for scripts
 
 With `--json`, `key list`, `project list`, `account list`, `account test`, `status`,
-`usage`, `refused` and `requests` print one JSON value and nothing else on stdout; an
+`usage`, `refused`, `requests` and `health` print one JSON value and nothing else on stdout; an
 empty listing is `[]`. Notes and errors go to stderr, and the exit code is the same as
 without it. Times are in UTC, as in `2027-01-15T08:00:00Z`.
 

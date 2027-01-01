@@ -36,6 +36,7 @@ async fn enable_is_finished_for_a_caller_that_leaves() {
         slowdown: Arc::default(),
         load: Arc::default(),
         refusals: Arc::default(),
+        attempts: Arc::default(),
         alerts: Arc::default(),
         chatgpt: Arc::default(),
     };
@@ -91,6 +92,7 @@ async fn replacing_ends_the_cooldown_for_a_caller_that_leaves() {
         slowdown: Arc::default(),
         load: Arc::default(),
         refusals: Arc::default(),
+        attempts: Arc::default(),
         alerts: Arc::default(),
         chatgpt: Arc::default(),
     };
@@ -140,6 +142,7 @@ async fn an_account_counts_as_written_before_its_secret_is_stored() {
         slowdown: Arc::default(),
         load: Arc::default(),
         refusals: Arc::default(),
+        attempts: Arc::default(),
         alerts: Arc::default(),
         chatgpt: Arc::default(),
     };

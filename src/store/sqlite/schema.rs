@@ -125,6 +125,17 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
     // 10: changes no table. From this step on a version knows secrets that are
     // tied to their accounts; the mark is raised to it when they first are.
     "",
+    // 11: what came of the attempts of each account, by hour (ms) and by the
+    // step of the time to the reply (0 for none). Only adds, so an older
+    // version goes on using the database.
+    "CREATE TABLE attempts (
+        hour       INTEGER NOT NULL,
+        account_id INTEGER NOT NULL,
+        came       TEXT NOT NULL,
+        step       INTEGER NOT NULL,
+        count      INTEGER NOT NULL,
+        PRIMARY KEY (hour, account_id, came, step)
+    ) WITHOUT ROWID;",
 ];
 
 /// The step from which a version knows secrets tied to their accounts.

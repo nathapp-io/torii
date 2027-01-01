@@ -12,7 +12,7 @@ use crate::cost::Cost;
 use crate::store::Step;
 
 /// The columns that hold counts, which line up on the right.
-const COUNTS: [&str; 9] = [
+const COUNTS: [&str; 13] = [
     "Keys",
     "Today",
     "Requests",
@@ -22,6 +22,10 @@ const COUNTS: [&str; 9] = [
     "Cost",
     "Unknown usage",
     "Took",
+    "Attempts",
+    "Failed",
+    "Usual",
+    "Slow",
 ];
 
 /// The column that holds a row's links and buttons.
@@ -68,7 +72,7 @@ pub(super) fn table(label: &str, columns: &[&str], rows: Vec<Vec<Markup>>) -> Ma
 }
 
 /// `table` with a last row that sums up the others.
-fn totalled(
+pub(super) fn totalled(
     label: &str,
     columns: &[&str],
     rows: Vec<Vec<Markup>>,

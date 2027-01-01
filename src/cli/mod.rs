@@ -6,6 +6,7 @@ mod account;
 mod alerts;
 mod ask;
 mod backup;
+mod health;
 mod key;
 mod login;
 mod master_key;
@@ -125,6 +126,8 @@ pub enum Command {
     Usage(report::UsageArgs),
     /// Show which keys were refused, why and how often
     Refused(refused::RefusedArgs),
+    /// Show how often each account fails, why, and how soon it replies
+    Health(health::HealthArgs),
     /// List single requests, the newest first
     Requests(requests::RequestsArgs),
     /// Try out the alerts
@@ -219,6 +222,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
         Command::Status(format) => report::status(&format, &client).await,
         Command::Usage(args) => report::usage(args, &client).await,
         Command::Refused(args) => refused::run(args, &client).await,
+        Command::Health(args) => health::run(args, &client).await,
         Command::Requests(args) => requests::run(args, &client).await,
         Command::Alerts(command) => alerts::run(command, &client).await,
         Command::Reload => reload::run(&client).await,

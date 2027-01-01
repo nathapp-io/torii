@@ -2,6 +2,7 @@
 //! rules about them are in the modules above.
 
 mod accounts;
+mod attempts;
 mod check;
 mod copy;
 mod keys;

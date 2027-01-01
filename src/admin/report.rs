@@ -213,6 +213,12 @@ fn usage_row(row: ReportRow) -> UsageRow {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SinceQuery {
+    pub since: Option<String>,
+}
+
 /// `<n>h` or `<n>d`, with n from 1 to 3660.
 pub(crate) fn span(since: &str) -> Result<Duration, ApiError> {
     let parts = since
