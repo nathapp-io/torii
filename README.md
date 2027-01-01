@@ -720,13 +720,14 @@ never calls.
 Before you apply it, fit two things to your cluster:
 
 - **The network policy.** Pods take callers on port 8060 only, and reach port 53
-  for names, 5432 for PostgreSQL and 443 for providers, but no link-local address.
-  A provider or a database on another port is not reached until you add it. Name
-  your callers' and your database's place there too. The policy does nothing in a
-  cluster whose network plugin does not enforce policies.
+  for names, 5432 for PostgreSQL and 443 for providers, there without link-local
+  addresses. A provider or a database on another port is not reached until you add
+  it. Name your callers' and your database's place there too. The policy does
+  nothing in a cluster whose network plugin does not enforce policies.
 - **The limits.** A pod may take 1024 MiB of memory and 2 CPUs. Request bodies that
-  are kept for another attempt may take 512 MB of it; raise the limit with
-  `load.body_memory_mb`, or the pod is killed with the streams it has.
+  are kept for another attempt may take 512 MB of it. If you raise
+  `load.body_memory_mb`, raise the memory limit by as much, or the pod is killed
+  with the streams it has.
 
 **The operator adds TLS in front, a PostgreSQL server and backups.** The
 example speaks plain HTTP to its callers. It reaches a database on another
@@ -805,7 +806,9 @@ key is reset, and the account secrets are gone. Keep a copy of the key, apart
 from the copies of the database.
 
 torii wipes the key, the secrets it opens and the tokens of sign-ins from its memory
-once it is done with them, and turns core dumps off for itself and what it starts.
+once it is done with them, and sets the core dump limit to 0 for itself and what it
+starts. On Linux, a crash handler that is given dumps through a pipe decides for
+itself whether it keeps to that; systemd's own does.
 It cannot wipe the copies that the HTTP library makes to send a request. So whoever
 may read the memory of the running process, as root may, can still find secrets.
 

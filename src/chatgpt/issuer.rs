@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use hyper::body::Bytes;
 use serde_json::Value;
 use url::Url;
 use zeroize::Zeroizing;
@@ -12,6 +13,8 @@ use crate::clock::Clock;
 
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
+/// Sent with the others. It is taken out only to be wiped.
+const UNUSED_TOKEN: &str = "id_token";
 const MAX_BODY: usize = 1024 * 1024;
 const DEFAULT_INTERVAL: u64 = 5;
 const SLOW_DOWN_BY: u64 = 5;
@@ -149,13 +152,15 @@ impl Issuer<'_> {
     }
 
     fn form(&self, path: &str, fields: &[(&str, &str)]) -> reqwest::RequestBuilder {
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(fields)
-            .finish();
+        // Wiped when sent. Room for all of it from the start, as growing would
+        // leave copies behind: a byte becomes at most three.
+        let longest = fields.iter().map(|(k, v)| 3 * (k.len() + v.len()) + 2);
+        let mut body = Zeroizing::new(String::with_capacity(longest.sum()));
+        url::form_urlencoded::Serializer::new(&mut *body).extend_pairs(fields);
         self.http
             .post(join(self.base, path))
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(body)
+            .body(Bytes::from_owner(body))
     }
 
     /// Asks for a code the operator enters at `verification_url`.
@@ -250,6 +255,7 @@ impl Issuer<'_> {
         let mut text = |name: &str| taken(&mut body, name);
         let access_token = text("access_token").ok_or_else(unreadable)?;
         let refresh_token = text("refresh_token").ok_or_else(unreadable)?;
+        drop(text(UNUSED_TOKEN));
         let account_id = tokens::account_id(&access_token).ok_or(IssuerError::NoAccount)?;
         Ok(renewed(
             access_token,
@@ -274,7 +280,9 @@ impl Issuer<'_> {
         let Ok(reply) = self.send("refresh", request, REFRESH_TIMEOUT).await else {
             return Refresh::Failed;
         };
-        match (reply.status, reply.error_code().as_deref()) {
+        // Not looked for in a good reply: that would be a copy of its tokens.
+        let error = (reply.status != 200).then(|| reply.error_code()).flatten();
+        match (reply.status, error.as_deref()) {
             (200, _) => {}
             (401, code) if code != Some("invalid_client") => return Refresh::Ended,
             (
@@ -295,7 +303,9 @@ impl Issuer<'_> {
         let Some(access_token) = text("access_token") else {
             return Refresh::Failed;
         };
-        let refresh_token = text("refresh_token").unwrap_or_else(|| current.refresh_token.clone());
+        let refresh_token =
+            text("refresh_token").unwrap_or_else(|| current.refresh_token.clone().into());
+        drop(text(UNUSED_TOKEN));
         Refresh::Renewed(renewed(
             access_token,
             refresh_token,
@@ -307,16 +317,16 @@ impl Issuer<'_> {
 }
 
 /// The text `name` holds, moved out so that no copy of it stays in `body`.
-fn taken(body: &mut Value, name: &str) -> Option<String> {
+fn taken(body: &mut Value, name: &str) -> Option<Zeroizing<String>> {
     match body.get_mut(name)?.take() {
-        Value::String(text) => Some(text),
+        Value::String(text) => Some(text.into()),
         _ => None,
     }
 }
 
 fn renewed(
-    access_token: String,
-    refresh_token: String,
+    mut access_token: Zeroizing<String>,
+    mut refresh_token: Zeroizing<String>,
     account_id: String,
     body: &Value,
     clock: &dyn Clock,
@@ -328,8 +338,8 @@ fn renewed(
     let expires_in = body.get("expires_in").and_then(Value::as_i64);
     ChatGptTokens {
         expires_at: tokens::expires_at(&access_token, expires_in, now),
-        access_token,
-        refresh_token,
+        access_token: std::mem::take(&mut *access_token),
+        refresh_token: std::mem::take(&mut *refresh_token),
         account_id,
         obtained_at: now,
     }

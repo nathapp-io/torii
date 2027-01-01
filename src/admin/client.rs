@@ -13,9 +13,12 @@ use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
+use zeroize::Zeroizing;
 
 use super::ErrorBody;
 
+/// For a body, from the start: growing would leave copies of a secret behind.
+const ROOM: usize = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// For the replies that hold a report, which the gateway gives the database
 /// 60 s for, so that it is the gateway that says when that runs out.
@@ -76,8 +79,11 @@ impl Client {
         target: &str,
         body: &impl Serialize,
     ) -> Result<T, ClientError> {
-        let body = serde_json::to_vec(body).map_err(|error| self.not_answering(error))?;
-        self.call(method, target, body.into(), TIMEOUT).await
+        // It may hold a secret, so it is wiped when sent.
+        let mut json = Zeroizing::new(Vec::with_capacity(ROOM));
+        serde_json::to_writer(&mut *json, body).map_err(|error| self.not_answering(error))?;
+        self.call(method, target, Bytes::from_owner(json), TIMEOUT)
+            .await
     }
 
     fn not_answering(&self, reason: impl ToString) -> ClientError {
