@@ -1360,7 +1360,7 @@ disable_revoked = true
 - After a 401 or 403 torii sends a request of its own with the account's key, as
   [`torii account test`](#testing-an-account) does, at most once in 5 minutes for an
   account. The caller does not wait for it.
-- If the key works, a rest that the refusal began ends. An answer other than 2xx, 401
+- If the key works, a rest that the refusal began ends, unless a 429 or 402 has come since. An answer other than 2xx, 401
   and 403 says nothing.
 - After three checks in a row that were refused with 401, with no good answer to a caller
   between them, the account is **disabled**, but only if another account of the provider has served a
@@ -1388,7 +1388,8 @@ So a check is up to seven requests, of at most 10 seconds each. Name the header 
 you know it: then it is one.
 
 What the checks found is kept in memory, by each instance for itself. Disabling the account or a
-restart forgets it, and so do 2 hours without another refused check and a change of `base_url`, `auth` or
+restart forgets it (another instance does so once it serves a request of that provider
+while the account is disabled), and so do 2 hours without another refused check and a change of `base_url`, `auth` or
 `test_path`. A version from before this setting does not start with it in the config.
 
 ### Refreshing a ChatGPT sign-in
