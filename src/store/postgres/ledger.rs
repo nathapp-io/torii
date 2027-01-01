@@ -6,7 +6,7 @@ use sqlx::{AssertSqlSafe, Postgres as Db, QueryBuilder, Row};
 use super::errors::cancelled;
 use super::uncounted::UNCOUNTED;
 use super::{Postgres, begin};
-use crate::store::ledger::{integer, millis};
+use crate::store::ledger::{integer, millis, most_used};
 use crate::store::queue::Queued;
 use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, Uncounted};
 
@@ -137,6 +137,10 @@ impl Postgres {
              GROUP BY {key}{split}
              ORDER BY name, step"
         );
+        let sql = match step.is_some() && by.is_unbounded() {
+            true => most_used(&sql, "::bigint"),
+            false => sql,
+        };
         self.read_report(sql, values, |row| {
             let count = |column| row.try_get::<i64, _>(column).map(i64::unsigned_abs);
             let report = ReportRow {

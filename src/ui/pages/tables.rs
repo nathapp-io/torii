@@ -156,7 +156,9 @@ pub(super) fn usage(
     }
     let mut sorted: Vec<&GroupHistory> = groups.iter().collect();
     // Stable, so that equal ones stay in the order of their names.
-    sorted.sort_by_key(|group| Reverse(group.total.requests));
+    // The rest comes last, however much it is together.
+    sorted.sort_by_key(|group| (group.total.group.is_empty(), Reverse(group.total.requests)));
+    let others = sorted.iter().any(|group| group.total.group.is_empty());
     let sum = sum(groups.iter().map(|group| &group.total));
     let alone = groups.len() == 1;
     let cells = |name: &str, trend: Markup, row: &UsageRow, share: bool| {
@@ -187,6 +189,7 @@ pub(super) fn usage(
             html! {}
         };
         let name = match one.total.group.as_str() {
+            "" => "all others".to_string(),
             // How the store writes requests that have none.
             "-" => format!("no {}", group.to_lowercase()),
             name => name.to_string(),
@@ -201,6 +204,7 @@ pub(super) fn usage(
         (totalled(label, &columns, of_groups.collect(), total))
         p class="muted" {
             @if !alone { "Each trend has its own scale: compare its shape, not its height. " }
+            @if others { "Only the " (groups.len() - 1) " most used have a row of their own. " }
             @if groups.len() > TRENDS { "Only the " (TRENDS) " most used have a trend. " }
             "Days and hours count in UTC."
         }

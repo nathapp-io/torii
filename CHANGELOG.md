@@ -94,6 +94,16 @@
 - Deleting old usage no longer holds up requests on SQLite while another program has the
   database locked. It is tried again a minute later.
 - A gateway key in the path of a request is refused with 400, as one in the query is.
+- The headers of a request may take about 64 KB, on all ports. It was 400 KB, which a caller
+  without a key could have torii keep on every connection.
+- Replies kept while their usage is read take at most half of `load.body_memory_mb`
+  together, beside the request bodies, and those to one key a quarter of that, but at
+  least 8 MB. The usage of one over 64 KB that finds no room is not known, and a key with
+  a token or cost limit then gets 429 until half of its share is free.
+  The Kubernetes example allows a pod 1280 MiB for it.
+- The usage of models and tags in the web UI has a row for each of the 200 most used, and
+  one for the others together. A caller that sends many tags could make a page of 100 MB.
+  `torii usage` still lists all.
 
 ## 0.2.0 - 2026-12-30
 

@@ -3,6 +3,7 @@
 use serde::Deserialize;
 
 use super::ConfigError;
+use crate::usage::MAX_BODY_BYTES;
 
 /// The most requests under way that a cap may allow.
 pub const MAX_PARALLEL: u32 = 4096;
@@ -19,6 +20,20 @@ pub struct LoadConfig {
     pub parallel_per_project: Option<u32>,
     /// Bytes of request bodies kept for another attempt, over all requests.
     pub body_memory: u64,
+}
+
+impl LoadConfig {
+    /// Bytes of replies kept to read their usage, over all requests. Apart from
+    /// the bodies, so that large ones do not leave the use of others unread.
+    pub fn reply_memory(&self) -> u64 {
+        self.body_memory / 2
+    }
+
+    /// Bytes of them that the replies to one key may take: a quarter, and
+    /// always enough for one of the largest that is read.
+    pub fn reply_share(&self) -> u64 {
+        (self.reply_memory() / 4).max(MAX_BODY_BYTES as u64)
+    }
 }
 
 /// The table as the file spells it.

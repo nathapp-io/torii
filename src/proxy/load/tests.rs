@@ -89,11 +89,90 @@ fn many_threads_never_pass_a_cap() {
 
 #[test]
 fn a_full_budget_is_said_once_a_minute() {
-    let load = Load::default();
+    let memory = Memory::default();
     let start = Instant::now();
     let after = |seconds| start + Duration::from_secs(seconds);
 
-    let said = [0, 1, 59, 60, 61, 120].map(|at| load.is_news(after(at)));
+    let said = [0, 1, 59, 60, 61, 120].map(|at| memory.is_news(after(at)));
 
     assert_eq!(said, [true, false, false, true, false, true]);
+}
+
+/// So that large requests do not keep the use of others from being read.
+#[test]
+fn replies_have_memory_of_their_own() {
+    let load = Arc::new(Load::default());
+    let mut body = load.kept(100);
+    assert!(body.grow(100));
+
+    let mut reply = load.for_reply(1, 50, 50);
+
+    assert!(reply.grow(50));
+    assert!(!load.for_reply(1, 50, 50).grow(1));
+    assert_eq!((load.body_bytes(), load.reply_bytes()), (100, 50));
+    drop(reply);
+    assert_eq!((load.body_bytes(), load.reply_bytes()), (100, 0));
+}
+
+/// A caller that takes its replies slowly holds their memory for as long.
+#[test]
+fn the_replies_to_one_key_leave_memory_for_those_to_others() {
+    let load = Arc::new(Load::default());
+    let mut first = load.for_reply(1, 100, 40);
+    let mut second = load.for_reply(1, 100, 40);
+    assert!(first.grow(30));
+
+    assert!(!second.grow(11), "more than is left of its share");
+    assert!(second.grow(10));
+    assert!(load.for_reply(2, 100, 40).grow(40));
+    assert_eq!(load.reply_bytes(), 40, "a refusal takes nothing");
+
+    drop(first);
+    assert!(second.grow(30), "what was given back is there again");
+    drop(second);
+    assert_eq!(load.reply_bytes(), 0);
+    assert!(load.replies.of_keys().is_empty(), "no key is remembered");
+}
+
+#[test]
+fn a_key_is_short_from_a_refusal_until_half_its_share_is_free() {
+    let load = Arc::new(Load::default());
+    let mut first = load.for_reply(1, 100, 40);
+    let mut second = load.for_reply(1, 100, 40);
+    let mut stalled = load.for_reply(1, 100, 40);
+    let mut other = load.for_reply(2, 100, 80);
+    assert!(first.grow(10) && second.grow(10) && stalled.grow(20));
+    assert!(!load.is_short(1), "full, but nothing was refused");
+
+    assert!(!load.for_reply(1, 100, 40).grow(1));
+    assert!(load.is_short(1));
+    assert!(!load.is_short(2));
+    drop(first);
+    assert!(load.is_short(1), "less than half is free");
+    drop(second);
+    assert!(
+        !load.is_short(1),
+        "one that stalls does not hold up the key"
+    );
+    drop(stalled);
+
+    // Not of its own doing.
+    assert!(other.grow(80));
+    assert!(!load.for_reply(1, 100, 40).grow(21));
+    assert!(!load.is_short(1));
+}
+
+#[test]
+fn what_a_refused_reply_gives_back_does_not_end_the_shortage() {
+    let load = Arc::new(Load::default());
+    let mut held = load.for_reply(1, 100, 40);
+    let mut refused = load.for_reply(1, 100, 40);
+    assert!(held.grow(20) && refused.grow(10));
+    assert!(!refused.grow(20));
+
+    drop(refused);
+    assert!(load.is_short(1), "the other still holds as much");
+
+    drop(held);
+    assert!(!load.is_short(1));
 }

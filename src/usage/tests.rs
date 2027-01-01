@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use super::*;
+use crate::proxy::Load;
 use crate::wire::Wire;
 
 const SSE: Option<&str> = Some("text/event-stream; charset=utf-8");
@@ -386,4 +389,60 @@ fn a_byte_order_mark_before_the_reply_is_passed_over() {
             assert_eq!(got.output, Some(57), "{kind:?}");
         }
     }
+}
+
+#[test]
+fn a_body_is_read_within_the_memory_there_is_and_gives_it_back() {
+    let load = Arc::new(Load::default());
+    let whole = format!("{}{CHAT_BODY}", " ".repeat(UNCOUNTED_BYTES));
+    let whole = whole.as_bytes();
+    let counted = CHAT_BODY.len() as u64;
+    let tap = |budget| {
+        let kept = load.for_reply(1, budget, budget);
+        UsageTap::new(Wire::OpenAiChat, JSON, None).within(kept)
+    };
+
+    let mut fits = tap(counted);
+    fits.feed(whole);
+    assert_eq!(load.reply_bytes(), counted);
+    assert_eq!(fits.finish().output, Some(2));
+    assert_eq!(load.reply_bytes(), 0);
+
+    let mut too_much = tap(counted - 1);
+    for part in whole.chunks(1000) {
+        too_much.feed(part);
+    }
+    // Nothing is held for what is not read any more.
+    assert_eq!(load.reply_bytes(), 0);
+    assert_eq!(too_much.finish(), Usage::default());
+}
+
+#[test]
+fn a_body_has_no_more_memory_than_it_counts() {
+    let load = Arc::new(Load::default());
+    let kept = load.for_reply(1, 1 << 20, 1 << 20);
+    let mut tap = UsageTap::new(Wire::OpenAiChat, JSON, None).within(kept);
+
+    for _ in 0..100 {
+        tap.feed(&[b' '; 1000]);
+    }
+
+    let Source::Body(body) = &tap.source else {
+        panic!("it is not read");
+    };
+    let counted = body.capacity() - UNCOUNTED_BYTES;
+    assert_eq!(load.reply_bytes(), counted as u64);
+}
+
+/// Else a key could fill the memory to have the rest of its use not counted.
+#[test]
+fn a_small_body_is_read_when_no_memory_is_left() {
+    let load = Arc::new(Load::default());
+    let mut tap = UsageTap::new(Wire::OpenAiChat, JSON, None).within(load.for_reply(1, 0, 0));
+
+    for part in CHAT_BODY.as_bytes().chunks(10) {
+        tap.feed(part);
+    }
+
+    assert_eq!(tap.finish().output, Some(2));
 }

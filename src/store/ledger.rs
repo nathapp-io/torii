@@ -3,6 +3,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::reports::MOST_GROUPS;
 use super::uncounted::Uncounted;
 use super::{Backend, Store, StoreError};
 use crate::config::Price;
@@ -171,6 +172,31 @@ pub struct ReportRow {
     /// from before there was a mark for that counts when its reply was a 2xx on
     /// a wire that reports usage.
     pub unknown_usage: u64,
+}
+
+impl GroupBy {
+    /// Whether there may be any number of groups, as the operator makes none of
+    /// them.
+    pub(super) fn is_unbounded(self) -> bool {
+        matches!(self, GroupBy::Tag | GroupBy::Model)
+    }
+}
+
+/// The statement of a history whose groups `used` names, a whole statement, with
+/// all but the most used of them summed up under an empty name. The ledger is
+/// read once. `whole` has a sum of counts be a whole number again.
+pub(super) fn most_used(used: &str, whole: &str) -> String {
+    format!(
+        "WITH used (name, requests, tokens, cost, counted, unpriced, unreported, step)
+              AS MATERIALIZED ({used}),
+          top AS (SELECT name FROM used GROUP BY name
+                  ORDER BY SUM(requests) DESC, name LIMIT {MOST_GROUPS}),
+          named AS (SELECT CASE WHEN name IN (SELECT name FROM top) THEN name ELSE '' END
+                        AS own, used.* FROM used)
+         SELECT own, SUM(requests){whole}, SUM(tokens), SUM(cost), SUM(counted){whole},
+             SUM(unpriced){whole}, SUM(unreported){whole}, step
+         FROM named GROUP BY own, step ORDER BY own, step"
+    )
 }
 
 /// The length of time that a history is split by. In UTC, as limits count.
