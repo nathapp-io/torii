@@ -34,6 +34,36 @@ pub struct Usage {
     pub billed: Option<f64>,
 }
 
+/// How far a stream is towards its last event.
+#[derive(Default)]
+struct Ending {
+    /// A chat reply gave its reason to stop. Its counts may follow.
+    stopped: bool,
+    /// Nothing of the reply is still to come.
+    reached: bool,
+}
+
+impl Ending {
+    /// Takes the next event of a stream.
+    fn read(&mut self, wire: Wire, event: &Value) {
+        let kind = event["type"].as_str().unwrap_or_default();
+        self.reached |= match wire {
+            Wire::AnthropicMessages => kind == "message_stop",
+            Wire::OpenAiResponses => matches!(
+                kind,
+                "response.completed" | "response.incomplete" | "response.failed"
+            ),
+            Wire::OpenAiChat => {
+                let mut choices = event["choices"].as_array().into_iter().flatten();
+                self.stopped |= choices.any(|choice| choice["finish_reason"].is_string());
+                // Some tools leave here, before the `[DONE]` that says no more.
+                self.stopped && event["usage"].is_object()
+            }
+            Wire::Opaque => false,
+        };
+    }
+}
+
 enum Source {
     /// No type was named: the first character tells which it is.
     Unnamed,
@@ -49,6 +79,7 @@ pub struct UsageTap {
     wire: Wire,
     openai_total: Option<u64>,
     usage: Usage,
+    ending: Ending,
     /// What the memory of a body is taken from; without it only its size counts.
     kept: Option<Kept>,
 }
@@ -71,6 +102,7 @@ impl UsageTap {
             wire,
             openai_total: None,
             usage: Usage::default(),
+            ending: Ending::default(),
             kept: None,
         }
     }
@@ -100,6 +132,9 @@ impl UsageTap {
             Source::Stream(splitter) => {
                 splitter.dispatch(chunk, &mut self.kept, |event| {
                     // `[DONE]` and other non-JSON data carry no usage.
+                    if self.wire == Wire::OpenAiChat && event.data.trim() == "[DONE]" {
+                        self.ending.reached = true;
+                    }
                     if let Ok(document) = serde_json::from_str(&event.data) {
                         read(
                             self.wire,
@@ -107,6 +142,7 @@ impl UsageTap {
                             &mut self.usage,
                             &mut self.openai_total,
                         );
+                        self.ending.read(self.wire, &document);
                     }
                 });
             }
@@ -120,7 +156,13 @@ impl UsageTap {
         }
     }
 
-    pub fn finish(mut self) -> Usage {
+    pub fn finish(self) -> Usage {
+        self.close().0
+    }
+
+    /// The usage, and whether what came of the reply was all of it. Of one that
+    /// is not read, that is not known, and so false.
+    pub fn close(mut self) -> (Usage, bool) {
         // What was cut short is no JSON, and counts nothing.
         if matches!(self.source, Source::Stream(_)) {
             self.feed(b"\r\r");
@@ -133,8 +175,9 @@ impl UsageTap {
                 &mut self.usage,
                 &mut self.openai_total,
             );
+            self.ending.reached = true;
         }
-        self.usage
+        (self.usage, self.ending.reached)
     }
 
     /// `chunk` without what it holds of a byte order mark that starts the reply.
