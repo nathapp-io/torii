@@ -11,6 +11,11 @@
 - A conversation of Claude Code stays on one account, by its header
   `x-claude-code-session-id`. Codex CLI's `session-id` is read as well, so its subagents
   keep to the account of the session they belong to.
+- `torii status` and the page Accounts show how full the limits of a subscription are and
+  when they reset: of ChatGPT from its replies, and of opencode Go with the new setting
+  `quota_path`, where torii then asks every 5 minutes. The alert `quota_near` tells when
+  `alerts.limit_percent` of one is used. An older version does not start with `quota_path`
+  in the config.
 
 ## 0.3.0 - 2027-01-02
 

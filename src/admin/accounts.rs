@@ -158,6 +158,9 @@ pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountIn
     } else {
         ("active", None, None)
     };
+    // Not what was said of an account whose provider has since changed.
+    let provider = state.config.providers.get(&account.provider);
+    let quota = provider.map(|provider| state.pool.quota(account.id, provider.quota_source()));
     Ok(AccountInfo {
         id: account.id,
         provider: account.provider,
@@ -165,6 +168,7 @@ pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountIn
         state: kind.to_string(),
         until,
         reason,
+        quota: quota.into_iter().flatten().map(Into::into).collect(),
         enabled: account.enabled,
         kind: account.kind,
     })

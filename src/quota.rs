@@ -1,0 +1,139 @@
+//! How full a provider says an account's own limits are, such as those of a
+//! subscription. It is shown and told, and nothing else goes by it.
+
+mod ask;
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::http::HeaderMap;
+use serde::{Deserialize, Serialize};
+
+pub use ask::Asking;
+pub(crate) use ask::keep_asking;
+
+use crate::calendar::{parse_rfc3339, rfc3339, short};
+
+const HOUR: u64 = 60;
+const DAY: u64 = 24 * HOUR;
+/// The names of opencode's limits, and how long each is, in minutes.
+const OPENCODE: [(&str, u64); 3] = [
+    ("rolling", 5 * HOUR),
+    ("weekly", 7 * DAY),
+    ("monthly", MONTH),
+];
+/// Of 30 days; no other length is called a month.
+const MONTH: u64 = 30 * DAY;
+
+/// One limit of an account, as the provider last told.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    /// By its length: `5h`, `week`, `month` or such as `3d`.
+    pub name: String,
+    /// How much is used, from 0 to 100.
+    pub percent: f64,
+    pub resets: SystemTime,
+    pub seen: SystemTime,
+}
+
+/// A limit as it is listed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuotaInfo {
+    pub limit: String,
+    /// Rounded down, so that only a spent one reads as full.
+    pub percent: u8,
+    /// These in RFC 3339.
+    pub resets: String,
+    pub seen: String,
+}
+
+impl From<Limit> for QuotaInfo {
+    fn from(limit: Limit) -> QuotaInfo {
+        QuotaInfo {
+            limit: limit.name,
+            percent: limit.percent.floor() as u8,
+            resets: rfc3339(limit.resets),
+            seen: rfc3339(limit.seen),
+        }
+    }
+}
+
+/// Such as `5h 30% (15:00), week 82% (4 Jan)`; `-` when nothing is known.
+/// `now` is in RFC 3339.
+pub(crate) fn words(quota: &[QuotaInfo], now: &str) -> String {
+    if quota.is_empty() {
+        return "-".to_string();
+    }
+    let each = quota.iter().map(|one| {
+        let resets = short(&one.resets, now);
+        format!("{} {}% ({resets})", one.limit, one.percent)
+    });
+    each.collect::<Vec<_>>().join(", ")
+}
+
+/// Reads what opencode answers for its usage; `None` when it is not that. A
+/// limit that makes no sense is left out.
+pub(crate) fn opencode(body: &[u8], now: SystemTime) -> Option<Vec<Limit>> {
+    #[derive(Deserialize)]
+    struct Reply {
+        usage: serde_json::Map<String, serde_json::Value>,
+    }
+    let Reply { usage } = serde_json::from_slice(body).ok()?;
+    let limits = OPENCODE.iter().filter_map(|(name, minutes)| {
+        let one = usage.get(*name)?;
+        let resets = parse_rfc3339(one.get("resetsAt")?.as_str()?)?;
+        limit(one.get("percent")?.as_f64()?, *minutes, resets, now)
+    });
+    Some(limits.collect())
+}
+
+/// Reads the headers that ChatGPT sends with a reply to Codex, shortest limit
+/// first. Which of the two is called primary differs between plans.
+pub(crate) fn codex(headers: &HeaderMap, now: SystemTime) -> Vec<Limit> {
+    let text = |which: &str, what: &str| {
+        let value = headers.get(format!("x-codex-{which}-{what}"))?;
+        value.to_str().ok().map(str::trim)
+    };
+    let read = |which: &str| {
+        let percent = text(which, "used-percent")?.parse().ok()?;
+        let minutes = text(which, "window-minutes")?.parse().ok()?;
+        let resets = text(which, "reset-at")?.parse().ok()?;
+        let resets = UNIX_EPOCH.checked_add(Duration::from_secs(resets))?;
+        Some((minutes, limit(percent, minutes, resets, now)?))
+    };
+    let mut limits: Vec<(u64, Limit)> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|which| read(which))
+        .collect();
+    limits.sort_by_key(|(minutes, _)| *minutes);
+    // Two of one length could not be told apart.
+    limits.dedup_by_key(|(minutes, _)| *minutes);
+    limits.into_iter().map(|(_, limit)| limit).collect()
+}
+
+fn limit(percent: f64, minutes: u64, resets: SystemTime, now: SystemTime) -> Option<Limit> {
+    // A time that cannot be written as a date is none.
+    let latest = now.checked_add(Duration::from_secs(400 * DAY * 60))?;
+    if !(percent >= 0.0 && percent.is_finite()) || resets <= now || resets > latest {
+        return None;
+    }
+    Some(Limit {
+        name: name(minutes)?,
+        percent: percent.min(100.0),
+        resets,
+        seen: now,
+    })
+}
+
+fn name(minutes: u64) -> Option<String> {
+    Some(match minutes {
+        0 => return None,
+        MONTH => "month".to_string(),
+        _ if minutes == 7 * DAY => "week".to_string(),
+        _ if minutes.is_multiple_of(DAY) => format!("{}d", minutes / DAY),
+        _ if minutes.is_multiple_of(HOUR) => format!("{}h", minutes / HOUR),
+        _ => format!("{minutes}min"),
+    })
+}
+
+#[cfg(test)]
+mod tests;

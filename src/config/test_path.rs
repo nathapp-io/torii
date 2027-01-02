@@ -18,6 +18,14 @@ pub(super) fn read(raw: Option<String>) -> Result<Option<String>, &'static str> 
         .ok_or("must be a path below `base_url` such as v1/models, without a query")
 }
 
+/// Where the accounts' own limits are asked for; as `read`.
+pub(super) fn quota(raw: Option<String>, auth: &AuthStyle) -> Result<Option<String>, &'static str> {
+    if raw.is_some() && matches!(auth, AuthStyle::ChatGpt | AuthStyle::None) {
+        return Err("is for providers whose accounts have a key");
+    }
+    read(raw)
+}
+
 /// Whether accounts whose key is refused go out of use. Only a request to
 /// `test_path` tells that a key is refused and not a caller's request.
 pub(super) fn revoked(

@@ -1,21 +1,26 @@
 //! The provider accounts, and what each did today.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use maud::{Html as Markup, html};
 
-use super::figures::{count, stamp};
+use super::figures::{count, stamp, time};
 use super::layout::{Current, Listed, View, as_of, page};
 use super::tables::{ACTIONS, button, link, named, table, text};
 use crate::admin::{self, AccountInfo, NO_SECRET};
 use crate::attention::words;
+use crate::calendar::parse_rfc3339;
 use crate::config::AuthStyle;
 use crate::store::{AccountKind, Totals};
 use crate::ui::App;
 use crate::ui::numbers::WAIT;
 use crate::ui::signed_in::SignedIn;
+
+/// From what age on a quota says when it was seen.
+const OLD: Duration = Duration::from_secs(15 * 60);
 
 pub(in crate::ui) async fn list(signed: SignedIn, State(app): State<App>) -> Response {
     let listed = match Listed::read(&app).await {
@@ -117,6 +122,8 @@ fn of_provider(
 ) -> Markup {
     // An order can only be set for a provider that is configured.
     let movable = view.listed.state.config.providers.contains_key(provider);
+    // Only for a provider that says something of its limits.
+    let limited = accounts.iter().any(|account| !account.quota.is_empty());
     let rows = accounts.iter().enumerate().map(|(at, account)| {
         let (requests, tokens) = match used {
             None => ("-".to_string(), "-".to_string()),
@@ -127,9 +134,11 @@ fn of_provider(
                 (count(requests as f64), count(tokens as f64))
             }
         };
-        vec![
-            named(&account.name, account.id),
-            state(account, now),
+        let mut cells = vec![named(&account.name, account.id), state(account, now)];
+        if limited {
+            cells.push(quota(view, account, now));
+        }
+        cells.extend([
             text(requests),
             text(tokens),
             actions(
@@ -138,17 +147,42 @@ fn of_provider(
                 movable && at > 0,
                 movable && at + 1 < accounts.len(),
             ),
-        ]
+        ]);
+        cells
     });
-    let columns = [
-        "Account",
-        "State",
-        "Requests today",
-        "Tokens today",
-        ACTIONS,
-    ];
+    let mut columns = vec!["Account", "State"];
+    if limited {
+        columns.push("Quota used");
+    }
+    columns.extend(["Requests today", "Tokens today", ACTIONS]);
     let label = format!("Accounts of {provider}");
     table(&label, &columns, rows.collect())
+}
+
+/// How full the account's own limits are, a line each.
+fn quota(view: &View, account: &AccountInfo, now: &str) -> Markup {
+    let state = &view.listed.state;
+    let old = |seen: &str| {
+        let age = state.clock.now().duration_since(parse_rfc3339(seen)?);
+        let age = age.unwrap_or_default();
+        (age >= OLD).then(|| time(seen, now))
+    };
+    html! {
+        @if account.quota.is_empty() { "-" }
+        @for one in &account.quota {
+            div {
+                (one.limit) " " (one.percent) "%"
+                @if one.percent >= state.config.alerts.limit_percent {
+                    ", " strong { "nearly full" }
+                }
+                // The script adds the reader's own time at the end of it.
+                ", " span data-utc=(one.resets) { "resets " (time(&one.resets, now)) }
+                @if let Some(seen) = old(&one.seen) {
+                    ", as of " (seen)
+                }
+            }
+        }
+    }
 }
 
 /// What can be done with an account as it is now.

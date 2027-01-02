@@ -32,6 +32,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::quota::QuotaInfo;
 use crate::store::{AccountKind, StoreError, UNAVAILABLE_MESSAGE, log_unavailable};
 pub use account_test::{Tested, Verdict};
 pub(crate) use accounts::{
@@ -47,7 +48,7 @@ pub use logins::{
 };
 pub(crate) use names::{PROJECT_NAME_RULE, check_name, check_project_name, is_project_name};
 pub use parallel::NewParallel;
-pub(crate) use probe::{Probed, probe, probe_made_up, probe_without_key};
+pub(crate) use probe::{NoAnswer, Probed, fetch, probe, probe_made_up, probe_without_key};
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
     create_project, delete_project, projects, save_project, set_project_enabled,
@@ -191,6 +192,10 @@ pub struct AccountInfo {
     pub state: String,
     pub until: Option<String>,
     pub reason: Option<String>,
+    /// How full the provider says its own limits are; empty when that is not
+    /// known, and from an older gateway.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota: Vec<QuotaInfo>,
     /// As stored, whatever `state` says. For the web UI, not sent to the CLI.
     #[serde(skip)]
     pub enabled: bool,

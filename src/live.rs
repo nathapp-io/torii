@@ -248,6 +248,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         allow_paths,
         test_path,
         disable_revoked,
+        quota_path,
         // No setting of the operator's.
         built_in: _,
     } = old;
@@ -264,6 +265,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         ("allow_paths", *allow_paths != new.allow_paths),
         ("test_path", *test_path != new.test_path),
         ("disable_revoked", *disable_revoked != new.disable_revoked),
+        ("quota_path", *quota_path != new.quota_path),
     ];
     listed(settings)
 }
@@ -329,21 +331,26 @@ impl Gateway {
 
 impl FromRef<Gateway> for AppState {
     fn from_ref(gateway: &Gateway) -> AppState {
-        // Counted first: a secret written for a later config is then counted
-        // after this, whatever happens in between.
-        let written = gateway.state.pool.writes();
-        AppState {
-            config: gateway.live.current(),
-            arrival: Arrival {
-                written,
-                live: Some(gateway.live.clone()),
-            },
-            ..gateway.state.clone()
-        }
+        gateway.state.arriving(&gateway.live)
     }
 }
 
 impl AppState {
+    /// For a request that arrives now.
+    pub(crate) fn arriving(&self, live: &Arc<Live>) -> AppState {
+        // Counted first: a secret written for a later config is then counted
+        // after this, whatever happens in between.
+        let written = self.pool.writes();
+        AppState {
+            config: live.current(),
+            arrival: Arrival {
+                written,
+                live: Some(live.clone()),
+            },
+            ..self.clone()
+        }
+    }
+
     /// The config in use now, which may be a later one than this request's.
     pub(crate) fn config_now(&self) -> Arc<Config> {
         match &self.arrival.live {

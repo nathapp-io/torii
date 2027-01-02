@@ -1,6 +1,6 @@
 //! `torii status` and `torii usage`.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use clap::Args;
 
@@ -9,7 +9,9 @@ use super::{CliError, account, table};
 use crate::admin::client::Client;
 use crate::admin::report::{DAY_SECS, Kept, span};
 use crate::admin::{StatusRow, UsageRow};
+use crate::calendar::rfc3339;
 use crate::cost::Cost;
+use crate::quota::words;
 
 #[derive(Args)]
 pub struct UsageArgs {
@@ -28,19 +30,22 @@ pub(super) async fn status(format: &Format, client: &Client) -> Result<(), CliEr
     if format.printed(&status)? {
         return Ok(());
     }
+    let now = rfc3339(SystemTime::now());
     let rows: Vec<_> = status
         .into_iter()
         .map(|row| {
+            let quota = words(&row.account.quota, &now);
             let [id, provider, name, state, until, reason] = account::cells(row.account);
             let (requests, tokens) = (row.requests.to_string(), row.tokens.to_string());
             let sessions = row.sessions.to_string();
             [
-                id, provider, name, state, until, reason, requests, tokens, sessions,
+                id, provider, name, state, until, reason, requests, tokens, sessions, quota,
             ]
         })
         .collect();
     let header = [
         "ID", "PROVIDER", "NAME", "STATE", "UNTIL", "REASON", "REQUESTS", "TOKENS", "SESSIONS",
+        "QUOTA",
     ];
     print(&table(header, &rows, "there are no accounts"))?;
     Ok(())

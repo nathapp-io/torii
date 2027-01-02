@@ -1040,6 +1040,7 @@ allow_insecure_http = false      # default
 # user_agent = "example-tool/1.0"  # unset by default
 # test_path = "models"           # unset by default; see Testing an account
 # disable_revoked = true         # false by default; see A key that is refused
+# quota_path = "v1/usage"        # unset by default; see How full an account is
 
 [providers.my-provider.prices."example-model"]
 input = 0.5                      # USD per million tokens
@@ -1062,7 +1063,7 @@ tiers = [
 | `ui.listen` | The UI's address: loopback only by default, and not on the port of `listen`. `0.0.0.0` or `[::]` also works when `allow_non_loopback = true`. |
 | `ledger.keep_days` | How many days usage is kept; from 35 to 3650. Without it, for good. See [How long usage is kept](#how-long-usage-is-kept). |
 | `alerts.command` | The program that is told what needs you: a list with its absolute path and then its arguments. None by default. See [Alerts](#alerts). |
-| `alerts.limit_percent` | How full a limit is when it is first told of; from 1 to 99, by default 80. |
+| `alerts.limit_percent` | How full a limit is when it is first told of, of a key or project and of a provider's account; from 1 to 99, by default 80. |
 | `load.parallel_per_key`, `load.parallel_per_project` | How many requests one key, or all keys of one project together, may have under way; from 1 to 4096. No cap by default. See [Parallel requests](#parallel-requests). |
 | `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. Replies and streamed events may take half as much again while their usage is read, beside the first 64 KB of each. |
 | `metrics.listen` | The address of the port for a collector, `127.0.0.1:8062` by default. Without a `[metrics]` table there is no such port (see [Metrics](#metrics)). A change needs a restart. |
@@ -1075,6 +1076,7 @@ tiers = [
 | `allow_paths` | What a gateway key may call at this provider; see [Paths a key can reach](#paths-a-key-can-reach). Every path by default. |
 | `test_path` | The path below `base_url` that `torii account test` asks for; see [Testing an account](#testing-an-account). Unset by default. |
 | `disable_revoked` | `true` takes an account out of use once its key is refused; see [A key that is refused](#a-key-that-is-refused). Needs `test_path`; not for `auth` `chatgpt` or `none`. Default `false`. |
+| `quota_path` | The path below `base_url` where opencode Go says how full an account's limits are; see [How full an account is](#how-full-an-account-is). Not for `auth` `chatgpt` or `none`. Unset by default. |
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
 | `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body that is streamed (over 32 MB, or without room in `load.body_memory_mb`), that includes the whole upload. A reply that keeps coming has no overall deadline. |
@@ -1213,7 +1215,7 @@ torii key enable 1
 torii key replace 1           # a new secret, printed once; the old one stops
 torii key delete 2            # for good
 
-torii status                  # each account, today's requests and tokens (UTC), live sessions
+torii status                  # each account, today's requests and tokens (UTC), live sessions, quota
 torii refused --since 24h     # which keys were refused, why and how often
 torii requests --failed       # single requests; also --key, --project, --account
 torii health                  # how often each account fails, and how soon it replies
@@ -1415,6 +1417,38 @@ What the checks found is kept in memory, by each instance for itself. Disabling 
 restart forgets it (another instance does so once it serves a request of that provider
 while the account is disabled), and so do 2 hours without another refused check and a change of `base_url`, `auth` or
 `test_path`. A version from before this setting does not start with it in the config.
+
+### How full an account is
+
+Some subscriptions have limits of their own, such as for 5 hours and for a week. Where torii knows
+how full they are, `torii status` shows it under `QUOTA`, and so does the page Accounts:
+
+```
+5h 30% (15:00), week 82% (4 Jan)
+```
+
+That is 30% of the 5 hours used, which begin anew at 15:00 UTC, and 82% of the week, until
+4 January. With [alerts](#alerts) on, you are told when `alerts.limit_percent` of one is used.
+
+- **ChatGPT** says it in its replies to Codex, so it is known from an account's first request on,
+  without a setting.
+- **opencode Go** says it at an address of its own. Name it, and torii asks there for each enabled
+  account at the start and every 5 minutes, with the account's key:
+
+  ```toml
+  [providers.opencode-go]
+  base_url = "https://opencode.ai"
+  quota_path = "inference/go/v1/usage"
+  ```
+
+  A version from before this setting does not start with it in the config.
+
+torii only shows this. It chooses no account by it, and an account is neither rested nor disabled
+for what comes of asking. When an answer fails, the last numbers stay, and the page says from
+when they are once they are 15 minutes old; `torii status --json` always has the time, as `seen`. A limit whose reset has passed is left
+out until there is a new number. The numbers are in memory, by each instance for itself, and begin anew
+with a new secret or sign-in, with `torii account enable` and with a restart. So does the alert, and
+those of a provider whose `base_url`, `auth` or `quota_path` you change are no longer shown.
 
 ### Refreshing a ChatGPT sign-in
 
@@ -2113,6 +2147,7 @@ usage takes long: up to once an hour. It tells of:
 | `account_not_ready` | an account beside a working one has not worked for 10 minutes, or torii disabled it, as after a ChatGPT sign-in has ended |
 | `provider_ready`, `account_ready` | one of those works again |
 | `limit_near`, `limit_reached` | a key or project has used `limit_percent` of a limit, or all of it; each once in the limit's day, week or month |
+| `quota_near` | an account has used `limit_percent` of a limit of its subscription; once until that resets (see [How full an account is](#how-full-an-account-is)) |
 | `limits_unreadable` | the limits of a key or project cannot be read, so its requests fail |
 | `stopped` | a key or project was stopped by uncounted use |
 | `key_expires`, `key_expired` | a key expires within 7 days, or has expired |

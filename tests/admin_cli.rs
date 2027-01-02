@@ -211,25 +211,57 @@ async fn status_shows_cooling_and_disabled_with_reason() {
 
     assert_eq!(empty.stdout, "there are no accounts\n");
     let until = "2027-01-15T08:05:00Z";
-    let one = ["1", "prov", "one", "cooling", until, "quota", "0", "0", "0"];
+    let one = [
+        "1", "prov", "one", "cooling", until, "quota", "0", "0", "0", "-",
+    ];
     assert_eq!(row(&status.stdout, "one"), one);
     let two = [
-        "2", "prov", "two", "cooling", until, "rejected", "0", "0", "0",
+        "2", "prov", "two", "cooling", until, "rejected", "0", "0", "0", "-",
     ];
     assert_eq!(row(&status.stdout, "two"), two);
-    let three = ["3", "prov", "three", "active", "-", "-", "1", "10", "0"];
+    let three = [
+        "3", "prov", "three", "active", "-", "-", "1", "10", "0", "-",
+    ];
     assert_eq!(row(&status.stdout, "three"), three);
     let four = row(&status.stdout, "four");
     assert_eq!(
         four[3..],
-        ["disabled", "-", "disabled", "by", "operator", "0", "0", "0"]
+        [
+            "disabled", "-", "disabled", "by", "operator", "0", "0", "0", "-"
+        ]
     );
     assert!(!status.stdout.contains("sk-marker"));
 
     // Today's counts start again at midnight UTC.
     gateway.clock.advance(Duration::from_secs(16 * 3600));
     let next = ok(&gateway, &["status"]).await;
-    assert_eq!(row(&next.stdout, "three")[6..], ["0", "0", "0"]);
+    assert_eq!(row(&next.stdout, "three")[6..], ["0", "0", "0", "-"]);
+}
+
+#[tokio::test]
+async fn status_shows_how_full_an_accounts_own_limits_are() {
+    let (_upstream, gateway) = setup().await;
+    gateway.account("prov", "one", "sk-marker").await;
+    let now = torii::clock::Clock::now(&*gateway.clock);
+    let source = gateway.state.config.providers["prov"].quota_source();
+    let limit = torii::quota::Limit {
+        name: "week".to_string(),
+        percent: 82.9,
+        // Years from the day this test runs on, so a date and not a time.
+        resets: now + Duration::from_secs(20_000 * 86_400),
+        seen: now,
+    };
+    gateway
+        .pool
+        .note_quota(gateway.pool.taken(1), source, vec![limit]);
+
+    let status = ok(&gateway, &["status"]).await;
+
+    assert_eq!(
+        row(&status.stdout, "one")[9..],
+        ["week", "82%", "(18", "Oct)"]
+    );
+    assert!(status.stdout.lines().next().unwrap().ends_with("QUOTA"));
 }
 
 #[tokio::test]
