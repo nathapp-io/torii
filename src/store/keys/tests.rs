@@ -187,3 +187,50 @@ async fn an_unreadable_stored_limit_list_is_an_error() {
         assert!(matches!(result, Err(StoreError::LimitList)), "{stored}");
     }
 }
+
+#[tokio::test]
+async fn a_key_form_commit_failure_rolls_back_the_move_and_limits() {
+    let db = TestDb::temporary().await;
+    let s = db.store().await;
+    let (original, plain) = s.create_key("original", None).await.unwrap();
+    let project = s.create_project("destination", None, &[]).await.unwrap();
+    let old = s
+        .key_listing()
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .snapshot
+        .unwrap();
+    db.execute(
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE child (parent_id INTEGER REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_commit AFTER UPDATE OF limits ON gateway_keys
+         BEGIN INSERT INTO child VALUES (1); END;",
+        "CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE check_violation; END $$;
+         CREATE CONSTRAINT TRIGGER fail_commit AFTER UPDATE ON gateway_keys
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.limits IS NOT NULL)
+         EXECUTE FUNCTION fail_commit();",
+    ).await;
+    if !db.is_postgres() {
+        s.conn()
+            .unwrap()
+            .execute_batch("PRAGMA foreign_keys = ON")
+            .unwrap();
+    }
+    let change = KeyChange {
+        label: Some("moved".into()),
+        project: Some(project.name),
+        ..Default::default()
+    };
+    let rules = [parse_rule("day:requests=5").unwrap()];
+    let result = s.save_key(old, change, project.id, Some(&rules)).await;
+    assert!(
+        matches!(result, Err(StoreError::Sqlite(_) | StoreError::Postgres(_))),
+        "{result:?}"
+    );
+    let found = s.find_key(&plain).await.unwrap().unwrap();
+    assert_eq!(found.key, original);
+    assert!(found.limits.unwrap().is_empty());
+}

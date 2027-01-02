@@ -293,3 +293,83 @@ async fn the_window_that_ends_last_wins_across_both_sets() {
         assert_eq!(reached.unwrap(), Some(expected), "{keys:?} {projects:?}");
     }
 }
+
+#[tokio::test]
+async fn regression_decimal_cost_at_the_ceiling() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    for cost in [0.1, 0.7] {
+        store.record(LedgerRow {
+            cost_usd: Some(cost),
+            ..ledger_row()
+        });
+        assert!(store.flush(Duration::from_secs(5)).await);
+    }
+    let now = at(WEDNESDAY + 1);
+    assert!(
+        key_check(&store, &[rule("day:cost=0.80")], now)
+            .await
+            .is_some()
+    );
+    assert!(
+        key_check(&store, &[rule("day:cost=0.800000001")], now)
+            .await
+            .is_none()
+    );
+    assert!(!rule("day:cost=0.000000000001").is_reached_by(0.0));
+}
+
+#[tokio::test]
+async fn many_small_charges_reach_the_exact_daily_budget() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let (key, _) = store.create_key("meter", None).await.unwrap();
+    let columns = "(at,key_id,provider,wire,status,latency_ms,completed,cost_usd,uid)";
+    let values = format!(
+        "SELECT {}, {}, 'prov', 'opaque', 200, 1, TRUE, 0.00001, CAST(i AS TEXT) FROM series",
+        WEDNESDAY * 1000,
+        key.id
+    );
+    let sqlite = format!(
+        "WITH RECURSIVE series(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM series WHERE i<100000)
+         INSERT INTO ledger {columns} {values}"
+    );
+    let postgres = format!(
+        "INSERT INTO ledger {columns} WITH series AS (SELECT generate_series(1,100000) AS i) {values}"
+    );
+    db.execute(&sqlite, &postgres).await;
+    let start = window_start(Window::Day, at(WEDNESDAY));
+    let totals = store
+        .totals(&[(Scope::Key(key.id), start), (Scope::Project(1), start)])
+        .await
+        .unwrap();
+    for t in totals {
+        assert_eq!(t.requests, 100000);
+        assert_eq!(t.cost_usd, 1.0);
+        assert!(rule("day:cost=1").reached(&t));
+        assert!(!rule("day:cost=1.000000000001").reached(&t));
+    }
+}
+
+#[tokio::test]
+async fn queued_and_stored_charges_round_once_per_request() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    for count in [1, 7, 92] {
+        for _ in 0..count {
+            store.record(LedgerRow {
+                cost_usd: Some(0.0100000000001),
+                ..ledger_row()
+            });
+        }
+        let starts = [(Scope::Key(1), at(WEDNESDAY)), (Scope::Key(1), at(0))];
+        let before = store.totals(&starts).await.unwrap();
+        assert!(store.flush(Duration::from_secs(5)).await);
+        let after = store.totals(&starts).await.unwrap();
+        assert_eq!(before, after);
+        for total in after {
+            assert_eq!(total.cost_usd, total.requests as f64 / 100.0);
+            assert_eq!(rule("day:cost=1").reached(&total), count == 92);
+        }
+    }
+}

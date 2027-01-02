@@ -17,17 +17,18 @@ impl Store {
     /// `oldest`.
     pub(crate) async fn add_refusals(
         &self,
+        uid: String,
         rows: Vec<RefusalRow>,
         oldest: i64,
     ) -> Result<(), StoreError> {
         match &*self.backend {
-            Backend::Sqlite(db) => db.add_refusals(rows, oldest).await,
-            Backend::Postgres(db) => db.add_refusals(rows, oldest).await,
+            Backend::Sqlite(db) => db.add_refusals(uid, rows, oldest).await,
+            Backend::Postgres(db) => db.add_refusals(uid, rows, oldest).await,
         }
     }
 
     pub(crate) async fn prune_refusals(&self, oldest: i64) -> Result<(), StoreError> {
-        self.add_refusals(Vec::new(), oldest).await
+        self.add_refusals(String::new(), Vec::new(), oldest).await
     }
 
     pub(crate) async fn refusals_since(&self, hour: i64) -> Result<Vec<RefusalRow>, StoreError> {

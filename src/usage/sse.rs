@@ -1,11 +1,6 @@
 //! Incremental server-sent events splitter with bounded memory.
 
-/// The largest event kept. A longer one is dropped whole.
-const MAX_EVENT_BYTES: usize = 8_388_608;
-
-/// Enough of a line in a dropped event to tell whether it is the blank line
-/// that ends the event.
-const DISCARD_KEEP: usize = 3;
+use super::{Kept, UNCOUNTED_BYTES, keep};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SseEvent {
@@ -16,107 +11,96 @@ pub struct SseEvent {
 /// Holds only the unfinished event between calls to `feed`.
 #[derive(Default)]
 pub struct SseSplitter {
-    line: Vec<u8>,
-    event: Option<String>,
-    data: Option<String>,
-    size: usize,
+    // One allocation covers both complete fields and the partial line. Parse
+    // only at dispatch so no second copy survives across chunks.
+    buffer: Vec<u8>,
+    partial: bool,
     discarding: bool,
+    after_cr: bool,
 }
 
 impl SseSplitter {
     /// The events completed by `chunk`.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
-        chunk
-            .split_inclusive(|byte| *byte == b'\n')
-            .filter_map(|piece| self.push(piece))
-            .collect()
+        let mut events = Vec::new();
+        self.dispatch(chunk, &mut None, |event| events.push(event));
+        events
     }
 
     /// The event still open when the stream ends, for a provider that leaves out
     /// the blank line. It may be cut short.
     pub fn finish(mut self) -> Option<SseEvent> {
-        self.feed(b"\n\n").pop()
+        self.feed(b"\r\r").pop()
     }
 
-    /// Takes at most one line: `piece` has a newline only as its last byte.
-    fn push(&mut self, piece: &[u8]) -> Option<SseEvent> {
-        self.append(piece);
-        if !piece.ends_with(b"\n") {
-            return None;
-        }
-        if is_blank(&self.line) {
-            self.line.clear();
-            return self.end_event();
-        }
-        if !self.discarding {
-            self.size += self.line.len();
-            self.read_field();
-        }
-        self.line.clear();
-        None
-    }
-
-    fn append(&mut self, piece: &[u8]) {
-        if !self.discarding {
-            let length = self.size + self.line.len() + piece.len();
-            // The terminating blank line does not count toward the limit.
-            let terminator = self.line.len() + piece.len() <= 2
-                && matches!(
-                    [self.line.as_slice(), piece].concat().as_slice(),
-                    b"\r" | b"\n" | b"\r\n"
-                );
-            if length <= MAX_EVENT_BYTES || terminator {
-                self.line.extend_from_slice(piece);
-                return;
+    /// Consume one event at a time while its buffer is charged to the reply.
+    pub(super) fn dispatch(
+        &mut self,
+        chunk: &[u8],
+        kept: &mut Option<Kept>,
+        mut emit: impl FnMut(SseEvent),
+    ) {
+        for piece in chunk.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+            // CR ends a line immediately. An LF after it is part of the
+            // same delimiter, even when it arrives in the next chunk.
+            if self.after_cr && piece == b"\n" {
+                self.after_cr = false;
+                continue;
             }
-            self.discard();
-        }
-        let room = DISCARD_KEEP.saturating_sub(self.line.len());
-        self.line.extend(piece.iter().take(room));
-    }
-
-    fn discard(&mut self) {
-        self.discarding = true;
-        self.event = None;
-        self.data = None;
-        self.line.truncate(DISCARD_KEEP);
-        self.line.shrink_to(DISCARD_KEEP);
-    }
-
-    fn end_event(&mut self) -> Option<SseEvent> {
-        self.discarding = false;
-        self.size = 0;
-        let event = self.event.take();
-        self.data.take().map(|data| SseEvent { event, data })
-    }
-
-    fn read_field(&mut self) {
-        let line = self.line.strip_suffix(b"\n").unwrap_or(&self.line);
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let text = String::from_utf8_lossy(line);
-        let (field, value) = text.split_once(':').unwrap_or((&text, ""));
-        let value = value.strip_prefix(' ').unwrap_or(value);
-        match field {
-            "event" => self.event = Some(value.to_string()),
-            "data" => match &mut self.data {
-                Some(data) => {
-                    data.push('\n');
-                    data.push_str(value);
+            self.after_cr = piece.ends_with(b"\r");
+            let blank = !self.partial && matches!(piece, b"\n" | b"\r");
+            self.partial = !matches!(piece.last(), Some(b'\n' | b'\r'));
+            if blank {
+                if let Some(event) = parse(&self.buffer) {
+                    emit(event);
                 }
-                None => self.data = Some(value.to_string()),
-            },
-            _ => {}
+                self.discarding = false;
+                self.release(kept);
+            } else if !self.discarding && !keep(&mut self.buffer, piece, kept) {
+                self.discarding = true;
+                self.release(kept);
+            }
+        }
+    }
+
+    fn release(&mut self, kept: &mut Option<Kept>) {
+        if self.buffer.capacity() > UNCOUNTED_BYTES {
+            self.buffer = Vec::new();
+        } else {
+            self.buffer.clear();
+        }
+        if let Some(kept) = kept {
+            kept.release();
         }
     }
 }
 
-fn is_blank(line: &[u8]) -> bool {
-    matches!(line, b"\n" | b"\r\n")
+fn parse(buffer: &[u8]) -> Option<SseEvent> {
+    let mut event = None;
+    let mut data: Option<String> = None;
+    for line in buffer.split(|b| matches!(b, b'\r' | b'\n')) {
+        let text = String::from_utf8_lossy(line);
+        let (field, value) = text.split_once(':').unwrap_or((&text, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => event = Some(value.to_string()),
+            "data" => match &mut data {
+                Some(data) => {
+                    data.push('\n');
+                    data.push_str(value);
+                }
+                None => data = Some(value.to_string()),
+            },
+            _ => {}
+        }
+    }
+    data.map(|data| SseEvent { event, data })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::MAX_BODY_BYTES;
 
     const STREAM: &str = concat!(
         ": ping\r\n\r\n",
@@ -140,6 +124,23 @@ mod tests {
             event(None, "no-space\n two spaces"),
             event(None, ""),
         ]
+    }
+
+    #[test]
+    fn regression_mixed_line_endings_across_chunks() {
+        let mut splitter = SseSplitter::default();
+        let got: Vec<_> = b"data: one\r\rdata: two\r\ndata: three\n\r\ndata: four\n\n"
+            .iter()
+            .flat_map(|b| splitter.feed(std::slice::from_ref(b)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                event(None, "one"),
+                event(None, "two\nthree"),
+                event(None, "four")
+            ]
+        );
     }
 
     #[test]
@@ -171,17 +172,18 @@ mod tests {
     #[test]
     fn keeps_an_event_of_exactly_the_limit() {
         let mut splitter = SseSplitter::default();
-        assert!(splitter.feed(&line_of(MAX_EVENT_BYTES)).is_empty());
+        assert!(splitter.feed(&line_of(MAX_BODY_BYTES)).is_empty());
         let events = splitter.feed(b"\r\n");
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].data.len(), MAX_EVENT_BYTES - 6);
+        assert_eq!(events[0].data.len(), MAX_BODY_BYTES - 6);
+        assert!(splitter.buffer.capacity() <= UNCOUNTED_BYTES);
     }
 
     #[test]
     fn discards_an_oversized_event_and_continues_with_the_next() {
-        for terminator in ["\n", "\r\n"] {
+        for terminator in ["\n", "\r\n", "\r"] {
             let mut splitter = SseSplitter::default();
-            assert!(splitter.feed(&line_of(MAX_EVENT_BYTES + 1)).is_empty());
+            assert!(splitter.feed(&line_of(MAX_BODY_BYTES + 1)).is_empty());
             let rest = format!("data: tail{terminator}{terminator}data: next\n\n");
             let events: Vec<SseEvent> = rest
                 .as_bytes()
@@ -199,7 +201,7 @@ mod tests {
         for _ in 0..20 {
             assert!(splitter.feed(&chunk).is_empty());
         }
-        assert!(splitter.line.capacity() <= 64);
+        assert!(splitter.buffer.capacity() <= 64);
         assert_eq!(
             splitter.feed(b"\n\ndata: next\n\n"),
             vec![event(None, "next")]

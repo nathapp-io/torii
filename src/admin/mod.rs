@@ -40,7 +40,7 @@ pub(crate) use accounts::{
 pub(crate) use health::health;
 pub use health::{AccountHealth, Health, ProviderHealth};
 pub(crate) use keys::{
-    create_key, delete_key, edit_key, keys, last_used, replace_key, set_key_enabled, set_key_limits,
+    create_key, delete_key, keys, last_used, replace_key, save_key, set_key_enabled,
 };
 pub use logins::{
     BrowserBack, NewBrowserLogin, NewLogin, PolledLogin, StartedBrowserLogin, StartedLogin,
@@ -50,7 +50,7 @@ pub use parallel::NewParallel;
 pub(crate) use probe::{Probed, probe, probe_made_up, probe_without_key};
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
-    create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,
+    create_project, delete_project, projects, save_project, set_project_enabled,
 };
 pub use refusals::RefusedRow;
 pub(crate) use refusals::refused_since;
@@ -108,6 +108,8 @@ pub struct KeyEdit {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct KeyInfo {
+    #[serde(skip)]
+    pub(crate) snapshot: Option<crate::store::KeySnapshot>,
     pub id: i64,
     pub label: String,
     pub providers: Option<Vec<String>>,
@@ -286,7 +288,8 @@ impl IntoResponse for ApiError {
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> ApiError {
         let status = match error {
-            StoreError::DuplicateLabel
+            StoreError::KeyChanged
+            | StoreError::DuplicateLabel
             | StoreError::DuplicateAccount
             | StoreError::DuplicateProject
             | StoreError::ProjectInUse

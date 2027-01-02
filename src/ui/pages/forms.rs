@@ -340,8 +340,8 @@ impl Context {
     }
 
     /// The project that a form sent for `name` was made for: the name may
-    /// have gone to another since, which is then left alone. What follows goes
-    /// by the name again, so nothing slow may come between.
+    /// have gone to another since. Each write checks this
+    /// identity again in the database.
     async fn shown_project(
         &self,
         name: Option<&str>,

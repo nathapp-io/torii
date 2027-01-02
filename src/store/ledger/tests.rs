@@ -360,6 +360,9 @@ async fn a_row_left_out_by_uid_leaves_the_others_counted() {
         Backend::Postgres(backend) => backend.totals(vec![(Scope::Key(1), 0)], except).await,
     };
 
-    assert_eq!(totals.unwrap()[0].requests, 1 + older);
+    assert_eq!(
+        crate::store::Totals::of(totals.unwrap()[0]).requests,
+        1 + older
+    );
     assert_eq!(total(&store, 1, at(0)).await.requests, 2 + older);
 }

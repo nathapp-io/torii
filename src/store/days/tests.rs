@@ -199,7 +199,7 @@ async fn a_row_sent_twice_is_in_the_sums_once_and_can_be_left_out() {
             Backend::Sqlite(backend) => backend.totals(of, except).await,
             Backend::Postgres(backend) => backend.totals(of, except).await,
         };
-        let total = &totals.unwrap()[0];
+        let total = crate::store::Totals::of(totals.unwrap()[0]);
         assert_eq!((total.requests, total.cost_usd), (2, 1.0), "{since}");
     }
 }
@@ -365,6 +365,9 @@ async fn the_sums_of_days_whose_rows_go_are_let_go_too() {
 
     let before = time(2 * DAY_MS + 1);
     store.prune_ledger(before, 1000).await.unwrap();
+    assert_eq!(store.prune_days(before, 3).await.unwrap(), 3);
+    assert_eq!(store.prune_days(before, 3).await.unwrap(), 1);
+    assert_eq!(store.prune_days(before, 3).await.unwrap(), 0);
 
     let left = db
         .rows("SELECT key_id, day FROM key_days ORDER BY key_id, day")

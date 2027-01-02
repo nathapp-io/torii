@@ -8,11 +8,17 @@ use crate::store::{AttemptRow, AttemptSum, StoreError};
 impl Sqlite {
     pub(in crate::store) async fn add_attempts(
         &self,
+        uid: String,
         rows: Vec<AttemptRow>,
         oldest: i64,
     ) -> Result<(), StoreError> {
         self.run_at_once(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(last) = rows.last()
+                && tx.execute(
+                    "INSERT INTO hourly_batches (uid, hour) VALUES (?1, ?2) ON CONFLICT (uid) DO NOTHING",
+                    params![uid, last.hour],
+                )? == 1
             {
                 let mut statement = tx.prepare(
                     "INSERT INTO attempts (hour, account_id, came, step, count)
@@ -31,6 +37,7 @@ impl Sqlite {
                 }
             }
             tx.execute("DELETE FROM attempts WHERE hour < ?1", params![oldest])?;
+            tx.execute("DELETE FROM hourly_batches WHERE hour < ?1", params![oldest])?;
             tx.commit()?;
             Ok(())
         })

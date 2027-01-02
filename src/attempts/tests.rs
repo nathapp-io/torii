@@ -32,3 +32,54 @@ fn every_name_is_read_back() {
         assert_eq!(Came::named(came.name()), Some(came));
     }
 }
+
+#[tokio::test]
+async fn a_lost_commit_reply_and_more_attempts_do_not_count_the_batch_twice() {
+    let db = crate::testdb::TestDb::temporary().await;
+    let store = &db.store().await;
+    let attempts = &Attempts::default();
+    let now = SystemTime::now();
+    for id in 1..=513 {
+        attempts.note(now, id, Came::Ok, None);
+    }
+    let result = attempts
+        .counts
+        .store(oldest(now), |batch| async move {
+            let ((_, (first_account, _, _)), _) = batch.counts[0];
+            Attempts::add(store, batch).await?;
+            if first_account == 257 {
+                // Arrivals in confirmed, unconfirmed and unsent chunks.
+                for id in [1, 257, 513] {
+                    attempts.note(now, id, Came::Ok, None);
+                }
+                return Err(StoreError::Cancelled);
+            }
+            Ok(())
+        })
+        .await;
+    assert!(matches!(result, Err(StoreError::Cancelled)));
+    assert_eq!(store.attempts_since(0).await.unwrap().len(), 512);
+
+    // Reading has to resolve the missing acknowledgement first.
+    let seen = attempts.since(store, now).await.unwrap();
+    assert_eq!(seen.len(), 513);
+    for row in &seen {
+        let extra = matches!(row.account_id, 1 | 257 | 513);
+        assert_eq!(row.count, 1 + u64::from(extra));
+    }
+    attempts.store(store, now).await.unwrap();
+    let persisted = Attempts::default().since(store, now).await.unwrap();
+    assert_eq!(persisted.len(), seen.len());
+    for (after, before) in persisted.iter().zip(seen) {
+        assert_eq!(
+            (after.account_id, after.count),
+            (before.account_id, before.count)
+        );
+    }
+
+    attempts
+        .prune(store, now + crate::hourly::KEPT + Duration::from_secs(3600))
+        .await
+        .unwrap();
+    assert!(db.rows("SELECT uid FROM hourly_batches").await.is_empty());
+}

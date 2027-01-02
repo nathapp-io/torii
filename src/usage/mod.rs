@@ -16,7 +16,7 @@ use sse::SseSplitter;
 
 /// Some programs put it before text in UTF-8, where it means nothing.
 const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
-/// The largest non-streamed reply that is read.
+/// The largest non-streamed reply or individual stream event that is read.
 pub(crate) const MAX_BODY_BYTES: usize = 8_388_608;
 /// What a reply may take of it whether or not there is memory left, so that only
 /// the use of large ones can go unread.
@@ -34,9 +34,6 @@ pub struct Usage {
     pub billed: Option<f64>,
 }
 
-/// Merges one JSON document (a stream event or a whole body) into the usage.
-type Reader = fn(&Value, &mut Usage);
-
 enum Source {
     /// No type was named: the first character tells which it is.
     Unnamed,
@@ -49,7 +46,8 @@ pub struct UsageTap {
     source: Source,
     /// How much of a byte order mark was passed over; `None` past the start.
     mark: Option<usize>,
-    reader: Reader,
+    wire: Wire,
+    openai_total: Option<u64>,
     usage: Usage,
     /// What the memory of a body is taken from; without it only its size counts.
     kept: Option<Kept>,
@@ -57,14 +55,8 @@ pub struct UsageTap {
 
 impl UsageTap {
     pub fn new(wire: Wire, content_type: Option<&str>, content_encoding: Option<&str>) -> UsageTap {
-        let reader: Option<Reader> = match wire {
-            Wire::AnthropicMessages => Some(anthropic::read),
-            Wire::OpenAiChat => Some(openai_chat::read),
-            Wire::OpenAiResponses => Some(openai_responses::read),
-            Wire::Opaque => None,
-        };
         let plain = content_encoding.is_none_or(|e| e.trim().eq_ignore_ascii_case("identity"));
-        let source = if reader.is_none() || !plain {
+        let source = if wire == Wire::Opaque || !plain {
             Source::Unread
         } else if content_type.is_none() {
             Source::Unnamed
@@ -76,7 +68,8 @@ impl UsageTap {
         UsageTap {
             source,
             mark: Some(0),
-            reader: reader.unwrap_or(|_, _| {}),
+            wire,
+            openai_total: None,
             usage: Usage::default(),
             kept: None,
         }
@@ -105,12 +98,17 @@ impl UsageTap {
         }
         match &mut self.source {
             Source::Stream(splitter) => {
-                for event in splitter.feed(chunk) {
+                splitter.dispatch(chunk, &mut self.kept, |event| {
                     // `[DONE]` and other non-JSON data carry no usage.
                     if let Ok(document) = serde_json::from_str(&event.data) {
-                        (self.reader)(&document, &mut self.usage);
+                        read(
+                            self.wire,
+                            &document,
+                            &mut self.usage,
+                            &mut self.openai_total,
+                        );
                     }
-                }
+                });
             }
             Source::Body(body) => {
                 if !keep(body, chunk, &mut self.kept) {
@@ -124,15 +122,17 @@ impl UsageTap {
 
     pub fn finish(mut self) -> Usage {
         // What was cut short is no JSON, and counts nothing.
-        let last = match self.source {
-            Source::Body(body) => serde_json::from_slice(&body).ok(),
-            Source::Stream(splitter) => splitter
-                .finish()
-                .and_then(|event| serde_json::from_str(&event.data).ok()),
-            Source::Unnamed | Source::Unread => None,
-        };
-        if let Some(document) = last {
-            (self.reader)(&document, &mut self.usage);
+        if matches!(self.source, Source::Stream(_)) {
+            self.feed(b"\r\r");
+        } else if let Source::Body(body) = self.source
+            && let Ok(document) = serde_json::from_slice(&body)
+        {
+            read(
+                self.wire,
+                &document,
+                &mut self.usage,
+                &mut self.openai_total,
+            );
         }
         self.usage
     }
@@ -199,10 +199,20 @@ fn set_count(count: &mut Option<u64>, value: &Value) {
     *count = value.as_u64().or(*count);
 }
 
+fn read(wire: Wire, document: &Value, usage: &mut Usage, openai_total: &mut Option<u64>) {
+    match wire {
+        Wire::AnthropicMessages => anthropic::read(document, usage),
+        Wire::OpenAiChat => openai_chat::read(document, usage, openai_total),
+        Wire::OpenAiResponses => openai_responses::read(document, usage, openai_total),
+        Wire::Opaque => {}
+    }
+}
+
 /// OpenAI counts cached tokens inside the input total; take them out.
-fn set_openai_input(usage: &mut Usage, total: &Value, cached: &Value) {
+fn set_openai_input(usage: &mut Usage, raw_total: &mut Option<u64>, total: &Value, cached: &Value) {
+    set_count(raw_total, total);
     set_count(&mut usage.cache_read, cached);
-    if let Some(total) = total.as_u64() {
+    if let Some(total) = *raw_total {
         usage.input = Some(total.saturating_sub(usage.cache_read.unwrap_or(0)));
     }
 }

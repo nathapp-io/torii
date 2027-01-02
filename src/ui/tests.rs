@@ -153,6 +153,39 @@ fn count_of_default(body: &str) -> &str {
 }
 
 #[tokio::test]
+async fn project_limit_sums_rounded_charges_across_keys() {
+    let pages = Pages::new().await;
+    let state = pages.state();
+    let store = &state.store;
+    let project = store.create_project("app", None, &[]).await.unwrap();
+    for (label, cost) in [("first", 0.10), ("second", 0.70)] {
+        let (key, _) = store.create_key_in("app", label, None, &[]).await.unwrap();
+        for charge in [cost, 0.4e-12, 0.4e-12] {
+            store.record(LedgerRow {
+                project_id: project.id,
+                cost_usd: Some(charge),
+                ..row(key.id, pages.clock.now())
+            });
+        }
+    }
+    let numbers = numbers::Numbers::read(&state, vec![Window::Day])
+        .await
+        .unwrap_or_else(|_| panic!("could not read project usage"));
+    let used = numbers.used(Scope::Project(project.id), Window::Day, Metric::CostUsd);
+    assert_eq!(used, Some(0.80));
+    let report = store.use_by_key(UNIX_EPOCH).await.unwrap();
+    assert!(
+        report
+            .iter()
+            .find(|key| key.project_id == project.id)
+            .unwrap()
+            .totals
+            .cost_usd
+            > 0.10
+    );
+}
+
+#[tokio::test]
 async fn pages_work_when_reports_do_not() {
     let pages = Pages::new().await;
     let store = pages.state().store;
@@ -299,9 +332,9 @@ async fn a_change_that_the_store_fails_is_not_said_to_be_done_or_not() {
     assert!(!body.contains("zz-inner"), "{body}");
 }
 
-/// The limits are written after the rest of the form, so they can fail alone.
+/// A failed limit write must roll the label back too, so the form remains current.
 #[tokio::test]
-async fn an_edit_that_the_store_fails_halfway_is_not_said_to_be_done_or_not() {
+async fn a_key_edit_can_be_retried_after_a_limit_write_fails() {
     let pages = Pages::new().await;
     let sqlite = "CREATE TRIGGER refuse BEFORE UPDATE OF limits ON gateway_keys
          BEGIN SELECT RAISE(ABORT, 'zz-inner'); END";
@@ -319,14 +352,18 @@ async fn an_edit_that_the_store_fails_halfway_is_not_said_to_be_done_or_not() {
     let said = "torii could not finish this. Check the page before you try again.";
     assert!(body.contains(said), "{body}");
     assert!(!body.contains("is saved"), "{body}");
-    // Sent again as it is shown, it is out of date and overwrites nothing.
+    assert!(!body.contains("zz-inner"));
+    pages
+        .db
+        .execute("DROP TRIGGER refuse", "DROP TRIGGER refuse ON gateway_keys")
+        .await;
     let (status, _) = pages.post_with("keys/1/edit", &body, fields).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
-/// The page of the old name is gone, so nothing may lead there.
+/// No part was saved. Keep the form at the existing name with its edits.
 #[tokio::test]
-async fn a_rename_whose_limits_fail_leads_to_the_new_name() {
+async fn a_rename_whose_limits_fail_keeps_the_original_project() {
     let pages = Pages::new().await;
     pages
         .state()
@@ -350,11 +387,16 @@ async fn a_rename_whose_limits_fail_leads_to_the_new_name() {
     let (status, body) = pages.post_with(edit, &form, &fields).await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-    let said = "The project app-two is saved, but torii could not finish its limits.";
-    assert!(body.contains(said), "{body}");
-    assert!(body.contains("projects/app-two\">Back</a>"), "{body}");
-    let (_, main) = body.split_once("<main").unwrap();
-    assert!(!main.contains("app-one"), "{main}");
+    assert!(body.contains("torii could not finish this."), "{body}");
+    assert!(!body.contains("zz-inner"));
+    assert!(body.contains("projects/app-one/edit\""), "{body}");
+    assert!(body.contains("name=\"name\" value=\"app-two\""));
+    assert!(body.contains("name=\"day.requests\" value=\"5\""));
+    assert_eq!(pages.get(edit).await.0, StatusCode::OK);
+    assert_eq!(
+        pages.get("projects/app-two/edit").await.0,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]

@@ -366,3 +366,39 @@ async fn an_unknown_or_deleted_project_is_no_such_project() {
     }
     assert_eq!(s.list_projects().await.unwrap(), [default_project()]);
 }
+
+#[tokio::test]
+async fn regression_project_save_checks_identity_and_previous_values() {
+    let (_db, store) = fresh().await;
+    let id = store.create_project("app", None, &[]).await.unwrap().id;
+    let listed = store.project_listing().await.unwrap();
+    let old = listed
+        .into_iter()
+        .find(|p| p.id == id)
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let newer = rules(&["day:requests=10"]);
+    store.set_project_limits("app", &newer).await.unwrap();
+    assert!(
+        !store
+            .save_project(old.clone(), Some("stale".into()), None, Some(&[]))
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.project_limits(id).await.unwrap(), newer);
+    store.set_project_limits("app", &[]).await.unwrap();
+    store
+        .edit_project("app", Some("moved"), None)
+        .await
+        .unwrap();
+    let other = store.create_project("app", None, &[]).await.unwrap();
+    assert!(
+        !store
+            .save_project(old, None, None, Some(&newer))
+            .await
+            .unwrap()
+    );
+    assert!(store.project_limits(other.id).await.unwrap().is_empty());
+    assert!(store.project_limits(id).await.unwrap().is_empty());
+}

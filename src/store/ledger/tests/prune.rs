@@ -95,3 +95,15 @@ async fn a_sqlite_lock_of_another_program_is_not_waited_for() {
     lock.rollback().unwrap();
     assert_eq!(busy_wait(&store), 5_000);
 }
+
+#[tokio::test]
+async fn only_one_latest_row_is_kept_when_times_tie() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    for _ in 0..3 {
+        store.record(row(1, 5));
+    }
+    stored(&store).await;
+    assert_eq!(store.prune_ledger(at(10), 1000).await.unwrap(), 2);
+    assert_eq!(db.rows("SELECT id FROM ledger").await[0][0].int(), Some(3));
+}

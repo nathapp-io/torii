@@ -18,8 +18,7 @@ const TOKENS_PER_PRICE_UNIT: f64 = 1_000_000.0;
 pub struct LedgerRow {
     pub at: SystemTime,
     pub key_id: i64,
-    /// The key's project when the request came, by which a row that still
-    /// waits counts for a project. It is not stored.
+    /// The project at arrival. Limits always follow current membership.
     pub project_id: i64,
     pub tag: Option<String>,
     pub provider: String,
@@ -83,7 +82,7 @@ pub(super) struct Counted {
     /// Read by `uncounted` too, which counts a row that waits for the project
     /// its key is in now, not the one the row names.
     pub(super) key_id: i64,
-    project_id: i64,
+    project_id: Option<i64>,
     /// Milliseconds since 1970. Read by `uncounted` too, which counts a row
     /// that waits only from the time it asks for.
     pub(super) at: i64,
@@ -108,7 +107,7 @@ impl LedgerRow {
         ];
         Counted {
             key_id: self.key_id,
-            project_id: self.project_id,
+            project_id: Some(self.project_id),
             at: millis(self.at),
             tokens: counts
                 .iter()
@@ -125,7 +124,10 @@ impl LedgerRow {
 
 impl Counted {
     pub(super) fn is_in(&self, scope: Scope) -> bool {
-        scope.holds(self.key_id, self.project_id)
+        match scope {
+            Scope::Key(id) => self.key_id == id,
+            Scope::Project(id) => self.project_id == Some(id),
+        }
     }
 
     /// What the row adds to the numbers of uncounted requests, by the rules of
@@ -139,21 +141,20 @@ impl Counted {
     }
 }
 
+const PICOS: f64 = 1e12;
+
 impl Totals {
-    /// From the sums of the columns of `TOTALS`.
-    pub(super) fn of([requests, tokens, cost_usd]: [f64; 3]) -> Totals {
+    pub(crate) fn usd_from_picos(picos: f64) -> f64 {
+        picos / PICOS
+    }
+
+    /// From the sums of the columns of `LIMIT_TOTALS`.
+    pub(super) fn of([requests, tokens, cost_picos]: [f64; 3]) -> Totals {
         Totals {
             requests: requests as u64,
             tokens: tokens as u64,
-            cost_usd,
+            cost_usd: Self::usd_from_picos(cost_picos),
         }
-    }
-
-    /// Adds a row that is not read from the database.
-    fn add(&mut self, row: Counted) {
-        self.requests += 1;
-        self.tokens = self.tokens.saturating_add(row.tokens);
-        self.cost_usd += row.cost_usd;
     }
 }
 
@@ -303,6 +304,30 @@ impl Store {
         self.queue.unstored()
     }
 
+    /// Snapshot pending rows before reading totals. Excluding their UIDs
+    /// from SQL counts each once even if the writer commits in between.
+    /// Like persisted rows, these follow a key when it moves projects.
+    pub(super) async fn pending_usage(
+        &self,
+        scopes: &[Scope],
+    ) -> Result<Vec<(String, Counted)>, StoreError> {
+        if !scopes.iter().any(|s| matches!(s, Scope::Project(_))) {
+            return Ok(self.queue.waiting_for(scopes));
+        }
+        let mut rows = self.queue.waiting_rows();
+        if !rows.is_empty() {
+            let mut ids: Vec<_> = rows.iter().map(|(_, row)| row.key_id).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            let projects = self.key_projects(&ids).await?;
+            rows.retain_mut(|(_, row)| {
+                row.project_id = projects.get(&row.key_id).copied();
+                scopes.iter().any(|&scope| row.is_in(scope))
+            });
+        }
+        Ok(rows)
+    }
+
     /// One total for each pair, from one statement and the rows still queued.
     pub async fn totals(&self, of: &[(Scope, SystemTime)]) -> Result<Vec<Totals>, StoreError> {
         if of.is_empty() {
@@ -313,25 +338,30 @@ impl Store {
             .iter()
             .map(|&(scope, since)| (scope, millis(since)))
             .collect();
-        // Copied before the database is read, which leaves these rows out: so
-        // each is counted once, whenever it is stored. A moved key is the one
-        // case that differs: a row that waits when its key is moved, or a
-        // request still in flight then, counts for the old project until it is
-        // stored, and the new project may not have it until then. That is
-        // normally moments later, but lasts as long as the database takes no
-        // writes.
-        let waiting = self.queue.waiting_for(&scopes);
+        let waiting = self.pending_usage(&scopes).await?;
         let except: Vec<String> = waiting.iter().map(|(uid, _)| uid.clone()).collect();
-        let mut totals = match &*self.backend {
+        let sums = match &*self.backend {
             Backend::Sqlite(db) => db.totals(of.clone(), except).await?,
             Backend::Postgres(db) => db.totals(of.clone(), except).await?,
         };
-        for (_, row) in waiting {
-            for (total, &(scope, since)) in totals.iter_mut().zip(&of) {
+        // Apply the same per-charge rounding as the ledger triggers.
+        let mut totals = Vec::with_capacity(of.len());
+        for (mut sums, &(scope, since)) in sums.into_iter().zip(&of) {
+            let mut pending = 0.0;
+            let mut requests = 0;
+            let mut tokens = 0_u64;
+            for &(_, row) in &waiting {
                 if row.is_in(scope) && row.at >= since {
-                    total.add(row);
+                    requests += 1;
+                    tokens = tokens.saturating_add(row.tokens);
+                    pending += (row.cost_usd * PICOS).round();
                 }
             }
+            sums[2] += pending;
+            let mut total = Totals::of(sums);
+            total.requests += requests;
+            total.tokens = total.tokens.saturating_add(tokens);
+            totals.push(total);
         }
         Ok(totals)
     }

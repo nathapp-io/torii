@@ -198,6 +198,10 @@ the host as the address writes it:
 postgres://torii:PASSWORD@db.example.test:5432/torii?sslrootcert=/etc/torii/ca.pem
 ```
 
+The upgrade to SQLite schema 13 or PostgreSQL schema 11 recalculates daily
+costs from the retained ledger. Allow time for this scan before restarting
+other instances. Ledger writes wait during the migration.
+
 ### When the database cannot be reached
 
 torii does not start without its database. Bringing a PostgreSQL schema up to
@@ -1060,7 +1064,7 @@ tiers = [
 | `alerts.command` | The program that is told what needs you: a list with its absolute path and then its arguments. None by default. See [Alerts](#alerts). |
 | `alerts.limit_percent` | How full a limit is when it is first told of; from 1 to 99, by default 80. |
 | `load.parallel_per_key`, `load.parallel_per_project` | How many requests one key, or all keys of one project together, may have under way; from 1 to 4096. No cap by default. See [Parallel requests](#parallel-requests). |
-| `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. Replies that are not streamed may take half as much again while their usage is read, beside the first 64 KB of each. |
+| `load.body_memory_mb` | Memory for all the request bodies that are kept for another attempt; from 32 to 65536, by default 512. Replies and streamed events may take half as much again while their usage is read, beside the first 64 KB of each. |
 | `metrics.listen` | The address of the port for a collector, `127.0.0.1:8062` by default. Without a `[metrics]` table there is no such port (see [Metrics](#metrics)). A change needs a restart. |
 | `metrics.allow_non_loopback` | `true` allows an address that other machines reach. |
 | `chatgpt.client_id` | The client id a ChatGPT sign-in uses. Default: the public client id of the Codex CLI. 1 to 128 visible ASCII characters, without a space. A sign-in belongs to the client id it was made with: after a change, sign in again. |
@@ -1311,6 +1315,9 @@ reply has reached the caller.
 | No headers within the idle timeout, or a connection that is lost before them | The account rests 30 seconds. The request is **not sent again**, as the provider may have done the work and may bill for it. One that is not billed, such as listing models or counting tokens, goes to the next account. With an `idle_timeout_secs` of 10 or less this can also be a connection that takes as long to open. |
 | Anything else | Passed back to the caller. |
 
+If a provider sends an end-to-end `x-should-retry: false` header, Torii passes
+the reply back without retrying or switching accounts.
+
 The two further tries are for the whole request: when the first account took them, the
 next ones are tried once each. A tool that sends a failed request again itself can still
 have it billed twice. So the reply to a request that may have been done has the header
@@ -1484,6 +1491,11 @@ instance, and a stop waits a second for the last one to be written. Two
 instances that open a new conversation at the same moment may use two accounts
 once: the first binding stands.
 
+An instance accepts up to 1,024 pending PostgreSQL binding writes, with at
+most 64 waiting behind a conversation's current write. At either limit it
+skips the new binding and logs a warning at most once a minute. The reply
+still goes through, but the next request may use a different account.
+
 Because a binding that has not changed is written again only once it is five
 minutes old, one on PostgreSQL can end up to five minutes earlier than an hour
 after its last use. On SQLite it ends an hour after it.
@@ -1629,6 +1641,9 @@ Monday, from the first of the month. For a request held to both, see
   account could answer (502, 503). Requests refused before forwarding (see
   below) are not counted, nor is one answered 503 because the database could not
   be used before any account was tried.
+- Cost limits round each charge to the nearest trillionth of a dollar before
+  summing it. Charges below half that unit round to zero. Reports retain the
+  original charges.
 - A reached limit answers 429 with `retry-after`.
 
 `key create`, `key limit`, `project create` and `project limit` print two
@@ -1639,7 +1654,9 @@ warnings when they apply:
 - `provider <id> has no prices configured, so its usage will not count toward a
   cost limit, except for replies that say what was billed`
 
-A reply that is not streamed is read for its usage while it is no larger than 8 MB. One
+Usage parsing accepts up to 8 MB per reply or per event in a stream. If an event
+exceeds that size or cannot get memory, parsing resumes with the next event.
+The caller still receives the entire stream. Each reply or event
 over 64 KB also needs memory, of which all replies together may take half of
 `load.body_memory_mb`, and those to one key a quarter of that, but at least 8 MB. Without
 it the reply arrives all the same, but its usage is not known. The log says so at most once

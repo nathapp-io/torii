@@ -31,11 +31,13 @@ use tokio::sync::Semaphore;
 
 pub use accounts::{Account, AccountKind};
 pub(crate) use attempts::{AttemptRow, AttemptSum};
+pub(crate) use keys::KeySnapshot;
 pub use keys::{FoundKey, FoundProject, GatewayKey, KeyChange, KeyTimes};
 pub use ledger::{GroupBy, KeyUse, LedgerRow, ReportRow, Scope, Step, StepRow, Totals, cost};
 pub use listing::{ListedKey, ListedProject};
 pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unbound, log_unrecorded};
 pub use postgres::{PgTarget, TargetError};
+pub(crate) use projects::ProjectSnapshot;
 pub use projects::{DEFAULT_PROJECT, Project, Providers};
 pub(crate) use refusals::RefusalRow;
 pub use requests::{RequestFilter, RequestOf, RequestRow};
@@ -104,6 +106,8 @@ pub enum StoreError {
     ReportTimedOut,
     #[error("a key with that label already exists")]
     DuplicateLabel,
+    #[error("The key changed in the meantime. Reload the page and try again.")]
+    KeyChanged,
     #[error("that provider already has an account with that name")]
     DuplicateAccount,
     #[error("no such account")]

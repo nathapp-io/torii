@@ -209,6 +209,44 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
             AND COALESCE(input_tokens, output_tokens,
                 cache_read_tokens, cache_write_tokens) IS NOT NULL)
     FROM ledger GROUP BY key_id, at / 86400000;"#,
+    // Preserve cost_usd for older readers. Limit checks sum picodollars.
+    // Drain inserts using the old trigger before locking key_days. Writers
+    // that arrive during the backfill must use the replacement function.
+    "LOCK TABLE ledger IN SHARE ROW EXCLUSIVE MODE;
+    CREATE INDEX key_days_by_day ON key_days(day, key_id);
+    CREATE TABLE hourly_batches (uid TEXT PRIMARY KEY, hour BIGINT NOT NULL);
+    CREATE INDEX hourly_batches_by_hour ON hourly_batches(hour);
+    ALTER TABLE key_days ADD COLUMN cost_picos NUMERIC NOT NULL DEFAULT 0;
+    UPDATE key_days k SET cost_picos = totals.amount FROM (
+        SELECT key_id, at / 86400000 AS day, SUM(ROUND((cost_usd * 1e12)::numeric)) AS amount
+        FROM ledger WHERE cost_usd IS NOT NULL GROUP BY key_id, at / 86400000
+    ) totals WHERE totals.key_id = k.key_id AND totals.day = k.day;
+    CREATE OR REPLACE FUNCTION ledger_to_key_days() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        INSERT INTO key_days AS k
+        SELECT key_id, at / 86400000, COUNT(*),
+            (COALESCE(SUM(input_tokens), 0) + COALESCE(SUM(output_tokens), 0)
+                + COALESCE(SUM(cache_read_tokens), 0)
+                + COALESCE(SUM(cache_write_tokens), 0))::double precision,
+            COALESCE(SUM(cost_usd), 0),
+            COUNT(*) FILTER (WHERE billable AND COALESCE(input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens) IS NULL),
+            COUNT(*) FILTER (WHERE billable AND cost_usd IS NULL),
+            COUNT(*) FILTER (WHERE billable AND cost_usd IS NULL
+                AND COALESCE(input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens) IS NOT NULL),
+            COALESCE(SUM(ROUND((cost_usd * 1e12)::numeric)), 0)
+        FROM added GROUP BY key_id, at / 86400000 ORDER BY key_id, at / 86400000
+        ON CONFLICT (key_id, day) DO UPDATE SET
+            requests = k.requests + excluded.requests,
+            tokens = k.tokens + excluded.tokens,
+            cost_usd = k.cost_usd + excluded.cost_usd,
+            uncounted_tokens = k.uncounted_tokens + excluded.uncounted_tokens,
+            uncounted_cost = k.uncounted_cost + excluded.uncounted_cost,
+            unpriced = k.unpriced + excluded.unpriced,
+            cost_picos = k.cost_picos + excluded.cost_picos;
+        RETURN NULL;
+    END $$;",
 ];
 
 /// The step from which a version knows secrets tied to their accounts.

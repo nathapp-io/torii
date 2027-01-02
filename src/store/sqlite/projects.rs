@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Params, TransactionBehavior, param
 
 use super::{Sqlite, duplicate_or};
 use crate::store::StoreError;
-use crate::store::projects::ProjectRow;
+use crate::store::projects::{ProjectRow, ProjectSnapshot};
 
 impl Sqlite {
     pub(in crate::store) async fn insert_project(
@@ -51,6 +51,31 @@ impl Sqlite {
         .await
     }
 
+    pub(in crate::store) async fn save_project(
+        &self,
+        old: ProjectSnapshot,
+        new: ProjectSnapshot,
+    ) -> Result<bool, StoreError> {
+        self.run(move |conn| {
+            conn.execute(
+                "UPDATE projects SET name=?5, providers=?6, limits=?7
+                 WHERE id=?1 AND deleted=0 AND name=?2 AND providers IS ?3 AND limits IS ?4",
+                params![
+                    old.id,
+                    old.name,
+                    old.providers,
+                    old.limits,
+                    new.name,
+                    new.providers,
+                    new.limits
+                ],
+            )
+            .map(|rows| rows == 1)
+            .map_err(|error| duplicate_or(error, StoreError::DuplicateProject))
+        })
+        .await
+    }
+
     /// Changes the name, and the provider list, when they are given. Returns
     /// the project's id, or `None` when there is no such project.
     pub(in crate::store) async fn update_project(
@@ -92,25 +117,30 @@ impl Sqlite {
         &self,
         name: &str,
         enabled: bool,
+        expected: Option<i64>,
     ) -> Result<Option<i64>, StoreError> {
         let name = name.to_string();
         self.run(move |conn| {
-            let sql = "UPDATE projects SET enabled = ?2 WHERE name = ?1 AND deleted = 0
+            let sql = "UPDATE projects SET enabled = ?2 WHERE name = ?1 AND deleted = 0 AND (?3 IS NULL OR id=?3)
                  RETURNING id";
-            Ok(changed_id(conn, sql, params![name, enabled])?)
+            Ok(changed_id(conn, sql, params![name, enabled, expected])?)
         })
         .await
     }
 
-    pub(in crate::store) async fn delete_project(&self, name: &str) -> Result<i64, StoreError> {
+    pub(in crate::store) async fn delete_project(
+        &self,
+        name: &str,
+        expected: Option<i64>,
+    ) -> Result<i64, StoreError> {
         let name = name.to_string();
         self.run(move |conn| {
             // Immediate, so no key can be put in it between the look and the change.
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let id: i64 = tx
                 .query_row(
-                    "SELECT id FROM projects WHERE name = ?1 AND deleted = 0",
-                    params![name],
+                    "SELECT id FROM projects WHERE name = ?1 AND deleted = 0 AND (?2 IS NULL OR id=?2)",
+                    params![name,expected],
                     |row| row.get(0),
                 )
                 .optional()?

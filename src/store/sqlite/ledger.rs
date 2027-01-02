@@ -16,6 +16,11 @@ pub(in crate::store) const TOTALS: &str = "COUNT(*),
         + TOTAL(l.cache_read_tokens) + TOTAL(l.cache_write_tokens),
     TOTAL(l.cost_usd)";
 
+const LIMIT_TOTALS: &str = "COUNT(*),
+    TOTAL(l.input_tokens) + TOTAL(l.output_tokens)
+        + TOTAL(l.cache_read_tokens) + TOTAL(l.cache_write_tokens),
+    TOTAL(ROUND(l.cost_usd * 1e12))";
+
 /// The uids are a JSON list. The order of the join keeps the planner from
 /// reading every row since the start for the few that are left out.
 pub(in crate::store) const DIALECT: Dialect = Dialect {
@@ -54,9 +59,8 @@ impl Sqlite {
         &self,
         of: Vec<(Scope, i64)>,
         except: Vec<String>,
-    ) -> Result<Vec<Totals>, StoreError> {
-        let sums = self.sums(of, except, OF_TOTALS, TOTALS).await?;
-        Ok(sums.into_iter().map(Totals::of).collect())
+    ) -> Result<Vec<[f64; 3]>, StoreError> {
+        self.sums(of, except, OF_TOTALS, LIMIT_TOTALS).await
     }
 
     /// The sums of each scope since its start time, of the three columns that
@@ -166,9 +170,13 @@ impl Sqlite {
         .await
     }
 
-    pub(in crate::store) async fn use_by_key(&self, since: i64) -> Result<Vec<KeyUse>, StoreError> {
+    pub(in crate::store) async fn use_by_key(
+        &self,
+        since: i64,
+    ) -> Result<Vec<(KeyUse, f64)>, StoreError> {
         let sql = format!(
-            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}, {UNCOUNTED}
+            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}, {UNCOUNTED},
+                    TOTAL(ROUND(l.cost_usd * 1e12))
              FROM ledger l
              JOIN gateway_keys k ON k.id = l.key_id
              WHERE l.at >= ?1
@@ -179,7 +187,7 @@ impl Sqlite {
             let mut statement = conn.prepare(&sql)?;
             let rows = statement.query_map(params![since], |row| {
                 let count = |column| row.get::<_, i64>(column).map(i64::unsigned_abs);
-                Ok(KeyUse {
+                let used = KeyUse {
                     key_id: row.get(0)?,
                     project_id: row.get(1)?,
                     totals: totals(row, 2)?,
@@ -190,7 +198,8 @@ impl Sqlite {
                         cost: count(8)?,
                         unpriced: count(9)?,
                     },
-                })
+                };
+                Ok((used, row.get(10)?))
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
         })

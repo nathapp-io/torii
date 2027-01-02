@@ -386,3 +386,16 @@ async fn a_writer_that_ends_with_rows_left_logs_how_many_were_lost() {
     let last = lines.last().unwrap();
     assert!(last.contains("lost=10003"), "{lines:?}");
 }
+
+#[tokio::test]
+async fn regression_only_the_display_model_waits_in_memory() {
+    let queue = Queue::start(Scripted::busy(0));
+    let mut item = row(1);
+    item.model = Some("short".into());
+    item.usage.model = Some("long".repeat(65536));
+    queue.push(item);
+    let waiting = queue.shared.waiting();
+    let row = &waiting.rows[0].row;
+    assert_eq!(row.model.as_deref(), Some("short"));
+    assert!(row.usage.model.is_none());
+}

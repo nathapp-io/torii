@@ -16,12 +16,22 @@ pub(crate) const STORED_EVERY: Duration = Duration::from_secs(60);
 /// The start of an hour in milliseconds since 1970, and what is counted in it.
 pub(crate) type Of<K> = (i64, K);
 
+const BATCH_SIZE: usize = 256;
+
+/// A retry must use the exact same counts, even if more requests have arrived.
+#[derive(Clone)]
+pub(crate) struct Batch<K> {
+    pub uid: String,
+    pub counts: Vec<(Of<K>, u64)>,
+    pub oldest: i64,
+}
+
 /// The counts that are not stored yet.
 pub(crate) struct Hourly<K> {
     waiting: Mutex<BTreeMap<Of<K>, u64>>,
     /// Held while the counts are moved to the database or read from both
     /// places, so that none is seen twice or missed.
-    turn: tokio::sync::Mutex<()>,
+    turn: tokio::sync::Mutex<Option<Batch<K>>>,
 }
 
 impl<K> Default for Hourly<K> {
@@ -38,27 +48,53 @@ impl<K: Ord + Clone> Hourly<K> {
         *self.waiting().entry((hour_of(at), what)).or_default() += 1;
     }
 
-    /// Gives the counts to `add`, which stores them, all or none, and in the
-    /// order they come in. After a failure they wait for the next time.
-    pub async fn store<F>(&self, add: impl FnOnce(Vec<(Of<K>, u64)>) -> F) -> Result<(), StoreError>
+    /// Flush a finite snapshot, retiring each confirmed chunk independently.
+    pub async fn store<F>(&self, oldest: i64, add: impl Fn(Batch<K>) -> F) -> Result<(), StoreError>
     where
         F: Future<Output = Result<(), StoreError>>,
     {
-        let _turn = self.turn.lock().await;
-        // A copy, so that nothing is lost when this is dropped half way.
-        let counts: Vec<_> = self.waiting().clone().into_iter().collect();
-        if counts.is_empty() {
-            return Ok(());
+        let mut pending = self.turn.lock().await;
+        if let Some(batch) = pending.as_mut() {
+            batch.oldest = oldest;
         }
-        add(counts.clone()).await?;
-        let mut waiting = self.waiting();
-        for (of, stored) in counts {
-            if let Some(count) = waiting.get_mut(&of) {
-                *count -= stored;
-                if *count == 0 {
-                    waiting.remove(&of);
+        self.confirm(&mut pending, &add).await?;
+        let mut snapshot = self.waiting().clone().into_iter();
+        loop {
+            let counts: Vec<_> = snapshot.by_ref().take(BATCH_SIZE).collect();
+            if counts.is_empty() {
+                return Ok(());
+            }
+            *pending = Some(Batch {
+                uid: format!("{:032x}", rand::random::<u128>()),
+                counts,
+                oldest,
+            });
+            self.confirm(&mut pending, &add).await?;
+        }
+    }
+
+    /// Keep the batch in the mutex across the await. Cancellation and a lost
+    /// commit acknowledgement both leave it available to the next caller.
+    async fn confirm<F>(
+        &self,
+        pending: &mut Option<Batch<K>>,
+        add: impl FnOnce(Batch<K>) -> F,
+    ) -> Result<(), StoreError>
+    where
+        F: Future<Output = Result<(), StoreError>>,
+    {
+        if let Some(batch) = pending.as_ref() {
+            add(batch.clone()).await?;
+            let mut waiting = self.waiting();
+            for (of, stored) in &batch.counts {
+                if let Some(count) = waiting.get_mut(of) {
+                    *count -= stored;
+                    if *count == 0 {
+                        waiting.remove(of);
+                    }
                 }
             }
+            *pending = None;
         }
         Ok(())
     }
@@ -66,12 +102,18 @@ impl<K: Ord + Clone> Hourly<K> {
     /// What `stored` reads from the database, and the counts from the hour
     /// `from` on that are not among it, as they still wait here. Those that
     /// wait in another instance are in neither.
-    pub async fn read<T>(
+    pub async fn read<T, F>(
         &self,
         from: i64,
+        add: impl FnOnce(Batch<K>) -> F,
         stored: impl Future<Output = Result<T, StoreError>>,
-    ) -> Result<(T, Vec<(Of<K>, u64)>), StoreError> {
-        let _turn = self.turn.lock().await;
+    ) -> Result<(T, Vec<(Of<K>, u64)>), StoreError>
+    where
+        F: Future<Output = Result<(), StoreError>>,
+    {
+        let mut pending = self.turn.lock().await;
+        // A previous write might already be visible to the SELECT.
+        self.confirm(&mut pending, add).await?;
         let stored = stored.await?;
         let mut waiting: Vec<_> = self.waiting().clone().into_iter().collect();
         waiting.retain(|((hour, _), _)| *hour >= from);

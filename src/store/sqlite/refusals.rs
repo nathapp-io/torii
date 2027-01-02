@@ -8,11 +8,17 @@ use crate::store::{RefusalRow, StoreError};
 impl Sqlite {
     pub(in crate::store) async fn add_refusals(
         &self,
+        uid: String,
         rows: Vec<RefusalRow>,
         oldest: i64,
     ) -> Result<(), StoreError> {
         self.run_at_once(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(last) = rows.last()
+                && tx.execute(
+                    "INSERT INTO hourly_batches (uid, hour) VALUES (?1, ?2) ON CONFLICT (uid) DO NOTHING",
+                    params![uid, last.hour],
+                )? == 1
             {
                 let mut statement = tx.prepare(
                     "INSERT INTO refusals (hour, key_id, reason, count) VALUES (?1, ?2, ?3, ?4)
@@ -24,6 +30,7 @@ impl Sqlite {
                 }
             }
             tx.execute("DELETE FROM refusals WHERE hour < ?1", params![oldest])?;
+            tx.execute("DELETE FROM hourly_batches WHERE hour < ?1", params![oldest])?;
             tx.commit()?;
             Ok(())
         })

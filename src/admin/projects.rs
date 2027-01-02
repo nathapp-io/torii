@@ -50,6 +50,8 @@ pub struct ProjectEdit {
 
 #[derive(Serialize, Deserialize)]
 pub struct ProjectInfo {
+    #[serde(skip)]
+    pub(crate) snapshot: Option<crate::store::ProjectSnapshot>,
     pub id: i64,
     pub name: String,
     pub enabled: bool,
@@ -90,6 +92,7 @@ pub(crate) async fn projects(state: &AppState) -> Result<Vec<ProjectInfo>, ApiEr
     let listed = projects.map(|project| {
         let uncounted = Uncounted::of(project.uncounted_since);
         ProjectInfo {
+            snapshot: project.snapshot,
             id: project.id,
             name: project.name,
             enabled: project.enabled,
@@ -143,6 +146,58 @@ pub(super) async fn edit(
 ) -> Result<Json<Done>, ApiError> {
     edit_project(&state, &name, edit, BY_CLI).await?;
     Ok(Json(Done {}))
+}
+
+/// Save the web form in one conditional write. None means a stale form.
+pub(crate) async fn save_project(
+    state: &AppState,
+    project: &ProjectInfo,
+    edit: Option<ProjectEdit>,
+    limits: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, ApiError> {
+    let Some(old) = project.snapshot.clone() else {
+        return Err(ApiError::conflict(
+            "Cannot read the stored project settings",
+        ));
+    };
+    let (name, providers) = if let Some(edit) = edit {
+        if let Some(name) = &edit.name {
+            check_project_name(name)?;
+        }
+        (
+            edit.name,
+            providers_change(&state.config, edit.providers, edit.all_providers)?,
+        )
+    } else {
+        (None, None)
+    };
+    let changed = name.is_some() || providers.is_some();
+    let rules = limits.as_deref().map(limit_rules).transpose()?;
+    let allowed = match &providers {
+        Some(crate::store::Providers::Only(list)) => Some(list.clone()),
+        Some(crate::store::Providers::All) => None,
+        None => project.providers.clone(),
+    };
+    let state = state.clone();
+    finished(async move {
+        let id = old.id;
+        if !state
+            .store
+            .save_project(old, name, providers, rules.as_deref())
+            .await?
+        {
+            return Ok(None);
+        }
+        if changed {
+            tracing::info!(project_id = id, by = super::BY_UI, "project changed");
+        }
+        if let Some(rules) = rules {
+            tracing::info!(project_id = id, by = super::BY_UI, "project limits set");
+            return Ok(Some(warnings(&state, allowed.as_deref(), &rules).await));
+        }
+        Ok(Some(Vec::new()))
+    })
+    .await
 }
 
 pub(crate) async fn edit_project(
@@ -203,7 +258,7 @@ pub(super) async fn enable(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    set_project_enabled(&state, &name, true, BY_CLI).await?;
+    set_project_enabled(&state, &name, true, None, BY_CLI).await?;
     Ok(Json(Done {}))
 }
 
@@ -211,7 +266,7 @@ pub(super) async fn disable(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    set_project_enabled(&state, &name, false, BY_CLI).await?;
+    set_project_enabled(&state, &name, false, None, BY_CLI).await?;
     Ok(Json(Done {}))
 }
 
@@ -219,11 +274,14 @@ pub(crate) async fn set_project_enabled(
     state: &AppState,
     name: &str,
     enabled: bool,
+    expected: Option<i64>,
     by: &'static str,
 ) -> Result<(), ApiError> {
     let (store, name) = (state.store.clone(), name.to_string());
     finished(async move {
-        let id = store.set_project_enabled(&name, enabled).await?;
+        let id = store
+            .set_project_enabled_if(&name, enabled, expected)
+            .await?;
         if enabled {
             tracing::info!(project_id = id, by, "project enabled");
         } else {
@@ -238,18 +296,19 @@ pub(super) async fn delete(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    delete_project(&state, &name, BY_CLI).await?;
+    delete_project(&state, &name, None, BY_CLI).await?;
     Ok(Json(Done {}))
 }
 
 pub(crate) async fn delete_project(
     state: &AppState,
     name: &str,
+    expected: Option<i64>,
     by: &'static str,
 ) -> Result<(), ApiError> {
     let (store, name) = (state.store.clone(), name.to_string());
     finished(async move {
-        let id = store.delete_project(&name).await?;
+        let id = store.delete_project_if(&name, expected).await?;
         tracing::info!(project_id = id, by, "project deleted");
         Ok(())
     })

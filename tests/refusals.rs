@@ -296,3 +296,51 @@ async fn a_stop_stores_what_waits() {
     let stored = of(&Refusals::default(), &store).await;
     assert_eq!(stored, [(None, Reason::UnknownKey, 1)]);
 }
+
+#[tokio::test]
+async fn statement_latency_is_paid_per_chunk_and_new_refusals_wait_for_the_next_flush() {
+    let db = TestDb::temporary().await;
+    if !db.is_postgres() {
+        return;
+    }
+    let store = db.store().await;
+    db.execute(
+        "",
+        "
+        CREATE FUNCTION delay_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_sleep(0.010);
+            RETURN NULL;
+        END $$;
+        CREATE TRIGGER delay_insert BEFORE INSERT ON refusals
+        FOR EACH STATEMENT EXECUTE FUNCTION delay_insert();
+    ",
+    )
+    .await;
+
+    let now = SystemTime::now();
+    let refusals = Refusals::default();
+    for key in 1..=501 {
+        refusals.note(now, Some(key), Reason::Limit);
+    }
+    let flush = refusals.store(&store, now);
+    tokio::pin!(flush);
+    // Poll the flush through its snapshot and into the first database call.
+    tokio::select! {
+        biased;
+        result = &mut flush => panic!("unexpected completion: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    refusals.note(now, Some(1), Reason::Limit);
+    refusals.note(now, Some(501), Reason::Limit);
+    flush.await.unwrap();
+
+    let persisted = of(&Refusals::default(), &store).await;
+    assert_eq!(persisted.len(), 501);
+    assert!(persisted.iter().all(|(_, _, count)| *count == 1));
+    assert_eq!(db.rows("SELECT uid FROM hourly_batches").await.len(), 2);
+    refusals.store(&store, now).await.unwrap();
+    let persisted = of(&Refusals::default(), &store).await;
+    assert_eq!(persisted[0].2, 2);
+    assert_eq!(persisted[500].2, 2);
+}

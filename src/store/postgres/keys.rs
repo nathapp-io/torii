@@ -6,7 +6,9 @@ use sqlx::{PgConnection, Row};
 use super::errors::duplicate_or;
 use super::schema::{TIMES_STEP, raise_mark};
 use super::{Postgres, begin};
-use crate::store::keys::{FoundRow, KeyRow, NewRow, check_within, checked_list, stored_providers};
+use crate::store::keys::{
+    FoundRow, KeyForm, KeyRow, NewRow, check_within, checked_list, stored_providers,
+};
 use crate::store::ledger::millis;
 use crate::store::{KeyChange, StoreError};
 
@@ -16,6 +18,9 @@ impl Postgres {
             Box::pin(async move {
                 let mut tx = begin(conn).await?;
                 let (project_id, allowed) = shared_project(&mut tx, &new.project).await?;
+                if new.expected.is_some_and(|id| id != project_id) {
+                    return Err(StoreError::NoSuchProject);
+                }
                 check_within(new.providers.as_deref(), allowed)?;
                 let list = stored_providers(new.providers.as_deref())?;
                 let id = sqlx::query_scalar(
@@ -49,12 +54,13 @@ impl Postgres {
         &self,
         id: i64,
         change: KeyChange,
+        form: Option<KeyForm>,
     ) -> Result<(), StoreError> {
         self.run(move |conn| {
             Box::pin(async move {
                 // Again when another call moved the key between the look for
                 // its project and the lock on the key.
-                while !edit_once(conn, id, &change).await? {}
+                while !edit_once(conn, id, &change, form.as_ref()).await? {}
                 Ok(())
             })
         })
@@ -135,7 +141,7 @@ impl Postgres {
         self.run(move |conn| {
             Box::pin(async move {
                 let sql = "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits,
-                         k.uncounted_since, k.created_at, k.expires_at, k.parallel
+                         k.uncounted_since, k.created_at, k.expires_at, k.parallel, p.id
                      FROM gateway_keys k JOIN projects p ON p.id = k.project_id
                      WHERE NOT k.deleted ORDER BY k.id";
                 let rows = sqlx::query(sql).fetch_all(conn).await?;
@@ -240,6 +246,7 @@ impl Postgres {
 
 fn key_row(row: &PgRow) -> Result<KeyRow, StoreError> {
     Ok(KeyRow {
+        project_id: row.try_get(10)?,
         id: row.try_get(0)?,
         label: row.try_get(1)?,
         project: row.try_get(2)?,
@@ -287,6 +294,7 @@ async fn edit_once(
     conn: &mut PgConnection,
     id: i64,
     change: &KeyChange,
+    form: Option<&KeyForm>,
 ) -> Result<bool, StoreError> {
     let mut tx = begin(conn).await?;
     let (project_id, allowed) = match &change.project {
@@ -305,7 +313,7 @@ async fn edit_once(
         }
     };
     let key = sqlx::query(
-        "SELECT project_id, providers FROM gateway_keys
+        "SELECT project_id, providers, label, limits, expires_at FROM gateway_keys
          WHERE id = $1 AND NOT deleted FOR UPDATE",
     )
     .bind(id)
@@ -317,10 +325,20 @@ async fn edit_once(
         return Ok(false);
     }
     let stored = key.try_get(1).map_err(StoreError::from);
+    if let Some(form) = form
+        && (project_id != form.destination
+            || key.try_get::<i64, _>(0)? != form.old.project_id
+            || key.try_get::<String, _>(2)? != form.old.label
+            || stored.as_ref().ok() != Some(&form.old.providers)
+            || key.try_get::<Option<String>, _>(3)? != form.old.limits
+            || key.try_get::<Option<i64>, _>(4)? != form.old.expires_at)
+    {
+        return Err(StoreError::KeyChanged);
+    }
     let list = checked_list(change, stored, allowed)?;
     let replace = list.is_some();
     let expires = change.expires.flatten().map(millis);
-    sqlx::query(
+    let written = sqlx::query(
         "UPDATE gateway_keys SET label = COALESCE($2, label), project_id = $3,
              providers = CASE WHEN $4 THEN $5 ELSE providers END,
              expires_at = CASE WHEN $6 THEN $7 ELSE expires_at END
@@ -336,6 +354,19 @@ async fn edit_once(
     .execute(&mut *tx)
     .await
     .map_err(|error| duplicate_or(error, StoreError::DuplicateLabel))?;
+    if written.rows_affected() != 1 {
+        return Err(StoreError::KeyChanged);
+    }
+    if let Some(limits) = form.and_then(|f| f.limits.as_ref()) {
+        let written = sqlx::query("UPDATE gateway_keys SET limits=$2 WHERE id=$1")
+            .bind(id)
+            .bind(limits)
+            .execute(&mut *tx)
+            .await?;
+        if written.rows_affected() != 1 {
+            return Err(StoreError::KeyChanged);
+        }
+    }
     if expires.is_some() {
         raise_mark(&mut tx, TIMES_STEP).await?;
     }

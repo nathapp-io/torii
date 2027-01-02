@@ -21,6 +21,7 @@ pub(crate) struct Numbers {
 #[derive(Default)]
 struct Sum {
     totals: Totals,
+    cost_picos: f64,
     /// Requests with a token count, and those of them with no cost.
     counted: u64,
     unpriced: u64,
@@ -36,11 +37,12 @@ pub(crate) struct Total {
 }
 
 impl Sum {
-    fn add(&mut self, used: &KeyUse) {
+    fn add(&mut self, used: &KeyUse, cost_picos: f64) {
         let to = &mut self.totals;
         to.requests += used.totals.requests;
         to.tokens = to.tokens.saturating_add(used.totals.tokens);
         to.cost_usd += used.totals.cost_usd;
+        self.cost_picos += cost_picos;
         self.counted += used.counted;
         self.unpriced += used.unpriced;
         self.uncounted.add(used.uncounted);
@@ -62,7 +64,7 @@ impl Numbers {
         Some(sum.map_or(0.0, |sum| match metric {
             Metric::Requests => sum.totals.requests as f64,
             Metric::Tokens => sum.totals.tokens as f64,
-            Metric::CostUsd => sum.totals.cost_usd,
+            Metric::CostUsd => Totals::usd_from_picos(sum.cost_picos),
         }))
     }
 
@@ -107,9 +109,9 @@ impl Numbers {
         let mut sums: HashMap<(Window, Scope), Sum> = HashMap::new();
         for &window in &windows {
             let since = window_start(window, now);
-            for used in state.store.use_by_key(since).await? {
+            for (used, picos) in state.store.use_by_key_with_picos(since).await? {
                 for scope in [Scope::Key(used.key_id), Scope::Project(used.project_id)] {
-                    sums.entry((window, scope)).or_default().add(&used);
+                    sums.entry((window, scope)).or_default().add(&used, picos);
                 }
             }
         }

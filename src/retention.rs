@@ -38,12 +38,24 @@ pub async fn prune(
     let before = now.checked_sub(keep).unwrap_or(UNIX_EPOCH);
     let mut gone = 0;
     let mut error = None;
+    let mut days = false;
     loop {
-        match store.prune_ledger(before, AT_ONCE).await {
+        let result = if days {
+            store.prune_days(before, AT_ONCE).await
+        } else {
+            store.prune_ledger(before, AT_ONCE).await
+        };
+        match result {
             Ok(rows) => {
-                gone += rows;
+                if !days {
+                    gone += rows;
+                }
                 if rows < u64::from(AT_ONCE) {
-                    break;
+                    if days || !wanted() {
+                        break;
+                    }
+                    days = true;
+                    continue;
                 }
             }
             Err(why) => {

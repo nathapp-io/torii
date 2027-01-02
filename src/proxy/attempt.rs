@@ -8,7 +8,7 @@ use reqwest::RequestBuilder;
 use url::Url;
 
 use super::body::{RequestBody, Streamed, unreadable};
-use super::forward::filter_request_headers;
+use super::forward::{filter_request_headers, retry_forbidden};
 use super::resend::{Sends, Unsettled};
 use super::stream::IdleTimeout;
 use super::unauthorized::{self, Call, Retry};
@@ -351,7 +351,8 @@ pub(super) async fn run(
             };
             let now = state.clock.now();
             let mut outcome = classify_at(Some(reply.status()), reply.headers(), now);
-            if outcome == Outcome::AuthRejected && body.can_resend() {
+            let mut forbidden = retry_forbidden(reply.headers());
+            if !forbidden && outcome == Outcome::AuthRejected && body.can_resend() {
                 let again = match &used {
                     Some(used) => {
                         let call = Call {
@@ -394,13 +395,14 @@ pub(super) async fn run(
                         taken = again.unwrap_or(taken);
                         let now = state.clock.now();
                         outcome = classify_at(Some(second.status()), second.headers(), now);
+                        forbidden = retry_forbidden(second.headers());
                         reply = second;
                     }
                     // A reply in hand is not given up because the store fails.
                     Err(_) => return Ok((reply, account.id)),
                 }
             }
-            if outcome == Outcome::Transient {
+            if !forbidden && outcome == Outcome::Transient {
                 tracing::warn!(
                     provider,
                     account_id = account.id,
@@ -432,7 +434,7 @@ pub(super) async fn run(
             if outcome == Outcome::AuthRejected {
                 rejected.push(taken);
             }
-            if matches!(outcome, Outcome::Ok | Outcome::Other) {
+            if forbidden || matches!(outcome, Outcome::Ok | Outcome::Other) {
                 return Ok((reply, account.id));
             }
             tracing::warn!(
@@ -450,6 +452,9 @@ pub(super) async fn run(
         Some((mut reply, id)) => {
             // It is of an earlier try, and a later one may have been done.
             if maybe_done {
+                // Remove provider connection options before adding our own
+                // header, so a later pass cannot strip the retry decision.
+                super::filter_response_headers(reply.headers_mut());
                 forbid_retry(reply.headers_mut());
             }
             Ok((reply, id))

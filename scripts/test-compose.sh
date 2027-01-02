@@ -445,6 +445,7 @@ echo "test-compose: requests stayed 200 and the stream arrived whole over the re
 
 old_a=$(env_image TORII_A_IMAGE)
 old_b=$(env_image TORII_B_IMAGE)
+old_id=$(docker inspect -f '{{.Image}}' "$(compose ps -q torii-a)")
 broken_rc=0
 READY_SECS=5 SETTLE_SECS=2 "$example/replace.sh" "$broken_image" \
     > "$work/broken.log" 2> "$work/broken.err" || broken_rc=$?
@@ -458,9 +459,25 @@ READY_SECS=5 SETTLE_SECS=2 "$example/replace.sh" "$broken_image" \
     fail "TORII_B_IMAGE in .env is not the image b had"
 now_image=$(container_image torii-a) || fail "torii-a has no container"
 [ "$now_image" = "$old_a" ] || fail "torii-a runs $now_image, not the old image again"
-grep -F -q "$old_a" "$work/broken.err" ||
+[ "$(docker inspect -f '{{.Image}}' "$(compose ps -q torii-a)")" = "$old_id" ] ||
+    fail "torii-a did not return to its original image ID"
+grep -F -q "back on $old_a" "$work/broken.err" ||
     fail "replace.sh did not say which image it went back to"
 wait_ready torii-a 30 || fail "torii-a is not ready again after the broken image"
 echo "test-compose: the broken image was put back, and torii-a is ready again"
+
+# Move the tag behind both running containers. Neither may be recreated.
+before_a=$(compose ps -q torii-a)
+before_b=$(compose ps -q torii-b)
+docker tag "$broken_image" "$next_image"
+if READY_SECS=5 SETTLE_SECS=0 "$example/replace.sh" "$image" > "$work/drift.log" 2>&1; then
+    fail "replace.sh accepted a moved tag"
+fi
+grep -q 'image drift' "$work/drift.log" || fail "replace.sh did not report the moved tag"
+[ "$(compose ps -q torii-a)" = "$before_a" ] && [ "$(compose ps -q torii-b)" = "$before_b" ] ||
+    fail "replace.sh recreated a container despite a moved tag"
+[ "$(env_image TORII_A_IMAGE)" = "$old_a" ] && [ "$(env_image TORII_B_IMAGE)" = "$old_b" ] ||
+    fail "replace.sh changed .env despite a moved tag"
+echo "test-compose: a moved tag stopped the replacement before either container changed"
 
 echo "test-compose: all checks passed"

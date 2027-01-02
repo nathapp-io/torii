@@ -72,7 +72,7 @@ pub(super) async fn create(
         project: Some(project.name.clone()),
         expires: Some(draft.expires.clone()).filter(|date| !date.is_empty()),
     };
-    match admin::create_key(&ctx.listed.state, new, BY_UI).await {
+    match admin::create_key(&ctx.listed.state, new, Some(project.id), BY_UI).await {
         Ok(made) => shown(&ctx, &draft.label, &project.name, made, false),
         Err(error) if is_gone(&error, "project") => ctx.gone("project").await,
         Err(error) => new_page(&ctx, project, &draft, Some(Refusal::of(&error))).await,

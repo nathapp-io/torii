@@ -9,7 +9,7 @@ use super::fields::{self, Choice, Grid, value};
 use super::keys::submit;
 use super::seen;
 use super::{Context, Named, Refusal, Sent, UNCHANGED, alert, is_gone, named};
-use crate::admin::{self, ApiError, BY_UI, KeyEdit, KeyInfo};
+use crate::admin::{self, KeyEdit, KeyInfo};
 use crate::ui::App;
 use crate::ui::pages::figures::{stamp, time};
 use crate::ui::pages::layout::{Current, View};
@@ -106,7 +106,10 @@ fn date_of(key: &KeyInfo) -> String {
 }
 
 fn project_of(ctx: &Context, key: &KeyInfo) -> Option<i64> {
-    ctx.project(Some(&key.project)).map(|project| project.id)
+    key.snapshot
+        .as_ref()
+        .map(|old| old.project_id)
+        .or_else(|| ctx.project(Some(&key.project)).map(|project| project.id))
 }
 
 pub(super) async fn edit_form(signed: SignedIn, State(app): State<App>, path: Named) -> Response {
@@ -140,8 +143,7 @@ pub(super) async fn edit(
     save(&ctx, key, Details::sent(&ctx, &sent, key), &sent).await
 }
 
-/// The form is checked whole before anything of it is written: the limits are
-/// a change of their own, and half of a form must not be saved for a typo.
+/// Validate the entire form before saving it in one transaction.
 async fn save(ctx: &Context, key: &KeyInfo, details: Details, sent: &Sent) -> Response {
     let grid = Grid::sent(sent);
     let labelled = match details.label == key.label {
@@ -170,31 +172,20 @@ async fn save(ctx: &Context, key: &KeyInfo, details: Details, sent: &Sent) -> Re
     }
     let moved = edit.as_ref().and_then(|edit| edit.project.clone());
     let project = moved.unwrap_or_else(|| key.project.clone());
-    match write(ctx, key, edit, limited.then_some(&grid)).await {
+    if edit.is_none() && !limited {
+        return ctx.led_to(&format!("projects/{project}"), notices);
+    }
+    let Ok(destination) = details.project.parse::<i64>() else {
+        return ctx.gone("project").await;
+    };
+    let limits = limited.then(|| grid.texts());
+    match admin::save_key(&ctx.listed.state, key, edit, destination, limits).await {
         Ok(warnings) => {
             notices.extend(warnings);
             ctx.led_to(&format!("projects/{project}"), notices)
         }
         Err(error) if is_gone(&error, "key") => ctx.gone("key").await,
         Err(error) => edit_page(ctx, key, &details, &grid, Some(Refusal::of(&error))).await,
-    }
-}
-
-/// What differs, the limits last: what they warn of depends on the project.
-/// Returns the warnings.
-async fn write(
-    ctx: &Context,
-    key: &KeyInfo,
-    edit: Option<KeyEdit>,
-    limits: Option<&Grid>,
-) -> Result<Vec<String>, ApiError> {
-    let state = &ctx.listed.state;
-    if let Some(edit) = edit {
-        admin::edit_key(state, key.id, edit, BY_UI).await?;
-    }
-    match limits {
-        Some(grid) => admin::set_key_limits(state, key.id, &grid.texts(), BY_UI).await,
-        None => Ok(Vec::new()),
     }
 }
 

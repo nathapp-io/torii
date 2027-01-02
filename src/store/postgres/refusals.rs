@@ -11,27 +11,41 @@ impl Postgres {
     /// deadlock. So a new reason goes to the end of that list.
     pub(in crate::store) async fn add_refusals(
         &self,
+        uid: String,
         rows: Vec<RefusalRow>,
         oldest: i64,
     ) -> Result<(), StoreError> {
         self.run(move |conn| {
             Box::pin(async move {
                 let mut tx = begin(conn).await?;
-                for row in rows {
+                if let Some(last) = rows.last()
+                    && sqlx::query(
+                        "INSERT INTO hourly_batches (uid, hour) VALUES ($1, $2) ON CONFLICT (uid) DO NOTHING",
+                    )
+                    .bind(uid)
+                    .bind(last.hour)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected() == 1
+                {
                     sqlx::query(
                         "INSERT INTO refusals (hour, key_id, reason, count)
-                         VALUES ($1, $2, $3, $4)
+                         SELECT * FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::bigint[])
                          ON CONFLICT (hour, key_id, reason)
                          DO UPDATE SET count = refusals.count + excluded.count",
                     )
-                    .bind(row.hour)
-                    .bind(row.key_id)
-                    .bind(row.reason)
-                    .bind(row.count)
+                    .bind(rows.iter().map(|r| r.hour).collect::<Vec<_>>())
+                    .bind(rows.iter().map(|r| r.key_id).collect::<Vec<_>>())
+                    .bind(rows.iter().map(|r| r.reason.as_str()).collect::<Vec<_>>())
+                    .bind(rows.iter().map(|r| r.count).collect::<Vec<_>>())
                     .execute(&mut *tx)
                     .await?;
                 }
                 sqlx::query("DELETE FROM refusals WHERE hour < $1")
+                    .bind(oldest)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM hourly_batches WHERE hour < $1")
                     .bind(oldest)
                     .execute(&mut *tx)
                     .await?;
