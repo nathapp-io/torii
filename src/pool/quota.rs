@@ -20,7 +20,7 @@ pub(super) struct Quota {
     limits: Vec<Limit>,
     /// By the name of a limit, the reset that was first named for the period it
     /// is in.
-    periods: Vec<(String, SystemTime)>,
+    periods: Vec<(String, Option<SystemTime>)>,
 }
 
 /// Tells one period of a limit from the next, and from one of another secret or
@@ -29,10 +29,13 @@ pub(super) struct Quota {
 pub(crate) struct Period {
     pub clears: u64,
     pub source: u64,
-    pub resets: SystemTime,
+    pub resets: Option<SystemTime>,
 }
 
-fn is_near(one: SystemTime, other: SystemTime) -> bool {
+fn is_near(one: Option<SystemTime>, other: Option<SystemTime>) -> bool {
+    let (Some(one), Some(other)) = (one, other) else {
+        return one == other;
+    };
     let apart = one.duration_since(other);
     apart.unwrap_or_else(|error| error.duration()) <= SLACK
 }
@@ -46,7 +49,9 @@ impl Quota {
             };
         }
         // One that a reply leaves out may be back in the next.
-        self.periods.retain(|(_, resets)| *resets + SLACK > now);
+        let is_over = |resets: SystemTime| resets + SLACK <= now;
+        self.periods
+            .retain(|(_, resets)| !resets.is_some_and(is_over));
         for limit in &limits {
             let known = self
                 .periods
@@ -66,12 +71,9 @@ impl Quota {
 }
 
 impl Pool {
-    /// Notes what came of a request with the account's secret. Nothing when it
-    /// said nothing, or when the operator has cleared the account since.
+    /// Notes all the limits that a request with the account's secret found, which
+    /// may be none. Not when the operator has cleared the account since.
     pub fn note_quota(&self, taken: Taken, source: u64, limits: Vec<Limit>) {
-        if limits.is_empty() {
-            return;
-        }
         let now = self.clock.now();
         let mut cooling = self.cooling();
         let state = cooling.entry(taken.id).or_default();
@@ -88,7 +90,8 @@ impl Pool {
         let quota = cooling.get(&account_id).map(|state| &state.quota);
         let limits = quota.filter(|quota| quota.source == source);
         let limits = limits.into_iter().flat_map(|quota| &quota.limits);
-        limits.filter(|one| one.resets > now).cloned().collect()
+        let current = limits.filter(|one| one.resets.is_none_or(|resets| resets > now));
+        current.cloned().collect()
     }
 
     /// The period that the limit of this name is in.

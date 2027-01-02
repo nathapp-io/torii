@@ -1076,7 +1076,7 @@ tiers = [
 | `allow_paths` | What a gateway key may call at this provider; see [Paths a key can reach](#paths-a-key-can-reach). Every path by default. |
 | `test_path` | The path below `base_url` that `torii account test` asks for; see [Testing an account](#testing-an-account). Unset by default. |
 | `disable_revoked` | `true` takes an account out of use once its key is refused; see [A key that is refused](#a-key-that-is-refused). Needs `test_path`; not for `auth` `chatgpt` or `none`. Default `false`. |
-| `quota_path` | The path below `base_url` where opencode Go says how full an account's limits are; see [How full an account is](#how-full-an-account-is). Not for `auth` `chatgpt` or `none`. Unset by default. |
+| `quota_path` | The path below `base_url` where opencode Go or OpenRouter says how full an account's limits are; see [How full an account is](#how-full-an-account-is). Not for `auth` `chatgpt` or `none`. Unset by default. |
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
 | `idle_timeout_secs` | A request or reply that stays silent this long is cut. Before the response headers arrive it limits sending the request and waiting for them together; for a body that is streamed (over 32 MB, or without room in `load.body_memory_mb`), that includes the whole upload. A reply that keeps coming has no overall deadline. |
@@ -1420,7 +1420,7 @@ while the account is disabled), and so do 2 hours without another refused check 
 
 ### How full an account is
 
-Some subscriptions have limits of their own, such as for 5 hours and for a week. Where torii knows
+Some subscriptions and keys have limits of their own at the provider, such as for 5 hours and for a week. Where torii knows
 how full they are, `torii status` shows it under `QUOTA`, and so does the page Accounts:
 
 ```
@@ -1442,6 +1442,10 @@ That is 30% of the 5 hours used, which begin anew at 15:00 UTC, and 82% of the w
   ```
 
   A version from before this setting does not start with it in the config.
+- **OpenRouter** says it of the spending limits that apply to a key, with `quota_path = "key"` where
+  `base_url` is `https://openrouter.ai/api/v1`. They are shown as `day`, `week`, `month` and, for one that
+  never resets, `total`: the fullest where several have the same length. It is not the credit left in the
+  OpenRouter account, and a key without a limit shows nothing.
 
 torii only shows this. It chooses no account by it, and an account is neither rested nor disabled
 for what comes of asking. When an answer fails, the last numbers stay, and the page says from
@@ -2147,7 +2151,7 @@ usage takes long: up to once an hour. It tells of:
 | `account_not_ready` | an account beside a working one has not worked for 10 minutes, or torii disabled it, as after a ChatGPT sign-in has ended |
 | `provider_ready`, `account_ready` | one of those works again |
 | `limit_near`, `limit_reached` | a key or project has used `limit_percent` of a limit, or all of it; each once in the limit's day, week or month |
-| `quota_near` | an account has used `limit_percent` of a limit of its subscription; once until that resets (see [How full an account is](#how-full-an-account-is)) |
+| `quota_near` | an account has used `limit_percent` of a limit it has at the provider; once until that resets, or is raised if it never does (see [How full an account is](#how-full-an-account-is)) |
 | `limits_unreadable` | the limits of a key or project cannot be read, so its requests fail |
 | `stopped` | a key or project was stopped by uncounted use |
 | `key_expires`, `key_expired` | a key expires within 7 days, or has expired |

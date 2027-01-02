@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::opencode;
+use super::answer;
 use crate::AppState;
 use crate::admin::{NoAnswer, fetch};
 use crate::config::ProviderConfig;
@@ -81,10 +81,9 @@ async fn ask(
     account: &Account,
     path: &str,
 ) -> Result<(), Failed> {
-    let answer = fetch(state, provider, account, path).await;
-    let (body, taken) = answer.map_err(Failed::NoAnswer)?;
-    let limits = opencode(&body, state.clock.now());
-    let limits = limits.filter(|limits| !limits.is_empty());
+    let reply = fetch(state, provider, account, path).await;
+    let (body, taken) = reply.map_err(Failed::NoAnswer)?;
+    let limits = answer(&body, state.clock.now());
     let limits = limits.ok_or(Failed::NotUnderstood)?;
     let source = provider.quota_source();
     state.pool.note_quota(taken, source, limits);

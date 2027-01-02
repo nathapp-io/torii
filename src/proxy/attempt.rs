@@ -414,8 +414,11 @@ pub(super) async fn run(
             }
             if outbound.provider.auth == AuthStyle::ChatGpt {
                 let limits = quota::codex(reply.headers(), state.clock.now());
-                let source = outbound.provider.quota_source();
-                state.pool.note_quota(taken, source, limits);
+                // Not every reply has them.
+                if !limits.is_empty() {
+                    let source = outbound.provider.quota_source();
+                    state.pool.note_quota(taken, source, limits);
+                }
             }
             if !forbidden && outcome == Outcome::Transient {
                 tracing::warn!(

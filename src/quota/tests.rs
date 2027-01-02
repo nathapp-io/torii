@@ -15,7 +15,7 @@ fn known(limits: &[Limit]) -> Vec<(&str, f64, u64)> {
     let seconds = |time: SystemTime| time.duration_since(now()).unwrap().as_secs();
     limits
         .iter()
-        .map(|one| (one.name.as_str(), one.percent, seconds(one.resets)))
+        .map(|one| (one.name.as_str(), one.percent, seconds(one.resets.unwrap())))
         .collect()
 }
 
@@ -146,7 +146,7 @@ fn the_words_round_down_and_say_when() {
         QuotaInfo::from(Limit {
             name: name.to_string(),
             percent,
-            resets: at(NOW + hours * 3600),
+            resets: Some(at(NOW + hours * 3600)),
             seen: now(),
         })
     };
@@ -155,4 +155,79 @@ fn the_words_round_down_and_say_when() {
 
     assert_eq!(words(&quota, &now), "5h 99% (13:00), week 82% (18 Jan)");
     assert_eq!(words(&[], &now), "-");
+}
+
+fn budget(limit: &str, spend: &str, interval: &str, resets: &str) -> String {
+    format!(
+        r#"{{"scope":"member","limit_usd":{limit},"spend_usd":{spend},"remaining_usd":1,
+            "reset_interval":{interval},"resets_at":{resets}}}"#
+    )
+}
+
+fn key(budgets: &[String]) -> Vec<u8> {
+    let budgets = budgets.join(",");
+    format!(r#"{{"data":{{"label":"x","limit":null,"usage":25.5,"budgets":[{budgets}]}}}}"#).into()
+}
+
+const SOON: &str = "\"2027-01-16T00:00:00.000Z\"";
+
+#[test]
+fn openrouters_budgets_are_read_and_the_fullest_of_each_length_counts() {
+    let budgets = [
+        budget("100", "93.5", "null", "null"),
+        budget("50", "10", "\"weekly\"", "\"2027-01-18T00:00:00.000Z\""),
+        budget("20", "15", "\"weekly\"", "\"2027-01-18T00:00:00.000Z\""),
+        budget("500", "50", "\"weekly\"", "\"2027-01-18T00:00:00.000Z\""),
+        budget("10", "0", "\"daily\"", SOON),
+    ];
+
+    let limits = answer(&key(&budgets), now()).unwrap();
+
+    assert_eq!(
+        known(&limits[..2]),
+        [("day", 0.0, 57_600), ("week", 75.0, 64 * 3600)]
+    );
+    assert_eq!(
+        (limits[2].name.as_str(), limits[2].percent),
+        ("total", 93.5)
+    );
+    assert_eq!((limits[2].resets, limits.len()), (None, 3));
+    let quota: Vec<QuotaInfo> = limits.into_iter().map(Into::into).collect();
+    let now = rfc3339(now());
+    assert_eq!(
+        words(&quota, &now),
+        "day 0% (16 Jan), week 75% (18 Jan), total 93%"
+    );
+}
+
+#[test]
+fn a_budget_that_is_spent_or_of_nothing_is_full() {
+    for (limit, spend) in [("10", "10"), ("10", "12.5"), ("0", "0")] {
+        let body = key(&[budget(limit, spend, "\"daily\"", SOON)]);
+        let limits = answer(&body, now()).unwrap();
+        assert_eq!(known(&limits), [("day", 100.0, 57_600)], "{limit} {spend}");
+    }
+}
+
+#[test]
+fn a_key_without_budgets_has_no_limits_and_another_reply_is_not_understood() {
+    assert_eq!(answer(&key(&[]), now()), Some(vec![]));
+    for (limit, spend, interval, resets) in [
+        ("-1", "0", "\"daily\"", SOON),
+        ("null", "0", "\"daily\"", SOON),
+        ("10", "null", "\"daily\"", SOON),
+        ("10", "1", "\"hourly\"", SOON),
+        ("10", "1", "\"daily\"", "null"),
+        ("10", "1", "\"daily\"", "\"2027-01-15T08:00:00Z\""),
+    ] {
+        let body = key(&[budget(limit, spend, interval, resets)]);
+        assert_eq!(
+            answer(&body, now()),
+            None,
+            "{limit} {spend} {interval} {resets}"
+        );
+    }
+    for body in ["{\"data\":{}}", "{\"data\":[]}", "{\"usage\":{}}", "{}"] {
+        assert_eq!(answer(body.as_bytes(), now()), None, "{body}");
+    }
 }

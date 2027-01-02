@@ -176,7 +176,9 @@ fn quota(view: &View, account: &AccountInfo, now: &str) -> Markup {
                     ", " strong { "nearly full" }
                 }
                 // The script adds the reader's own time at the end of it.
-                ", " span data-utc=(one.resets) { "resets " (time(&one.resets, now)) }
+                @if let Some(resets) = &one.resets {
+                    ", " span data-utc=(resets) { "resets " (time(resets, now)) }
+                }
                 @if let Some(seen) = old(&one.seen) {
                     ", as of " (seen)
                 }

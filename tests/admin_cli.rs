@@ -248,7 +248,7 @@ async fn status_shows_how_full_an_accounts_own_limits_are() {
         name: "week".to_string(),
         percent: 82.9,
         // Years from the day this test runs on, so a date and not a time.
-        resets: now + Duration::from_secs(20_000 * 86_400),
+        resets: Some(now + Duration::from_secs(20_000 * 86_400)),
         seen: now,
     };
     gateway
