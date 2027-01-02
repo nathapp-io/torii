@@ -13,7 +13,7 @@ use tower::ServiceExt;
 use tracing::Level;
 use tracing::subscriber::NoSubscriber;
 
-use super::common::{Canned, FakeUpstream, TestGateway};
+use super::common::{CLOSED_PORT, Canned, FakeUpstream, TestGateway};
 
 const FIELDS: [&str; 7] = [
     "account_id",
@@ -136,15 +136,11 @@ async fn logs_contain_no_secret_no_key_no_body() {
     let (captured, _guards) = capture();
 
     let upstream = FakeUpstream::start().await;
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap()
-    };
     let address = upstream.addr;
     let toml = format!(
         "[providers.prov]\nbase_url = \"http://{address}\"\n\
          [providers.lone]\nbase_url = \"http://{address}\"\n\
-         [providers.dead]\nbase_url = \"http://{closed}\"\n"
+         [providers.dead]\nbase_url = \"http://{CLOSED_PORT}\"\n"
     );
     let gateway = TestGateway::start(&toml).await;
     gateway.account("prov", "one", "sk-marker-one").await;
@@ -230,11 +226,7 @@ async fn logs_contain_no_secret_no_key_no_body() {
 #[tokio::test]
 async fn a_failed_upstream_call_logs_its_cause_without_the_url_or_secret() {
     let (captured, _guards) = capture();
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap()
-    };
-    let toml = format!("[providers.dead]\nbase_url = \"http://{closed}\"\n");
+    let toml = format!("[providers.dead]\nbase_url = \"http://{CLOSED_PORT}\"\n");
     let gateway = TestGateway::start(&toml).await;
     gateway.account("dead", "one", "sk-marker-dead").await;
     let key = gateway.key("caller").await;

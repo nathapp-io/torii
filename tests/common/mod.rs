@@ -2,6 +2,7 @@
 #![allow(dead_code, unused_imports)] // each test binary uses its own part
 
 mod accounts;
+mod closed;
 mod command;
 mod db;
 mod gateway;
@@ -11,6 +12,7 @@ mod raw;
 pub mod ui;
 mod upstream;
 
+pub use closed::CLOSED_PORT;
 pub use command::{give_key, setup, torii, torii_serve};
 pub use db::{Cell, TestDb};
 pub use gateway::TestGateway;

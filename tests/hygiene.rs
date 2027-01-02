@@ -13,7 +13,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
-use common::{Canned, FakeUpstream, TestGateway};
+use common::{CLOSED_PORT, Canned, FakeUpstream, TestGateway};
 use tokio::time::Instant;
 use torii::config::Config;
 use tower::ServiceExt;
@@ -269,18 +269,13 @@ async fn binds_loopback_by_default() {
 /// where.
 #[test]
 fn a_database_that_cannot_be_reached_is_not_named() {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let port = closed.port().to_string();
     let cases = [
         (
             "postgres://zz-user:zz-password@zz-host.invalid:6543/zz-database".to_string(),
             "name lookup failed",
         ),
         (
-            format!("postgres://zz-user:zz-password@{closed}/zz-database"),
+            format!("postgres://zz-user:zz-password@{CLOSED_PORT}/zz-database"),
             "connection refused",
         ),
         (
@@ -308,7 +303,7 @@ fn a_database_that_cannot_be_reached_is_not_named() {
             .lines()
             .map(|line| line.split_once("Z ").map_or(line, |(_, said)| said))
             .collect();
-        for hidden in ["zz-", "6543", "127.0.0.1", port.as_str()] {
+        for hidden in ["zz-", "6543", "127.0.0.1", "1009"] {
             let shown = said.iter().any(|said| said.contains(hidden));
             assert!(!shown, "{hidden}: {text}");
         }

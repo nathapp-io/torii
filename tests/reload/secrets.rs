@@ -4,7 +4,7 @@
 
 use tokio::net::TcpStream;
 
-use crate::common::{Canned, FakeUpstream, TestGateway};
+use crate::common::{CLOSED_PORT, Canned, FakeUpstream, TestGateway};
 use crate::in_flight::{awaiting_body, awaiting_body_with, finish_body};
 use crate::{admin, answered, call, ok, provider, reload};
 
@@ -189,10 +189,7 @@ async fn a_superseded_request_binds_no_session() {
 async fn a_superseded_destination_that_cannot_be_reached_rests_nothing() {
     let setup = setup(&["one", "two"]).await;
     // Nothing listens there.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = closed.local_addr().unwrap();
-    drop(closed);
-    let unreachable = format!("[providers.prov]\nbase_url = \"http://{address}\"\n");
+    let unreachable = format!("[providers.prov]\nbase_url = \"http://{CLOSED_PORT}\"\n");
     reload(&setup.gateway, &unreachable).await;
     let waiting = setup.waiting().await;
     reload(&setup.gateway, &setup.moved()[0]).await;
