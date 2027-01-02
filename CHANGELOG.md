@@ -15,8 +15,34 @@
   does not set the mark.
 - `torii health`, `torii refused` and their pages work again while the database can be read
   and takes no writes, such as a full disk or a SQLite file that another program holds. A
-  PostgreSQL server that has become a standby is still refused as a whole. Counts that the database refuses for good are dropped with a line in the log,
-  and no longer hold up all later ones.
+  PostgreSQL server that has become a standby is still refused as a whole. Counts that
+  the database refuses for good are dropped with a line in the log, and no longer hold up
+  all later ones.
+- A cost limit counts each charge rounded to a millionth of a millionth of a dollar. Sums
+  of unrounded charges could stay a hair under a limit that was spent, which let one more
+  request through. The database gets a new step for it (13 on SQLite, 11 on PostgreSQL);
+  an older version goes on using the database, and the sums stay right.
+- A key that is moved to another project takes its usage that is not stored yet along at
+  once. It counted for the old project until it was stored.
+- The web UI saves the form of a key, and of a project, in one step that checks what the
+  page showed: a form that is out of date changes nothing, and a save that fails leaves
+  nothing half done. Enabling, disabling and deleting a project, and making a key in it,
+  go by the project the page showed, also when its name has gone to another since.
+- Usage is read from a stream whose lines end with a carriage return alone, and from a
+  reply that reports its cached tokens after its total. A large event of a stream gives
+  its memory back once it is read, and takes it from what replies may use.
+- A request is not sent again, nor to another account, when the provider's reply has
+  `x-should-retry: false`; see above for a 401, 402 or 429.
+- The counts of refused requests and of attempts are stored 256 at a time, and a batch
+  that is sent again after a lost reply is not added twice.
+- On PostgreSQL at most 1,024 bindings of conversations wait to be written, 64 of one
+  conversation; further ones are skipped with a warning.
+- Deleting old usage lets go of the sums of old days in a pass of its own, and no longer
+  keeps every row of a key that shares its newest millisecond.
+- A 499 that a provider sends is recorded as its reply, not as a caller that left.
+- `deploy/compose/replace.sh` checks the image that runs, by name and id, before it
+  changes anything and when it puts the old one back, and never pulls during that. The
+  Kubernetes example allows 1280 Mi of memory.
 - Alerts: `command` under `[alerts]` in the config names a program that torii runs when
   something needs you, such as a provider without a working account, an ended sign-in, a
   limit that is nearly full or a key that expires. It gets the alert as JSON on its
