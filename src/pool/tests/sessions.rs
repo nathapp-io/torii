@@ -53,7 +53,7 @@ async fn a_bound_account_goes_first_unless_it_is_resting_or_disabled() {
     let session = session();
     let names = async || -> Vec<String> {
         let bound = f.pool.bound("prov", &session).await;
-        let found = f.pool.candidates("prov", bound).await.unwrap();
+        let found = f.pool.candidates("prov", PLAIN, bound).await.unwrap();
         found.into_iter().map(|account| account.name).collect()
     };
     assert_eq!(names().await, ["one", "two", "three"]);

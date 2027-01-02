@@ -42,7 +42,8 @@ pub(super) struct Cooling {
     pub(super) checked: Option<SystemTime>,
     /// When a caller last got a good answer.
     pub(super) answered: Option<SystemTime>,
-    /// What the provider last said of its limits. No rest goes by it.
+    /// What the provider last said of its limits. No rest goes by it; the order
+    /// of the accounts does.
     pub(super) quota: Quota,
 }
 

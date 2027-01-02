@@ -1054,6 +1054,7 @@ allow_insecure_http = false      # default
 # test_path = "models"           # unset by default; see Testing an account
 # disable_revoked = true         # false by default; see A key that is refused
 # quota_path = "v1/usage"        # unset by default; see How full an account is
+# prefer = "emptiest"            # "order" by default; see Which account is tried first
 
 [providers.my-provider.prices."example-model"]
 input = 0.5                      # USD per million tokens
@@ -1089,6 +1090,7 @@ tiers = [
 | `allow_paths` | What a gateway key may call at this provider; see [Paths a key can reach](#paths-a-key-can-reach). Every path by default. |
 | `test_path` | The path below `base_url` that `torii account test` asks for; see [Testing an account](#testing-an-account). Unset by default. |
 | `disable_revoked` | `true` takes an account out of use once its key is refused; see [A key that is refused](#a-key-that-is-refused). Needs `test_path`; not for `auth` `chatgpt` or `none`. Default `false`. |
+| `prefer` | Which account a request gets that belongs to no running conversation: `order`, the first in the order set, or `emptiest`, the one whose own limits are the least used; see [Which account is tried first](#which-account-is-tried-first). `emptiest` needs `quota_path` or `auth = "chatgpt"`. Default `order`. |
 | `quota_path` | The path below `base_url` where opencode Go or OpenRouter says how full an account's limits are; see [How full an account is](#how-full-an-account-is). Not for `auth` `chatgpt` or `none`. Unset by default. |
 | `allow_insecure_http` | Default `false`. An `http` `base_url` is otherwise accepted only for a loopback host (`127.0.0.0/8`, `::1`, `localhost`), since the account secret would cross the network unencrypted. |
 | `user_agent` | Unset by default: the caller's `user-agent` is forwarded. When set (1 to 128 visible ASCII characters or spaces), torii sends this value instead, also when the caller sent none. Apart from the key and `accept-encoding` (always `identity`), it is the one header torii overwrites, and only when configured. |
@@ -1337,6 +1339,10 @@ provider's prompt cache keeps being used; a session stays on its own account
 (see Sticky sessions below). It moves on only before any byte of the
 reply has reached the caller.
 
+An account that rests is tried after those that do not, and one whose own limit is
+spent after all others (see [Which account is tried first](#which-account-is-tried-first)).
+Neither is left out, so a caller gets a reply while the provider has an enabled account.
+
 | Reply from the provider | Effect |
 |---|---|
 | 429 or 402 | The account rests for the provider's `retry-after` (at most 1 hour), else 5 minutes, doubling each time up to 1 hour. The next account is tried. A later `retry-after` prolongs a rest that is running, and never shortens it. |
@@ -1476,12 +1482,53 @@ That is 30% of the 5 hours used, which begin anew at 15:00 UTC, and 82% of the w
   never resets, `total`: the fullest where several have the same length. It is not the credit left in the
   OpenRouter account, and a key without a limit shows nothing.
 
-torii only shows this. It chooses no account by it, and an account is neither rested nor disabled
-for what comes of asking. When an answer fails, the last numbers stay, and the page says from
+An account is neither rested nor disabled for what comes of asking, and no request is refused or
+held up for it. Only the order in which the accounts are tried goes by it; see
+[Which account is tried first](#which-account-is-tried-first). When an answer fails, the last numbers stay, and the page says from
 when they are once they are 15 minutes old; `torii status --json` always has the time, as `seen`. A limit whose reset has passed is left
 out until there is a new number. The numbers are in memory, by each instance for itself, and begin anew
 with a new secret or sign-in, with `torii account enable` and with a restart. So does the alert, and
 those of a provider whose `base_url`, `auth` or `quota_path` you change are no longer shown.
+
+### Which account is tried first
+
+Where torii knows how full the accounts are, two things go by it.
+
+**A full account is tried last.** An account with a limit at 100% is tried after all others, also
+after those that rest, until that limit resets. `torii status` and the page Accounts show it as
+`full`, with the time of the reset and the limit:
+
+```
+ID  PROVIDER     NAME   STATE  UNTIL                 REASON
+1   opencode-go  go-01  full   2027-01-04T00:00:00Z  week limit
+```
+
+A conversation that was on it moves to another account. This needs no setting. It ends as soon
+as the provider tells a lower number, or when you run `torii account enable`, which forgets the
+numbers of the account. ChatGPT tells its numbers only in replies, so a full ChatGPT account stays
+`full` until its reset, unless it is tried because no other account answered.
+
+**New conversations can go to the emptiest account.** By default the first account in the order
+set takes every request until it fails, and the others only what it cannot take. With
+
+```toml
+[providers.opencode-go]
+quota_path = "inference/go/v1/usage"
+prefer = "emptiest"
+```
+
+a request that belongs to no running conversation goes to the account whose fullest limit is the
+least used, so the accounts fill evenly. A conversation stays on its account, as before.
+
+- torii changes to another account only when that one is emptier by 10 points of a hundred or
+  more, or when the one in use rests or is full. Requests of one account share more of the
+  provider's prompt cache.
+- An account of which torii knows no number counts as empty, so it is tried: it may have no
+  limit, or its numbers come only with a reply, as those of ChatGPT do. Equal accounts are
+  taken in the order set.
+- `prefer = "emptiest"` needs `quota_path`, or a provider whose accounts sign in to ChatGPT. A
+  version from before this setting does not start with it in the config.
+- With several instances each chooses for itself, by the numbers it has.
 
 ### Refreshing a ChatGPT sign-in
 

@@ -86,7 +86,8 @@ fn of_accounts(view: &View, accounts: &[AccountInfo]) -> Vec<Item> {
     stopped.sort_by_key(|account| (&account.provider, &account.name));
     items.extend(stopped.into_iter().map(|account| {
         let says = words(account, &now);
-        let at = account.until.clone().filter(|_| account.state == "cooling");
+        let resting = matches!(account.state.as_str(), "cooling" | "full");
+        let at = account.until.clone().filter(|_| resting);
         item(
             format!("Account {} of {}", account.name, account.provider),
             says,

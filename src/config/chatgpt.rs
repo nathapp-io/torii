@@ -70,6 +70,7 @@ pub(super) fn codex() -> ProviderConfig {
         test_path: None,
         disable_revoked: false,
         quota_path: None,
+        emptiest_first: false,
         built_in: true,
     }
 }

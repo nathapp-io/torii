@@ -2,6 +2,7 @@
 //! that was used.
 
 mod affinity;
+mod choice;
 mod cooling;
 mod doubt;
 mod failures;
@@ -20,10 +21,13 @@ use crate::clock::{Clock, SystemClock};
 use crate::store::{Account, Store, StoreError, log_unbound};
 use affinity::{Affinity, MAX_ENTRIES};
 pub use affinity::{SessionKey, session_key};
+pub use choice::Choice;
+use choice::Standing;
 use cooling::{Cooling, MAX_COOLDOWN, TRANSIENT_COOLDOWN};
 pub use cooling::{CoolingReason, Taken};
 pub use doubt::{CHECK_EVERY, Doubt};
 use failures::Failures;
+pub use quota::Full;
 use shared::Shared;
 use written::Written;
 
@@ -92,6 +96,9 @@ pub struct Pool {
     clock: Arc<dyn Clock>,
     cooling: Mutex<HashMap<i64, Cooling>>,
     affinity: Mutex<Affinity>,
+    /// By provider, the account that requests bound to none go to first, where
+    /// the emptiest is asked for.
+    preferred: Mutex<HashMap<String, i64>>,
     /// The bindings on PostgreSQL, which the other instances share.
     shared: Option<Arc<Shared>>,
     written: Mutex<Written>,
@@ -107,30 +114,32 @@ impl Pool {
             clock,
             cooling: Mutex::new(HashMap::new()),
             affinity: Mutex::new(Affinity::new(MAX_ENTRIES)),
+            preferred: Mutex::default(),
             shared,
             written: Mutex::default(),
         }
     }
 
-    /// The provider's enabled accounts, in the order to try them: those not
-    /// cooling in position order, then the cooling ones, the soonest to end
-    /// first. Resting is a preference, so that a caller always gets a reply from
-    /// the provider while it has an enabled account. The account `bound` is
-    /// bound to goes first, unless it is cooling.
+    /// The provider's enabled accounts, in the order to try them: those that
+    /// neither rest nor are full in position order, or the emptiest first where
+    /// `choice` asks for that; then the resting ones, the soonest to end first;
+    /// then the full ones. Resting and being full are preferences, so that a
+    /// caller always gets a reply from the provider while it has an enabled
+    /// account. The account `bound` is bound to goes first, unless it rests or
+    /// is full.
     pub async fn candidates(
         &self,
         provider: &str,
+        choice: Choice,
         bound: Option<i64>,
     ) -> Result<Vec<Account>, StoreError> {
         let mut accounts = self.store.list_accounts(Some(provider)).await?;
         self.forget_disabled(&accounts);
         accounts.retain(|account| account.enabled);
-        // `None`, not cooling, sorts first and the sort keeps position order.
-        // Cached, so each account's time is read once while the clock runs.
-        accounts.sort_by_cached_key(|account| self.cooling_until(account.id));
-        let followed = accounts.iter().position(|account| {
-            Some(account.id) == bound && self.cooling_until(account.id).is_none()
-        });
+        let ready = self.order(provider, choice, &mut accounts);
+        let followed = accounts[..ready]
+            .iter()
+            .position(|account| Some(account.id) == bound);
         if let Some(index) = followed {
             accounts[..=index].rotate_right(1);
         }
@@ -318,6 +327,12 @@ impl Pool {
     fn cooling(&self) -> MutexGuard<'_, HashMap<i64, Cooling>> {
         // The map holds no invariant that a panic elsewhere could break.
         self.cooling.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn preferred(&self) -> MutexGuard<'_, HashMap<String, i64>> {
+        // As for `cooling`.
+        let preferred = self.preferred.lock();
+        preferred.unwrap_or_else(PoisonError::into_inner)
     }
 
     fn affinity(&self) -> MutexGuard<'_, Affinity> {

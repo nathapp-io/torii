@@ -249,6 +249,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         test_path,
         disable_revoked,
         quota_path,
+        emptiest_first,
         // No setting of the operator's.
         built_in: _,
     } = old;
@@ -266,6 +267,7 @@ fn changed_settings(old: &ProviderConfig, new: &ProviderConfig) -> Vec<String> {
         ("test_path", *test_path != new.test_path),
         ("disable_revoked", *disable_revoked != new.disable_revoked),
         ("quota_path", *quota_path != new.quota_path),
+        ("prefer", *emptiest_first != new.emptiest_first),
     ];
     listed(settings)
 }

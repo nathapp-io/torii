@@ -71,7 +71,8 @@ fn providers(
             }
         }
         p class="muted" {
-            "A provider's accounts are tried in the order shown. "
+            "A provider's accounts are tried in the order shown, a resting or full one "
+            "after the others; with " code { "prefer = \"emptiest\"" } " the emptiest first. "
             "Secrets are never entered here."
         }
         @if used.is_none() {
@@ -86,6 +87,11 @@ fn providers(
                     (of_provider(view, provider, &accounts, used, &today))
                     @if accounts.iter().any(|account| account.state == "cooling") {
                         p class="muted" { "Enable also ends a rest." }
+                    }
+                    @if accounts.iter().any(|account| account.state == "full") {
+                        p class="muted" {
+                            "Enable forgets how full an account is, until the provider says it again."
+                        }
                     }
                 }
                 @if configured.get(provider).is_some_and(|config| config.auth == AuthStyle::ChatGpt) {
@@ -218,7 +224,7 @@ fn actions(view: &View, account: &AccountInfo, up: bool, down: bool) -> Markup {
 fn dot(account: &AccountInfo) -> &'static str {
     match account.state.as_str() {
         "active" => "ready",
-        "cooling" => "resting",
+        "cooling" | "full" => "resting",
         "unreadable" | "stuck" => "bad",
         _ => "off",
     }

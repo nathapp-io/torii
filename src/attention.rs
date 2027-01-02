@@ -27,9 +27,10 @@ impl OfProvider<'_> {
         self.accounts.iter().any(|one| one.state == "active")
     }
 
-    /// Resting ones are still tried when there is no other.
+    /// Resting and full ones are still tried when there is no other.
     pub fn has_resting(&self) -> bool {
-        self.accounts.iter().any(|one| one.state == "cooling")
+        let mut states = self.accounts.iter().map(|one| one.state.as_str());
+        states.any(|state| matches!(state, "cooling" | "full"))
     }
 }
 
@@ -74,6 +75,11 @@ pub(crate) fn words(account: &AccountInfo, now: &str) -> String {
             let until = account.until.as_deref().unwrap_or_default();
             format!("Resting until {}, {why}", brief(until, now))
         }
+        // The reason names the limit that is spent.
+        "full" => match account.until.as_deref() {
+            Some(until) => format!("Full until {}, {reason}", brief(until, now)),
+            None => format!("Full, {reason}"),
+        },
         "unreadable" => format!("Secret unreadable: {reason}"),
         "stuck" => format!("Stuck: {reason}"),
         // Most reasons say so themselves.
