@@ -344,3 +344,19 @@ async fn statement_latency_is_paid_per_chunk_and_new_refusals_wait_for_the_next_
     assert_eq!(persisted[0].2, 2);
     assert_eq!(persisted[500].2, 2);
 }
+
+#[tokio::test]
+async fn the_receipt_of_stored_refusals_is_let_go_after_a_week() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let refusals = Refusals::default();
+    let now = SystemTime::now();
+    let next_day = now + Duration::from_secs(86_400);
+    let next_week = now + Duration::from_secs(9 * 86_400);
+    for (at, left) in [(now, 1), (next_day, 2), (next_week, 1)] {
+        refusals.note(at, Some(1), Reason::Limit);
+        refusals.store(&store, at).await.unwrap();
+
+        assert_eq!(db.rows("SELECT uid FROM hourly_batches").await.len(), left);
+    }
+}

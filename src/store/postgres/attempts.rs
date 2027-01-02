@@ -3,6 +3,7 @@
 use sqlx::Row;
 
 use super::{Postgres, begin};
+use crate::hourly::receipts;
 use crate::store::{AttemptRow, AttemptSum, StoreError};
 
 impl Postgres {
@@ -18,12 +19,13 @@ impl Postgres {
         self.run(move |conn| {
             Box::pin(async move {
                 let mut tx = begin(conn).await?;
-                if let Some(last) = rows.last()
+                let (written, kept_from) = receipts(oldest);
+                if !rows.is_empty()
                     && sqlx::query(
                         "INSERT INTO hourly_batches (uid, hour) VALUES ($1, $2) ON CONFLICT (uid) DO NOTHING",
                     )
                     .bind(uid)
-                    .bind(last.hour)
+                    .bind(written)
                     .execute(&mut *tx)
                     .await?
                     .rows_affected() == 1
@@ -47,7 +49,7 @@ impl Postgres {
                     .execute(&mut *tx)
                     .await?;
                 sqlx::query("DELETE FROM hourly_batches WHERE hour < $1")
-                    .bind(oldest)
+                    .bind(kept_from)
                     .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;

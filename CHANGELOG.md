@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The receipts of stored counts of refused requests and of attempts are deleted after a
+  week. They were kept for 90 days, one or two for every minute with traffic.
+- A check of a project's limit copies only the waiting usage rows it asks about, where it
+  copied all of them for every request.
 - A provider's `x-should-retry: false` no longer keeps a request from the next account when
   the reply is a 401, 402 or 429: the account did no work. Anthropic sends the header with
   the 401 of a key it refuses, which left a provider unusable although another account

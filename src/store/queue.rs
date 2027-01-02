@@ -173,6 +173,32 @@ impl Queue {
         rows.map(|q| (q.uid.clone(), q.row.counted())).collect()
     }
 
+    /// The keys that have a row that is not confirmed as stored, each once and
+    /// in order.
+    pub(super) fn waiting_keys(&self) -> Vec<i64> {
+        let waiting = self.shared.waiting();
+        let mut keys: Vec<i64> = waiting.rows.iter().map(|q| q.row.key_id).collect();
+        drop(waiting);
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+
+    /// The uid and the counts of each row that is not confirmed as stored and
+    /// that `keep` takes, which may change the counts it is shown. Only those
+    /// are copied, under one lock.
+    pub(super) fn waiting_in(
+        &self,
+        mut keep: impl FnMut(&mut Counted) -> bool,
+    ) -> Vec<(String, Counted)> {
+        let waiting = self.shared.waiting();
+        let rows = waiting.rows.iter().filter_map(|q| {
+            let mut counted = q.row.counted();
+            keep(&mut counted).then(|| (q.uid.clone(), counted))
+        });
+        rows.collect()
+    }
+
     /// The uid and the counts of each row in any of these scopes that is not
     /// confirmed as stored, all copied under one lock.
     pub(super) fn waiting_for(&self, scopes: &[Scope]) -> Vec<(String, Counted)> {

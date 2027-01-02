@@ -159,6 +159,20 @@ fn take_off<K: Ord>(waiting: &mut BTreeMap<Of<K>, u64>, stored: &[(Of<K>, u64)])
     }
 }
 
+/// How long the receipt of a batch is kept. A batch in doubt is sent again
+/// after a minute, but a database that cannot be reached, or a machine that
+/// sleeps, puts that off: one that waits longer than this is added twice.
+const RECEIPTS_KEPT: Duration = Duration::from_secs(7 * 86_400);
+
+/// The hour a receipt that is written now is marked with, and the hour from
+/// which receipts are still kept, when `oldest` is the first hour of which the
+/// counts are. Both go by when a batch was stored, not by the hours it counts.
+pub(crate) fn receipts(oldest: i64) -> (i64, i64) {
+    let millis = |time: Duration| i64::try_from(time.as_millis()).unwrap_or(i64::MAX);
+    let now = oldest.saturating_add(millis(KEPT));
+    (now, now.saturating_sub(millis(RECEIPTS_KEPT)))
+}
+
 /// The first hour that is still kept at `now`.
 pub(crate) fn oldest(now: SystemTime) -> i64 {
     hour_of(now.checked_sub(KEPT).unwrap_or(UNIX_EPOCH))

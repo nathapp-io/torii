@@ -98,3 +98,37 @@ async fn the_store_tells_whether_a_batch_was_written() {
     assert!(store.hourly_batch_stored(uid).await.unwrap());
     assert!(!store.hourly_batch_stored("none".to_string()).await.unwrap());
 }
+
+/// A receipt is of use until its batch is known to be stored, which takes a
+/// minute; the counts themselves are kept for months.
+#[tokio::test]
+async fn the_receipt_of_a_batch_is_let_go_after_a_week() {
+    let db = crate::testdb::TestDb::temporary().await;
+    let store = &db.store().await;
+    let attempts = Attempts::default();
+    let now = SystemTime::now();
+    let receipts = || db.rows("SELECT uid FROM hourly_batches");
+    attempts.note(now, 1, Came::Ok, None);
+    attempts.store(store, now).await.unwrap();
+    let first = receipts().await[0][0].text().unwrap();
+
+    let later = now + Duration::from_secs(3600);
+    attempts.note(later, 1, Came::Ok, None);
+    attempts.store(store, later).await.unwrap();
+    assert_eq!(receipts().await.len(), 2);
+
+    let next_day = now + Duration::from_secs(26 * 3600);
+    attempts.note(next_day, 1, Came::Ok, None);
+    attempts.store(store, next_day).await.unwrap();
+    assert_eq!(receipts().await.len(), 3);
+
+    let next_week = now + Duration::from_secs(9 * 86_400);
+    attempts.note(next_week, 1, Came::Ok, None);
+    attempts.store(store, next_week).await.unwrap();
+
+    let left = receipts().await;
+    assert_eq!(left.len(), 1);
+    assert_ne!(left[0][0].text().unwrap(), first);
+    // The counts stay.
+    assert_eq!(attempts.since(store, now).await.unwrap()[0].count, 4);
+}

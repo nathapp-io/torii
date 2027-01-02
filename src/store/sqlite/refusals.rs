@@ -3,6 +3,7 @@
 use rusqlite::{TransactionBehavior, params};
 
 use super::Sqlite;
+use crate::hourly::receipts;
 use crate::store::{RefusalRow, StoreError};
 
 impl Sqlite {
@@ -14,10 +15,11 @@ impl Sqlite {
     ) -> Result<(), StoreError> {
         self.run_at_once(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if let Some(last) = rows.last()
+            let (written, kept_from) = receipts(oldest);
+            if !rows.is_empty()
                 && tx.execute(
                     "INSERT INTO hourly_batches (uid, hour) VALUES (?1, ?2) ON CONFLICT (uid) DO NOTHING",
-                    params![uid, last.hour],
+                    params![uid, written],
                 )? == 1
             {
                 let mut statement = tx.prepare(
@@ -30,7 +32,10 @@ impl Sqlite {
                 }
             }
             tx.execute("DELETE FROM refusals WHERE hour < ?1", params![oldest])?;
-            tx.execute("DELETE FROM hourly_batches WHERE hour < ?1", params![oldest])?;
+            tx.execute(
+                "DELETE FROM hourly_batches WHERE hour < ?1",
+                params![kept_from],
+            )?;
             tx.commit()?;
             Ok(())
         })
