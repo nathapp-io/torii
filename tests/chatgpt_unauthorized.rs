@@ -196,6 +196,29 @@ async fn a_401_on_old_tokens_refreshes_once_and_sends_again() {
     assert_eq!(came, [Came::Ok, Came::Refused]);
 }
 
+/// The further tries take the new tokens, as the old ones are refused.
+#[tokio::test]
+async fn a_server_error_after_the_refresh_is_tried_again_with_the_new_tokens() {
+    let s = setup().await;
+    sign_in(&s.gateway, &s.issuer, "one", "old", 3600).await;
+    s.gateway.clock.advance(ELEVEN);
+    let new = jwt("new");
+    s.issuer.enqueue(renewed(&new, "r-new"));
+    s.upstream.enqueue(unauthorized());
+    s.upstream.enqueue(reply(503, json!({})));
+    s.upstream.enqueue(ok());
+
+    assert_eq!(send(&s.gateway, &s.key).await, 200);
+
+    assert_eq!(refreshes(&s.issuer), 1);
+    let seen = bearers(&s.upstream);
+    assert_eq!(seen.len(), 3);
+    assert_eq!(
+        seen[1..],
+        [format!("Bearer {new}"), format!("Bearer {new}")]
+    );
+}
+
 #[tokio::test]
 async fn ten_requests_that_get_a_401_share_one_refresh() {
     let s = setup().await;

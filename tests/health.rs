@@ -60,13 +60,19 @@ fn reply(status: u16) -> Canned {
 
 #[tokio::test]
 async fn a_failure_that_another_account_makes_up_for_is_counted() {
-    for (status, came) in [(429, Came::Quota), (401, Came::Refused), (503, Came::Error)] {
+    for (status, came, tries) in [
+        (429, Came::Quota, 1),
+        (401, Came::Refused, 1),
+        (503, Came::Error, 3),
+    ] {
         let (upstream, gateway, key) = setup("").await;
-        upstream.enqueue(reply(status));
+        for _ in 0..tries {
+            upstream.enqueue(reply(status));
+        }
 
         assert_eq!(post(&gateway, &key).await, 200);
 
-        assert_eq!(of(&gateway).await, [(1, came, 1), (2, Came::Ok, 1)]);
+        assert_eq!(of(&gateway).await, [(1, came, tries), (2, Came::Ok, 1)]);
     }
 }
 
@@ -93,7 +99,7 @@ async fn a_provider_that_is_not_there_gives_no_reply() {
     assert_eq!(post(&gateway, &key).await, 502);
 
     let none = Came::NoReply;
-    assert_eq!(of(&gateway).await, [(1, none, 1), (2, none, 1)]);
+    assert_eq!(of(&gateway).await, [(1, none, 3), (2, none, 1)]);
 }
 
 /// A body that is streamed is not known to be whole, but a provider that is not

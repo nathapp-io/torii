@@ -10,6 +10,7 @@ use tokio::time::Instant;
 
 use super::RequestMeta;
 use super::load::Slot;
+use super::resend::Sends;
 use super::stream::Finished;
 use crate::AppState;
 use crate::metrics::Requests;
@@ -37,8 +38,7 @@ pub(super) struct RequestLog {
     pub(super) status: u16,
     /// The status is the provider's, which may be any.
     answered: bool,
-    /// How many accounts the request was sent to.
-    attempts: u32,
+    sends: Sends,
     /// Here, as this lives as long as the request: to the end of the reply.
     pub(super) slot: Option<Slot>,
     ended: Arc<Requests>,
@@ -61,7 +61,7 @@ impl RequestLog {
             wire,
             status: CALLER_GONE,
             answered: false,
-            attempts: 0,
+            sends: Sends::default(),
             slot: None,
             ended,
         }
@@ -85,7 +85,7 @@ impl Drop for RequestLog {
             wire = self.wire.name(),
             status = self.status,
             latency_ms = self.latency_ms(),
-            attempts = self.attempts,
+            attempts = self.sends.count,
             "request"
         );
     }
@@ -118,9 +118,9 @@ impl Recorder {
         }
     }
 
-    /// Counts the accounts the request is sent to.
-    pub(super) fn attempts(&mut self) -> &mut u32 {
-        &mut self.log.attempts
+    /// Counts how often the request is sent.
+    pub(super) fn sends(&mut self) -> &mut Sends {
+        &mut self.log.sends
     }
 
     fn row(&self) -> LedgerRow {
@@ -143,7 +143,7 @@ impl Recorder {
             cost_usd: cost(&self.usage, price),
             usage: self.usage.clone(),
             billable: self.meta.may_bill
-                && self.log.attempts > 0
+                && self.log.sends.may_have_arrived()
                 && billable_status(self.log.status),
             // The provider chose this text, so its length is bounded here, and
             // NUL, which PostgreSQL text cannot hold, is taken out. The price
@@ -168,7 +168,7 @@ impl Recorder {
     /// not counted, so that retries in an outage do not use up a limit.
     pub(super) fn refused(mut self, kind: GatewayErrorKind, status: StatusCode) {
         self.log.status = status.as_u16();
-        self.counted = kind != GatewayErrorKind::StoreUnavailable || self.log.attempts > 0;
+        self.counted = kind != GatewayErrorKind::StoreUnavailable || self.log.sends.count > 0;
     }
 
     /// The reply body ended.

@@ -115,6 +115,12 @@
   counts toward the 20 in an hour.
 - A background job that ends unexpectedly, such as the one that looks for alerts, is logged
   as an error and begins anew a minute later. It was gone until the next restart.
+- A request that got no answer in time, or whose connection was lost, is not sent to the
+  next account any more: the provider may have done the work, and both would bill for it.
+  It fails with 502, which says so. Requests that are not billed still go on.
+- After a 5xx, or when there is no connection, the same account is tried twice more, after
+  1 and 2 seconds, before the next one. So a provider with a single account gets over a
+  short trouble too.
 
 ## 0.2.0 - 2026-12-30
 

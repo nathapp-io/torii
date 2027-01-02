@@ -35,9 +35,13 @@ async fn linked() -> Option<(FakeUpstream, TestGateway, Link, String)> {
 }
 
 async fn send(gateway: &TestGateway, key: &str) -> reqwest::Response {
+    send_to(gateway, key, "/p/prov/v1/messages").await
+}
+
+async fn send_to(gateway: &TestGateway, key: &str, path: &str) -> reqwest::Response {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     client
-        .post(gateway.url("/p/prov/v1/messages"))
+        .post(gateway.url(path))
         .header("x-api-key", key)
         .body("{}")
         .send()
@@ -221,7 +225,9 @@ async fn with_no_reply_in_hand_the_next_account_that_cannot_be_read_gives_503() 
     upstream.enqueue_stalled(late, Duration::from_secs(5));
 
     let cut = cut_when_the_provider_is_asked(&upstream, &link);
-    let (response, ()) = tokio::join!(send(&gateway, &key), cut);
+    // Nobody is billed for it, so it goes on after a silence.
+    let counting = send_to(&gateway, &key, "/p/prov/v1/messages/count_tokens");
+    let (response, ()) = tokio::join!(counting, cut);
 
     assert_unavailable(response).await;
     assert_eq!(upstream.seen().len(), 1);

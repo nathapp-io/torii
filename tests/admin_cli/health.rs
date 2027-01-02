@@ -25,8 +25,10 @@ async fn a_failing_account_shows_although_the_caller_got_its_reply() {
     add_account(&gateway, "prov", "one", "sk-marker").await;
     add_account(&gateway, "prov", "two", "sk-marker").await;
     let key = gateway.key("voice").await;
-    answer(&upstream, 503, "{}");
-    answer(&upstream, 200, "{}");
+    // Three times, until the next account is tried.
+    for status in [503, 503, 503, 200] {
+        answer(&upstream, status, "{}");
+    }
     assert_eq!(proxy(&gateway, &key, "prov").await, 200);
 
     let shown = ok(&gateway, &["health"]).await.stdout;
@@ -47,12 +49,12 @@ async fn a_failing_account_shows_although_the_caller_got_its_reply() {
         "SLOW_MS",
     ];
     assert_eq!(lines[0], header);
-    let one = "prov one 1 100.0% 0 0 1 0 0 0 - -";
+    let one = "prov one 3 100.0% 0 0 3 0 0 0 - -";
     assert_eq!(lines[1].join(" "), one);
     let two = "prov two 1 0.0% 0 0 0 0 0 0";
     assert_eq!(lines[2][..10].join(" "), two);
     assert!(lines[2][10].parse::<u64>().is_ok(), "{shown}");
-    assert_eq!(lines[3][..4].join(" "), "prov (all) 2 50.0%");
+    assert_eq!(lines[3][..4].join(" "), "prov (all) 4 75.0%");
     assert!(!shown.contains("sk-marker"));
 }
 

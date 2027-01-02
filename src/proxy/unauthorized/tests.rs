@@ -46,6 +46,7 @@ async fn setup() -> (TestDb, AppState, Account, Vec<u8>) {
         clock,
         http: crate::http_client().unwrap(),
         slowdown: Arc::default(),
+        retries: Default::default(),
         load: Arc::default(),
         refusals: Arc::default(),
         attempts: Arc::default(),
@@ -72,6 +73,7 @@ async fn a_locally_refused_replacement_cannot_supply_retry_headers_without_a_sha
         method: axum::http::Method::POST,
         url: provider.base_url.clone(),
         headers: HeaderMap::new(),
+        may_bill: true,
         session: None,
     };
     let call = Call {

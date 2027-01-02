@@ -62,6 +62,7 @@ impl Pages {
             clock: clock.clone(),
             http: http_client().unwrap(),
             slowdown: Arc::default(),
+            retries: Default::default(),
             load: Arc::default(),
             refusals: Arc::default(),
             attempts: Arc::default(),

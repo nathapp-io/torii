@@ -57,7 +57,10 @@ async fn a_401_is_not_confirmed_by_a_later_reply_that_is_not_a_success() {
     for later in [400, 403, 429, 500] {
         let (upstream, gateway, key) = setup().await;
         upstream.enqueue(reply(401));
-        upstream.enqueue(reply(later));
+        // As often as a 500 is tried.
+        for _ in 0..3 {
+            upstream.enqueue(reply(later));
+        }
 
         assert_eq!(status(&gateway, &key).await, later, "{later}");
         assert!(account(&gateway, "one").await.enabled, "{later}");
@@ -213,7 +216,7 @@ async fn an_unusable_secret_read_before_an_enable_disables_nothing() {
     gateway.account("prov", "one", "sk-one").await;
     gateway.account("prov", "broken", "sk-bad\nvalue").await;
     let key = gateway.key("caller").await;
-    let release = upstream.enqueue_held(reply(500));
+    let release = upstream.enqueue_held(Canned::new(500, &[("retry-after", "60")], vec![]));
     let broken = account(&gateway, "broken").await.id;
     let enable = async {
         let sent = async {

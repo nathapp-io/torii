@@ -5,6 +5,7 @@ use tokio::runtime::Handle;
 use super::Refusal;
 use super::attempt::{self, Outbound};
 use super::body::RequestBody;
+use super::resend::Sends;
 use crate::AppState;
 use crate::pool::Taken;
 use crate::revoked;
@@ -43,12 +44,12 @@ pub(super) async fn run(
     state: &AppState,
     outbound: &Outbound<'_>,
     body: RequestBody,
-    attempts: &mut u32,
+    sends: &mut Sends,
 ) -> Result<(reqwest::Response, i64), Refusal> {
     let mut refused = Refused {
         state,
         outbound,
         accounts: Vec::new(),
     };
-    attempt::run(state, outbound, body, attempts, &mut refused.accounts).await
+    attempt::run(state, outbound, body, sends, &mut refused.accounts).await
 }

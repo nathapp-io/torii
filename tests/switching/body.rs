@@ -148,7 +148,10 @@ async fn slow_oversize_upload_that_finishes_does_not_cool_the_account() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     stream.write_all(b"a").await.unwrap();
 
-    assert_eq!(status_line(&mut stream).await, "HTTP/1.1 502");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    assert!(answer.contains("may have done the work"), "{answer}");
     assert_eq!(upstream.seen()[0].body.len(), LIMIT + 1);
     assert_eq!(status(&gateway, &key).await, 200);
     assert_eq!(secrets(&upstream), ["sk-one", "sk-one"]);

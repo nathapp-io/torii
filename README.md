@@ -1307,15 +1307,20 @@ reply has reached the caller.
 | 429 or 402 | The account rests for the provider's `retry-after` (at most 1 hour), else 5 minutes, doubling each time up to 1 hour. The next account is tried. A later `retry-after` prolongs a rest that is running, and never shortens it. |
 | 401 | A `chatgpt` account first gets one retry (see below). The next account is tried. The first rests (5 minutes, doubling to 1 hour) only if a later account then succeeds. With `disable_revoked` its key is checked. |
 | 403 | Passed back unchanged. With `disable_revoked` the account's key is checked; otherwise nothing else happens. |
-| 5xx, connect error, no headers within the idle timeout | The account rests 30 seconds. The next account is tried. |
+| 5xx, or no connection | The same account is tried again after 1 second and once more after 2, or after the time a 5xx asks for in `retry-after`, if that is at most 10 seconds. Then it rests 30 seconds and the next account is tried. |
+| No headers within the idle timeout, or a connection that is lost before them | The account rests 30 seconds. The request is **not sent again**, as the provider may have done the work and may bill for it. One that is not billed, such as listing models or counting tokens, goes to the next account. With an `idle_timeout_secs` of 10 or less this can also be a connection that takes as long to open. |
 | Anything else | Passed back to the caller. |
+
+The two further tries are for the whole request: when the first account took them, the
+next ones are tried once each. A tool that sends a failed request again itself can still
+have it billed twice.
 
 A resting account is tried last, not skipped: the healthy accounts come first, in
 the order set, then the resting ones, the soonest to be done first. A success
 ends an account's rest, unless its request was sent before the 429 or 402 that
 the account rests for. So a forwarded request gets a provider's reply whenever
-one can be had, and when every attempt fails the caller gets the last provider
-reply unchanged.
+one can be had without doing it twice, and when every attempt fails the caller gets the
+last provider reply unchanged.
 
 torii answers a forwarded request itself only:
 
@@ -1323,7 +1328,7 @@ torii answers a forwarded request itself only:
   be used), or when the database cannot be reached or used and no account has
   replied yet;
 - 502, when no account produced any reply: the provider was unreachable or timed
-  out;
+  out. The message says when the provider may have done the work;
 - 400, when the request body could not be read, and 500, when torii's own store
   failed in another way.
 
@@ -1347,7 +1352,8 @@ the request is sent once more: with a newer sign-in if one has been stored, else
 after a refresh, but only when the tokens were obtained more than 10 minutes ago
 and no refresh of them failed in the last 30 seconds. The retry needs the body
 to be resendable, so a body over the size limit above, or a streamed one, is not
-retried. A retry that gets no reply rests the account. Otherwise the 401 is
+retried. A retry without a reply
+counts as in the table above. Otherwise the 401 is
 handled as for any account.
 
 ### A key that is refused
@@ -2179,7 +2185,7 @@ route: it gets an empty 404 and no line):
 
 A field with no value is left out: a refused request has no `account_id`, one
 with a bad key has no `key_id`, and `provider` appears only when it is a
-configured one. `attempts` is the number of accounts the request was sent to.
+configured one. `attempts` is how often the request was sent, to one account or several.
 Status 499 means the caller left before there was a reply.
 
 Other lines report account failures and errors, by provider id and account id,

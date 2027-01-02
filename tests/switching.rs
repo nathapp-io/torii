@@ -3,6 +3,8 @@ mod body;
 mod common;
 #[path = "switching/credentials.rs"]
 mod credentials;
+#[path = "switching/resend.rs"]
+mod resend;
 #[path = "switching/sticky.rs"]
 mod sticky;
 
@@ -168,43 +170,41 @@ async fn hanging_upstream(script: &'static [Option<u16>]) -> (String, Arc<Atomic
 }
 
 #[tokio::test]
-async fn moves_on_402_5xx_and_connect_error() {
+async fn moves_on_402_and_5xx() {
     for failure in [402, 500, 503] {
         let (upstream, gateway, key) = setup().await;
-        upstream.enqueue(reply(failure));
+        // Too long to wait for, so the account is not tried again.
+        upstream.enqueue(Canned::new(failure, &[("retry-after", "60")], vec![]));
 
         assert_eq!(status(&gateway, &key).await, 200, "{failure}");
-        assert_eq!(secrets(&upstream), ["sk-one", "sk-two"], "{failure}");
+        // `one` is cooling, so the next request goes to `two` alone.
+        assert_eq!(status(&gateway, &key).await, 200, "{failure}");
+        assert_eq!(
+            secrets(&upstream),
+            ["sk-one", "sk-two", "sk-two"],
+            "{failure}"
+        );
     }
-
-    let (address, served) = hanging_upstream(&[None, Some(200), Some(200)]).await;
-    let (gateway, key) = gateway_to(address).await;
-
-    assert_eq!(status(&gateway, &key).await, 200);
-    assert_eq!(served.load(Ordering::SeqCst), 2);
-    // `one` is cooling, so the next request goes to `two` alone.
-    assert_eq!(status(&gateway, &key).await, 200);
-    assert_eq!(served.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
-async fn silence_before_the_headers_moves_on_and_cools_the_account() {
+async fn silence_before_the_headers_cools_the_account() {
     let (upstream, gateway, key) = setup_with("idle_timeout_secs = 1").await;
     upstream.enqueue_stalled(reply(200), seconds(30));
 
-    assert_eq!(status(&gateway, &key).await, 200);
+    assert_eq!(status(&gateway, &key).await, 502);
     assert_eq!(status(&gateway, &key).await, 200);
 
-    assert_eq!(secrets(&upstream), ["sk-one", "sk-two", "sk-two"]);
+    assert_eq!(secrets(&upstream), ["sk-one", "sk-two"]);
 }
 
 #[tokio::test]
 async fn a_reply_is_returned_when_a_later_account_gets_none() {
-    let (address, served) = hanging_upstream(&[Some(500), None]).await;
+    let (address, served) = hanging_upstream(&[Some(500), Some(500), Some(500), None]).await;
     let (gateway, key) = gateway_to(address).await;
 
     assert_eq!(status(&gateway, &key).await, 500);
-    assert_eq!(served.load(Ordering::SeqCst), 2);
+    assert_eq!(served.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]

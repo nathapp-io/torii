@@ -10,6 +10,7 @@ use url::Url;
 use super::Refusal;
 use super::body::{RequestBody, Streamed, unreadable};
 use super::forward::filter_request_headers;
+use super::resend::{Sends, Unsettled};
 use super::stream::IdleTimeout;
 use super::unauthorized::{self, Call, Retry};
 use crate::AppState;
@@ -17,7 +18,7 @@ use crate::attempts::{Attempt, Came};
 use crate::auth::{CHATGPT_ACCOUNT_ID, KeyHeader, apply_chatgpt, apply_credential};
 use crate::chatgpt::refresh;
 use crate::config::{AuthStyle, ProviderConfig};
-use crate::pool::{Outcome, SessionKey, Taken, classify_at};
+use crate::pool::{Outcome, SessionKey, Taken, classify_at, retry_after};
 use crate::store::{Account, AccountKind, StoreError, log_unrecorded};
 use crate::wire::GatewayErrorKind;
 
@@ -35,6 +36,8 @@ pub(super) struct Outbound<'a> {
     pub url: Url,
     /// Without any credential.
     pub headers: HeaderMap,
+    /// Whether a provider may bill for it, so that it must not be done twice.
+    pub may_bill: bool,
     /// The caller's conversation, if it named one.
     pub session: Option<SessionKey>,
 }
@@ -100,7 +103,7 @@ async fn credentialed(
                 refresh::Pick::Use(tokens, used, taken) => (tokens, used, taken),
                 refresh::Pick::Next => return Ok(None),
                 refresh::Pick::Rest => {
-                    report(state, outbound, taken, &Outcome::Transient);
+                    report(state, outbound.provider, taken, &Outcome::Transient);
                     *rested = true;
                     return Ok(None);
                 }
@@ -166,9 +169,9 @@ fn log_failure(recorded: Result<(), StoreError>, provider: &str) {
 
 /// Rests or wakes the account for what came of an attempt. What a destination
 /// no longer in use did says nothing about the one that is.
-fn report(state: &AppState, outbound: &Outbound<'_>, taken: Taken, outcome: &Outcome) {
-    if !state.superseded(outbound.provider) {
-        log_failure(state.pool.report(taken, outcome), &outbound.provider.id);
+pub(super) fn report(state: &AppState, provider: &ProviderConfig, taken: Taken, outcome: &Outcome) {
+    if !state.superseded(provider) {
+        log_failure(state.pool.report(taken, outcome), &provider.id);
     }
 }
 
@@ -177,10 +180,14 @@ pub(super) enum Failure {
     /// The caller's body broke off.
     Caller,
     /// A streamed body's upload shares the wait with the provider, so either
-    /// side may be to blame.
-    Unattributed,
-    /// A connect error, or no headers in time.
-    Provider,
+    /// side may be to blame. `whole` when all of it was handed on, so that the
+    /// provider may have done the work.
+    Unattributed { whole: bool },
+    /// There was no connection, so nothing was sent.
+    Unreached,
+    /// No headers in time, or a connection that was lost: the provider may have
+    /// done the work, and may bill for it.
+    Silent,
 }
 
 /// The errors behind `error`, outermost first: they tell a DNS failure, a TLS
@@ -210,7 +217,7 @@ pub(super) async fn send(
 ) -> Result<reqwest::Response, Failure> {
     let attempt = Attempt::begin(state, provider, account_id);
     let sent = tokio::time::timeout(idle, request.send()).await;
-    let (reason, cause, silent) = match sent {
+    let (reason, cause, silent, unreached) = match sent {
         Ok(Ok(mut reply)) => {
             let now = state.clock.now();
             let outcome = classify_at(Some(reply.status()), reply.headers(), now);
@@ -225,12 +232,14 @@ pub(super) async fn send(
                 error.to_string(),
                 cause_chain(&error, host.as_deref()),
                 false,
+                error.is_connect(),
             )
         }
         Err(_) => (
             "timed out before the response headers".to_string(),
             None,
             true,
+            false,
         ),
     };
     tracing::warn!(provider, account_id, reason, cause, "no reply");
@@ -244,12 +253,17 @@ pub(super) async fn send(
     }
     Err(match streamed {
         Some(upload) if upload.caller_failed() => Failure::Caller,
-        Some(_) => Failure::Unattributed,
-        None => Failure::Provider,
+        Some(upload) => Failure::Unattributed {
+            whole: upload.is_done() && !unreached,
+        },
+        None if unreached => Failure::Unreached,
+        None => Failure::Silent,
     })
 }
 
-/// Tries the provider's accounts in order. Returns the first reply that does not
+/// Tries the provider's accounts in order, an account whose trouble may be short
+/// more than once. A request that may have been done, and may be billed, is not
+/// sent again. Returns the first reply that does not
 /// count against its account, else the latest reply there was, with the id of the
 /// account that got it, also when the store fails before the next account can be
 /// tried. Nothing has reached the caller at that point. `refused` gets the
@@ -258,7 +272,7 @@ pub(super) async fn run(
     state: &AppState,
     outbound: &Outbound<'_>,
     body: RequestBody,
-    attempts: &mut u32,
+    sends: &mut Sends,
     refused: &mut Vec<Taken>,
 ) -> Result<(reqwest::Response, i64), Refusal> {
     let provider = outbound.provider.id.as_str();
@@ -266,6 +280,8 @@ pub(super) async fn run(
     let mut body = body;
     let mut last = None;
     let mut unreachable = false;
+    let mut maybe_done = false;
+    let mut retries = state.retries.all();
     // Accounts that answered 401, to cool if a later one serves the request.
     let mut rejected = Vec::new();
 
@@ -275,102 +291,167 @@ pub(super) async fn run(
         Some(session) => state.pool.bound(provider, session).await,
         None => None,
     };
-    for account in state.pool.candidates(provider, bound).await? {
+    'accounts: for account in state.pool.candidates(provider, bound).await? {
         if body.is_spent() {
             break;
         }
-        let taken = state.pool.taken(account.id);
-        let (headers, used, mut taken) =
-            match credentialed(state, outbound, &account, taken, &mut unreachable).await {
-                Ok(Some(headers)) => headers,
-                Ok(None) => continue,
-                // A reply in hand is not given up because the store then fails.
-                Err(refusal) => return last.ok_or(refusal),
-            };
-        let request = state
-            .http
-            .request(outbound.method.clone(), outbound.url.clone())
-            .headers(headers);
-        let (request, streamed) = body.attach(request);
-        *attempts += 1;
+        // Dropped with the account, which then rests if nothing settled it.
+        let mut failed: Option<Unsettled<'_>> = None;
+        loop {
+            // Read for each try: it may have been replaced during the wait.
+            let taken = state.pool.taken(account.id);
+            let (headers, used, mut taken) =
+                match credentialed(state, outbound, &account, taken, &mut unreachable).await {
+                    Ok(Some(headers)) => headers,
+                    Ok(None) => break,
+                    // A reply in hand is not given up because the store then fails.
+                    Err(refusal) => return last.ok_or(refusal),
+                };
+            let request = state
+                .http
+                .request(outbound.method.clone(), outbound.url.clone())
+                .headers(headers);
+            let (request, streamed) = body.attach(request);
+            sends.count += 1;
 
-        let host = outbound.url.host_str().map(str::to_string);
-        match send(state, request, host, idle, streamed, provider, account.id).await {
-            Ok(mut reply) => {
-                let now = state.clock.now();
-                let mut outcome = classify_at(Some(reply.status()), reply.headers(), now);
-                if outcome == Outcome::AuthRejected && body.can_resend() {
-                    let again = match &used {
-                        Some(used) => {
-                            let call = Call {
-                                state,
-                                outbound,
-                                account: &account,
-                                idle,
-                            };
-                            unauthorized::retry(&call, used, &mut body, attempts).await
-                        }
-                        None => Ok(Retry::Stand),
-                    };
-                    match again {
-                        Ok(Retry::Stand) => {}
-                        Ok(Retry::Next) => {
-                            last = Some((reply, account.id));
-                            continue;
-                        }
-                        Ok(Retry::NoReply(again)) => {
-                            // The 401 is still the latest reply.
-                            taken = again.unwrap_or(taken);
-                            report(state, outbound, taken, &Outcome::Transient);
-                            unreachable = true;
-                            last = Some((reply, account.id));
-                            continue;
-                        }
-                        Ok(Retry::Reply(second, again)) => {
-                            taken = again.unwrap_or(taken);
-                            let now = state.clock.now();
-                            outcome = classify_at(Some(second.status()), second.headers(), now);
-                            reply = second;
-                        }
-                        // A reply in hand is not given up because the store fails.
-                        Err(_) => return Ok((reply, account.id)),
+            let host = outbound.url.host_str().map(str::to_string);
+            let sent = send(state, request, host, idle, streamed, provider, account.id).await;
+            if let Some(failed) = failed.take() {
+                failed.settle();
+            }
+            let mut reply = match sent {
+                Ok(reply) => reply,
+                Err(Failure::Caller) => return Err(unreadable()),
+                Err(Failure::Unattributed { whole }) => {
+                    unreachable = true;
+                    maybe_done = whole && outbound.may_bill;
+                    break;
+                }
+                Err(Failure::Unreached) => {
+                    unreachable = true;
+                    sends.unreached += 1;
+                    failed = Some(Unsettled::new(state, outbound.provider, taken));
+                    if retries
+                        .wait(state, outbound.provider, account.id, None)
+                        .await
+                    {
+                        continue;
                     }
+                    break;
                 }
-                report(state, outbound, taken, &outcome);
-                if matches!(reply.status().as_u16(), 401 | 403) {
-                    refused.push(taken);
-                }
-                if outcome == Outcome::Ok && !state.superseded(outbound.provider) {
-                    state.pool.confirm_rejected(&rejected);
-                    if let Some(session) = session {
-                        state.pool.bind(provider, session, bound, account.id);
+                Err(Failure::Silent) => {
+                    report(state, outbound.provider, taken, &Outcome::Transient);
+                    unreachable = true;
+                    maybe_done = outbound.may_bill;
+                    if maybe_done {
+                        break 'accounts;
                     }
+                    break;
                 }
-                if outcome == Outcome::AuthRejected {
-                    rejected.push(taken);
+            };
+            let now = state.clock.now();
+            let mut outcome = classify_at(Some(reply.status()), reply.headers(), now);
+            if outcome == Outcome::AuthRejected && body.can_resend() {
+                let again = match &used {
+                    Some(used) => {
+                        let call = Call {
+                            state,
+                            outbound,
+                            account: &account,
+                            idle,
+                        };
+                        unauthorized::retry(&call, used, &mut body, sends).await
+                    }
+                    None => Ok(Retry::Stand),
+                };
+                match again {
+                    Ok(Retry::Stand) => {}
+                    Ok(Retry::Next) => {
+                        last = Some((reply, account.id));
+                        break;
+                    }
+                    Ok(Retry::NoReply(again, failure)) => {
+                        // The 401 is still the latest reply.
+                        taken = again.unwrap_or(taken);
+                        unreachable = true;
+                        last = Some((reply, account.id));
+                        failed = Some(Unsettled::new(state, outbound.provider, taken));
+                        if matches!(failure, Failure::Unreached) {
+                            sends.unreached += 1;
+                            if retries
+                                .wait(state, outbound.provider, account.id, None)
+                                .await
+                            {
+                                continue;
+                            }
+                        } else if outbound.may_bill {
+                            break 'accounts;
+                        }
+                        break;
+                    }
+                    Ok(Retry::Reply(second, again)) => {
+                        taken = again.unwrap_or(taken);
+                        let now = state.clock.now();
+                        outcome = classify_at(Some(second.status()), second.headers(), now);
+                        reply = second;
+                    }
+                    // A reply in hand is not given up because the store fails.
+                    Err(_) => return Ok((reply, account.id)),
                 }
-                if matches!(outcome, Outcome::Ok | Outcome::Other) {
-                    return Ok((reply, account.id));
-                }
+            }
+            if outcome == Outcome::Transient {
                 tracing::warn!(
                     provider,
                     account_id = account.id,
                     ?outcome,
                     "account failed"
                 );
+                let asked = retry_after(reply.headers(), state.clock.now());
                 last = Some((reply, account.id));
+                failed = Some(Unsettled::new(state, outbound.provider, taken));
+                if body.can_resend()
+                    && retries
+                        .wait(state, outbound.provider, account.id, asked)
+                        .await
+                {
+                    continue;
+                }
+                break;
             }
-            Err(Failure::Caller) => return Err(unreadable()),
-            Err(Failure::Unattributed) => unreachable = true,
-            Err(Failure::Provider) => {
-                report(state, outbound, taken, &Outcome::Transient);
-                unreachable = true;
+            report(state, outbound.provider, taken, &outcome);
+            if matches!(reply.status().as_u16(), 401 | 403) {
+                refused.push(taken);
             }
+            if outcome == Outcome::Ok && !state.superseded(outbound.provider) {
+                state.pool.confirm_rejected(&rejected);
+                if let Some(session) = session {
+                    state.pool.bind(provider, session, bound, account.id);
+                }
+            }
+            if outcome == Outcome::AuthRejected {
+                rejected.push(taken);
+            }
+            if matches!(outcome, Outcome::Ok | Outcome::Other) {
+                return Ok((reply, account.id));
+            }
+            tracing::warn!(
+                provider,
+                account_id = account.id,
+                ?outcome,
+                "account failed"
+            );
+            last = Some((reply, account.id));
+            break;
         }
     }
 
     match last {
         Some(found) => Ok(found),
+        None if maybe_done => {
+            let message = "the provider did not answer; it may have done the work, so the request \
+                           was not sent again";
+            Err(Refusal::new(GatewayErrorKind::UpstreamUnavailable, message))
+        }
         None if unreachable => {
             let message = "the provider could not be reached";
             Err(Refusal::new(GatewayErrorKind::UpstreamUnavailable, message))
