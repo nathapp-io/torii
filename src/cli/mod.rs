@@ -1,11 +1,11 @@
-//! The command line. Every command but `serve` and `master-key` is one call to
-//! the running gateway; for those this side never opens the database or a key
-//! file.
+//! The command line. Nearly every command is one call to the running
+//! gateway; for those this side never opens the database or a key file.
 
 mod account;
 mod alerts;
 mod ask;
 mod backup;
+mod config;
 mod health;
 mod key;
 mod login;
@@ -26,6 +26,7 @@ use clap::{Parser, Subcommand};
 use crate::admin::PROJECT_NAME_RULE;
 use crate::admin::client::{Client, ClientError};
 use crate::admin::{NewParallel, Uncounted};
+use crate::config::ConfigError;
 use crate::paths::{Home, HomeError};
 
 const SECRET_USAGE: &str = "\
@@ -57,6 +58,8 @@ pub enum CliError {
     Client(#[from] ClientError),
     #[error(transparent)]
     Home(#[from] HomeError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
     #[error("cannot read the secret from stdin; it must be text usable in a header")]
     Stdin,
     #[error("`provider` is not configured")]
@@ -133,6 +136,9 @@ pub enum Command {
     /// Try out the alerts
     #[command(subcommand)]
     Alerts(alerts::AlertsCommand),
+    /// Try out the config file
+    #[command(subcommand)]
+    Config(config::ConfigCommand),
     /// Apply the config file to the running gateway
     Reload,
     /// Get a one-time link that signs in to the web UI
@@ -204,7 +210,12 @@ pub async fn run(command: Command, home: &Home) -> ExitCode {
     if let Command::Alerts(alerts::AlertsCommand::Check(args)) = command {
         return alerts::look(args, home).await;
     }
-    match dispatch(command, home).await {
+    let done = match command {
+        // It works without a gateway too.
+        Command::Config(command) => config::run(command, home).await,
+        command => dispatch(command, home).await,
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("torii: {error}");
@@ -218,7 +229,7 @@ async fn dispatch(command: Command, home: &Home) -> Result<(), CliError> {
     let client = Client::connect_to(&home.admin_sock())?;
     match command {
         // Handled by the caller and above.
-        Command::Serve | Command::MasterKey(_) | Command::Backup(_) => Ok(()),
+        Command::Serve | Command::MasterKey(_) | Command::Backup(_) | Command::Config(_) => Ok(()),
         Command::Key(command) => key::run(command, &client).await,
         Command::Project(command) => project::run(command, &client).await,
         Command::Account(command) => account::run(command, &client).await,

@@ -9,6 +9,8 @@ mod api;
 #[path = "admin_cli/ask.rs"]
 mod ask;
 mod common;
+#[path = "admin_cli/config.rs"]
+mod config;
 #[path = "admin_cli/delete.rs"]
 mod delete;
 #[path = "admin_cli/expiry.rs"]
