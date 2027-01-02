@@ -13,6 +13,8 @@ use tokio::sync::watch;
 use super::SessionKey;
 use crate::store::{SharedSessions, StoreError, log_unbound};
 
+const MAX_PENDING: usize = 1024;
+const MAX_QUEUED_PER_SESSION: usize = 64;
 /// How often an instance deletes the rows that have expired.
 const CLEAN_EVERY: Duration = Duration::from_secs(60);
 
@@ -45,6 +47,7 @@ struct State {
     outstanding: BTreeSet<u64>,
     /// When this instance last deleted the rows that had expired.
     cleaned: Option<SystemTime>,
+    warned: Option<std::time::Instant>,
 }
 
 pub(super) struct Shared {
@@ -64,6 +67,7 @@ impl Shared {
                 next: 0,
                 outstanding: BTreeSet::new(),
                 cleaned: None,
+                warned: None,
             }),
             ended,
         }
@@ -97,6 +101,24 @@ impl Shared {
         let key = (provider.to_string(), *session);
         let alone = {
             let mut state = self.state();
+            // Affinity is best effort. Drop the newest write before assigning
+            // a sequence number, so settled() only waits for accepted work.
+            if state.outstanding.len() >= MAX_PENDING
+                || state
+                    .slots
+                    .get(&key)
+                    .is_some_and(|slot| slot.queued.len() >= MAX_QUEUED_PER_SESSION)
+            {
+                if state
+                    .warned
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+                {
+                    state.warned = Some(std::time::Instant::now());
+                    drop(state);
+                    tracing::warn!("session binding queue full, skipping new bindings");
+                }
+                return;
+            }
             let seq = state.next;
             state.next += 1;
             state.outstanding.insert(seq);
@@ -215,5 +237,44 @@ impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         // Nothing that holds it can leave a write half counted.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::session_key;
+    use crate::testdb::TestDb;
+
+    #[tokio::test]
+    async fn regression_binding_backlog_is_bounded_and_settles() {
+        let db = TestDb::temporary().await;
+        if !db.is_postgres() {
+            return;
+        }
+        let store = db.store().await;
+        let shared = Arc::new(Shared::new(store.shared_sessions().unwrap()));
+        let held = db.hold_writes("sessions").await;
+        let now = SystemTime::now();
+        let mut headers = axum::http::HeaderMap::new();
+        // No await until the backlog is measured on this single-thread runtime.
+        for i in 0..1100 {
+            headers.insert("x-session-id", i.to_string().parse().unwrap());
+            let key = session_key(&headers).unwrap();
+            for _ in 0..if i == 0 { 100 } else { 1 } {
+                shared.bind("p", &key, None, 1, now);
+            }
+        }
+        let (pending, longest) = {
+            let state = shared.state();
+            (
+                state.outstanding.len(),
+                state.slots.values().map(|s| s.queued.len()).max().unwrap(),
+            )
+        };
+        held.release().await;
+        assert!(longest <= 64, "{longest}");
+        assert!(pending <= 1024, "{pending}");
+        assert!(shared.settled(Duration::from_secs(20)).await);
     }
 }

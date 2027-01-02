@@ -450,6 +450,9 @@ pub(super) async fn run(
         Some((mut reply, id)) => {
             // It is of an earlier try, and a later one may have been done.
             if maybe_done {
+                // Remove provider connection options before adding our own
+                // header, so a later pass cannot strip the retry decision.
+                super::filter_response_headers(reply.headers_mut());
                 forbid_retry(reply.headers_mut());
             }
             Ok((reply, id))

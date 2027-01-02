@@ -83,3 +83,34 @@ async fn a_row_stored_and_not_yet_confirmed_counts_once_for_its_project() {
     assert_eq!(requests(&store.totals(&of).await.unwrap()), [1, 1]);
     assert_eq!(count(&other), 1);
 }
+
+#[tokio::test]
+async fn regression_moved_key_takes_queued_usage() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let (old, key, _) = project_of_two(&store).await;
+    let new = store.create_project("away", None, &[]).await.unwrap().id;
+    store
+        .edit_key(
+            key,
+            crate::store::KeyChange {
+                project: Some("away".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let held = db.hold_ledger().await;
+    store.record(LedgerRow {
+        project_id: old,
+        ..row(key, 100)
+    });
+    let of = [(Scope::Project(old), at(0)), (Scope::Project(new), at(0))];
+    let before = store.totals(&of).await.unwrap();
+    let alone = store.totals(&of[1..]).await.unwrap();
+    held.release().await;
+    stored(&store).await;
+    assert_eq!(requests(&before), [0, 1]);
+    assert_eq!(requests(&alone), [1]);
+    assert_eq!(before, store.totals(&of).await.unwrap());
+}

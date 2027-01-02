@@ -5,7 +5,7 @@ use sqlx::Row;
 use super::errors::duplicate_or;
 use super::{Postgres, begin};
 use crate::store::StoreError;
-use crate::store::projects::ProjectRow;
+use crate::store::projects::{ProjectRow, ProjectSnapshot};
 
 impl Postgres {
     pub(in crate::store) async fn insert_project(
@@ -58,6 +58,34 @@ impl Postgres {
                         })
                     })
                     .collect()
+            })
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn save_project(
+        &self,
+        old: ProjectSnapshot,
+        new: ProjectSnapshot,
+    ) -> Result<bool, StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE projects SET name=$5, providers=$6, limits=$7
+                     WHERE id=$1 AND NOT deleted AND name=$2
+                     AND providers IS NOT DISTINCT FROM $3 AND limits IS NOT DISTINCT FROM $4",
+                )
+                .bind(old.id)
+                .bind(old.name)
+                .bind(old.providers)
+                .bind(old.limits)
+                .bind(new.name)
+                .bind(new.providers)
+                .bind(new.limits)
+                .execute(conn)
+                .await
+                .map(|result| result.rows_affected() == 1)
+                .map_err(|error| duplicate_or(error, StoreError::DuplicateProject))
             })
         })
         .await

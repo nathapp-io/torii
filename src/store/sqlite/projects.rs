@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Params, TransactionBehavior, param
 
 use super::{Sqlite, duplicate_or};
 use crate::store::StoreError;
-use crate::store::projects::ProjectRow;
+use crate::store::projects::{ProjectRow, ProjectSnapshot};
 
 impl Sqlite {
     pub(in crate::store) async fn insert_project(
@@ -47,6 +47,31 @@ impl Sqlite {
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    pub(in crate::store) async fn save_project(
+        &self,
+        old: ProjectSnapshot,
+        new: ProjectSnapshot,
+    ) -> Result<bool, StoreError> {
+        self.run(move |conn| {
+            conn.execute(
+                "UPDATE projects SET name=?5, providers=?6, limits=?7
+                 WHERE id=?1 AND deleted=0 AND name=?2 AND providers IS ?3 AND limits IS ?4",
+                params![
+                    old.id,
+                    old.name,
+                    old.providers,
+                    old.limits,
+                    new.name,
+                    new.providers,
+                    new.limits
+                ],
+            )
+            .map(|rows| rows == 1)
+            .map_err(|error| duplicate_or(error, StoreError::DuplicateProject))
         })
         .await
     }

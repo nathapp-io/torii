@@ -50,7 +50,7 @@ pub use parallel::NewParallel;
 pub(crate) use probe::{Probed, probe, probe_made_up, probe_without_key};
 pub use projects::{CreatedProject, NewProject, ProjectEdit, ProjectInfo};
 pub(crate) use projects::{
-    create_project, delete_project, edit_project, projects, set_project_enabled, set_project_limits,
+    create_project, delete_project, projects, save_project, set_project_enabled,
 };
 pub use refusals::RefusedRow;
 pub(crate) use refusals::refused_since;

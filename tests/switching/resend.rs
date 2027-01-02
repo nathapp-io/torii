@@ -149,7 +149,11 @@ async fn a_failure_before_a_silence_says_not_to_send_it_again() {
     // Then the silence is of the same account, or of the next one.
     for (first, sent_to) in [(500, ["sk-one", "sk-one"]), (429, ["sk-one", "sk-two"])] {
         let (upstream, gateway, key) = setup_with("idle_timeout_secs = 1").await;
-        upstream.enqueue(reply(first));
+        upstream.enqueue(Canned::new(
+            first,
+            &[("connection", "X-Should-Retry")],
+            vec![],
+        ));
         upstream.enqueue_stalled(reply(200), seconds(30));
 
         let got = call(&gateway, &key).await;

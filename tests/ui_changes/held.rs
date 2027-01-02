@@ -322,3 +322,26 @@ async fn the_page_of_a_new_key_says_once_to_store_it() {
     );
     assert!(reply.body.contains(">torii cannot show it again.</p>"));
 }
+
+#[tokio::test]
+async fn regression_failed_limits_do_not_commit_a_rename() {
+    let operator = Operator::open().await;
+    operator.project("app-one").await;
+    operator.ui.gateway.db.execute(
+        "CREATE TRIGGER fail_limits BEFORE UPDATE OF limits ON projects BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+        "ALTER TABLE projects ADD CONSTRAINT no_limits CHECK (limits IS NULL)"
+    ).await;
+    let reply = operator
+        .post(
+            "projects/app-one/edit",
+            &[
+                ("name", "renamed"),
+                ("providers", "all"),
+                ("day.requests", "10"),
+            ],
+        )
+        .await;
+    assert!(reply.status >= 400);
+    assert!(operator.find("projects", "name", "app-one").await.is_some());
+    assert!(operator.find("projects", "name", "renamed").await.is_none());
+}

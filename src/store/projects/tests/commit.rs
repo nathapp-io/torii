@@ -70,3 +70,26 @@ async fn an_edit_that_is_not_committed_is_an_error() {
 
     assert_not_stored(&db, &s, result).await;
 }
+
+#[tokio::test]
+async fn a_form_whose_commit_fails_leaves_all_fields_unchanged() {
+    let (db, s) = failing().await;
+    let old = s
+        .project_listing()
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let id = old.id;
+    let result = s
+        .save_project(
+            old,
+            Some("q".into()),
+            Some(Providers::Only(list(&["prov"]))),
+            Some(&rules(&["day:requests=10"])),
+        )
+        .await;
+    assert_not_stored(&db, &s, result.map(|_| id)).await;
+}

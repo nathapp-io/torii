@@ -156,8 +156,7 @@ pub(super) async fn edit(
     save(&ctx, project, Details { name, choice }, &sent).await
 }
 
-/// The form is checked whole before anything of it is written: the limits are
-/// a change of their own, and half of a form must not be saved for a typo.
+/// Validate all fields before the conditional update.
 async fn save(ctx: &Context, project: &ProjectInfo, details: Details, sent: &Sent) -> Response {
     let grid = Grid::sent(sent);
     let named = match details.name == project.name {
@@ -185,37 +184,20 @@ async fn save(ctx: &Context, project: &ProjectInfo, details: Details, sent: &Sen
         notices.push(fields::LEFT.to_string());
     }
     let state = &ctx.listed.state;
-    let saved = edit.is_some();
-    if let Some(edit) = edit
-        && let Err(error) = admin::edit_project(state, &project.name, edit, BY_UI).await
-    {
-        if is_gone(&error, "project") {
-            return ctx.gone("project").await;
-        }
-        return edit_page(ctx, project, &details, &grid, Some(Refusal::of(&error))).await;
-    }
-    let to = format!("projects/{}", details.name);
-    if limited {
-        // Last, since they go by the new name.
-        match admin::set_project_limits(state, &details.name, &grid.texts(), BY_UI).await {
-            Ok(warnings) => notices.extend(warnings),
-            Err(error) if is_gone(&error, "project") => return ctx.gone("project").await,
-            // The form of the old name would lead nowhere.
-            Err(error) if saved => {
-                let said = format!(
-                    "The project {} is saved, but torii could not finish its limits. \
-                     Check them before you try again.",
-                    details.name
-                );
-                let refusal = Refusal::new(error.status(), &said, None);
-                return ctx.not_done(refusal, &to).await;
+    if edit.is_some() || limited {
+        let limits = limited.then(|| grid.texts());
+        match admin::save_project(state, project, edit, limits).await {
+            Ok(Some(warnings)) => notices.extend(warnings),
+            Ok(None) => {
+                let refusal = Refusal::new(StatusCode::CONFLICT, super::CHANGED, None);
+                return ctx.not_done(refusal, "").await;
             }
             Err(error) => {
-                let refusal = Some(Refusal::of(&error));
-                return edit_page(ctx, project, &details, &grid, refusal).await;
+                return edit_page(ctx, project, &details, &grid, Some(Refusal::of(&error))).await;
             }
         }
     }
+    let to = format!("projects/{}", details.name);
     ctx.led_to(&to, notices)
 }
 

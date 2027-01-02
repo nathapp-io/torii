@@ -1484,6 +1484,11 @@ instance, and a stop waits a second for the last one to be written. Two
 instances that open a new conversation at the same moment may use two accounts
 once: the first binding stands.
 
+An instance accepts up to 1,024 pending PostgreSQL binding writes, with at
+most 64 waiting behind a conversation's current write. At either limit it
+skips the new binding and logs a warning at most once a minute. The reply
+still goes through, but the next request may use a different account.
+
 Because a binding that has not changed is written again only once it is five
 minutes old, one on PostgreSQL can end up to five minutes earlier than an hour
 after its last use. On SQLite it ends an hour after it.
@@ -1629,6 +1634,8 @@ Monday, from the first of the month. For a request held to both, see
   account could answer (502, 503). Requests refused before forwarding (see
   below) are not counted, nor is one answered 503 because the database could not
   be used before any account was tried.
+- To account for floating-point rounding, a cost total within one part per
+  trillion of its ceiling counts as reaching it.
 - A reached limit answers 429 with `retry-after`.
 
 `key create`, `key limit`, `project create` and `project limit` print two

@@ -143,7 +143,9 @@ impl Queue {
     }
 
     /// Takes a row to be stored soon. Never waits.
-    pub(super) fn push(&self, row: LedgerRow) {
+    pub(super) fn push(&self, mut row: LedgerRow) {
+        // Pricing is complete. Only the bounded display name belongs here.
+        row.usage.model = None;
         let uid = URL_SAFE_NO_PAD.encode(rand::random::<[u8; UID_BYTES]>());
         let first_lost = {
             let mut waiting = self.shared.waiting();

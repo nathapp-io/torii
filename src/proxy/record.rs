@@ -124,8 +124,8 @@ impl Recorder {
     }
 
     fn row(&self) -> LedgerRow {
-        let model = self.usage.model.clone();
-        let price = model.as_ref().and_then(|model| {
+        let model = self.usage.model.as_ref();
+        let price = model.and_then(|model| {
             let provider = self.state.config.providers.get(&self.meta.provider)?;
             provider.prices.get(model)
         });
@@ -141,7 +141,10 @@ impl Recorder {
             latency_ms: self.log.latency_ms(),
             completed: self.completed,
             cost_usd: cost(&self.usage, price),
-            usage: self.usage.clone(),
+            usage: Usage {
+                model: None,
+                ..self.usage
+            },
             billable: self.meta.may_bill
                 && self.log.sends.may_have_arrived()
                 && billable_status(self.log.status),

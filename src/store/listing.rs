@@ -31,6 +31,7 @@ pub struct ListedKey {
 /// A project that is not deleted.
 #[derive(Debug)]
 pub struct ListedProject {
+    pub(crate) snapshot: Option<super::ProjectSnapshot>,
     pub id: i64,
     pub name: String,
     pub providers: Result<Option<Vec<String>>, StoreError>,
@@ -96,6 +97,15 @@ impl Store {
             Backend::Postgres(db) => db.projects().await?,
         };
         let listed = rows.into_iter().map(|row| ListedProject {
+            snapshot: match (&row.providers, &row.limits) {
+                (Ok(providers), Ok(limits)) => Some(super::ProjectSnapshot {
+                    id: row.id,
+                    name: row.name.clone(),
+                    providers: providers.clone(),
+                    limits: limits.clone(),
+                }),
+                _ => None,
+            },
             id: row.id,
             name: row.name,
             providers: row.providers.and_then(read_providers),

@@ -5,10 +5,9 @@
 //! many requests of a scope are uncounted, which is what the setting is read
 //! against.
 
-use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::ledger::{Counted, millis};
+use super::ledger::millis;
 use super::{Backend, Scope, Store, StoreError};
 
 /// How many requests are uncounted: those that may be billed and report no
@@ -88,26 +87,8 @@ impl Store {
             .iter()
             .map(|&(scope, since)| (scope, millis(since)))
             .collect();
-        // Copied before the database is read, which leaves these rows out of
-        // its numbers: so each is counted once, whenever it is stored. The
-        // project of a row that waits is the one its key is in now, so that a
-        // key that is moved takes it along, as it takes the stored ones.
-        let waiting = self.queue.waiting_rows();
-        let projects = match of
-            .iter()
-            .any(|&(scope, _)| matches!(scope, Scope::Project(_)))
-        {
-            true => self.projects_of(&waiting).await?,
-            false => HashMap::new(),
-        };
-        let in_scope = |row: &Counted, scope: Scope| {
-            let project = projects.get(&row.key_id).copied();
-            holds(scope, row.key_id, project)
-        };
-        let waiting: Vec<(String, Counted)> = waiting
-            .into_iter()
-            .filter(|(_, row)| of.iter().any(|&(scope, _)| in_scope(row, scope)))
-            .collect();
+        let scopes: Vec<_> = of.iter().map(|&(scope, _)| scope).collect();
+        let waiting = self.pending_usage(&scopes).await?;
         let except: Vec<String> = waiting.iter().map(|(uid, _)| uid.clone()).collect();
         let mut counts = match &*self.backend {
             Backend::Sqlite(db) => db.uncounted(of.clone(), except).await?,
@@ -115,35 +96,12 @@ impl Store {
         };
         for (_, row) in waiting {
             for (count, &(scope, since)) in counts.iter_mut().zip(&of) {
-                if row.at >= since && in_scope(&row, scope) {
+                if row.at >= since && row.is_in(scope) {
                     count.add(row.uncounted());
                 }
             }
         }
         Ok(counts)
-    }
-
-    /// The project each of the keys with a row that waits is in now.
-    async fn projects_of(
-        &self,
-        waiting: &[(String, Counted)],
-    ) -> Result<HashMap<i64, i64>, StoreError> {
-        let mut keys: Vec<i64> = waiting.iter().map(|(_, row)| row.key_id).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        if keys.is_empty() {
-            return Ok(HashMap::new());
-        }
-        self.key_projects(&keys).await
-    }
-}
-
-/// Whether a row of `key_id`, whose key is in `project` now, is one of the
-/// scope's. A key that is in no project is in none of the project scopes.
-fn holds(scope: Scope, key_id: i64, project: Option<i64>) -> bool {
-    match scope {
-        Scope::Key(id) => id == key_id,
-        Scope::Project(id) => project == Some(id),
     }
 }
 

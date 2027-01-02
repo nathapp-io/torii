@@ -39,7 +39,47 @@ pub(super) struct ProjectRow {
     pub parallel: Option<i64>,
 }
 
+/// Exact editable columns, including any malformed JSON an operator
+/// may need to repair. Used for a conditional update of the whole form.
+#[derive(Debug, Clone)]
+pub(crate) struct ProjectSnapshot {
+    pub id: i64,
+    pub name: String,
+    pub providers: Option<String>,
+    pub limits: Option<String>,
+}
+
 impl Store {
+    /// False when the project changed or disappeared after it was read.
+    pub(crate) async fn save_project(
+        &self,
+        old: ProjectSnapshot,
+        name: Option<String>,
+        providers: Option<Providers>,
+        rules: Option<&[LimitRule]>,
+    ) -> Result<bool, StoreError> {
+        let mut new = old.clone();
+        if let Some(name) = name {
+            if old.name == DEFAULT_PROJECT && name != old.name {
+                return Err(StoreError::DefaultProject);
+            }
+            new.name = name;
+        }
+        if let Some(list) = providers {
+            new.providers = match list {
+                Providers::All => None,
+                Providers::Only(only) => stored_providers(Some(&only))?,
+            };
+        }
+        if let Some(rules) = rules {
+            new.limits = stored_limits(rules)?;
+        }
+        match &*self.backend {
+            Backend::Sqlite(db) => db.save_project(old, new).await,
+            Backend::Postgres(db) => db.save_project(old, new).await,
+        }
+    }
+
     /// Creates an enabled project, which carries its restrictions from its
     /// first moment.
     pub async fn create_project(

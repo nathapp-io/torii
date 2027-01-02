@@ -324,9 +324,9 @@ async fn an_edit_that_the_store_fails_halfway_is_not_said_to_be_done_or_not() {
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
-/// The page of the old name is gone, so nothing may lead there.
+/// No part was saved. Keep the form at the existing name with its edits.
 #[tokio::test]
-async fn a_rename_whose_limits_fail_leads_to_the_new_name() {
+async fn a_rename_whose_limits_fail_keeps_the_original_project() {
     let pages = Pages::new().await;
     pages
         .state()
@@ -350,11 +350,16 @@ async fn a_rename_whose_limits_fail_leads_to_the_new_name() {
     let (status, body) = pages.post_with(edit, &form, &fields).await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-    let said = "The project app-two is saved, but torii could not finish its limits.";
-    assert!(body.contains(said), "{body}");
-    assert!(body.contains("projects/app-two\">Back</a>"), "{body}");
-    let (_, main) = body.split_once("<main").unwrap();
-    assert!(!main.contains("app-one"), "{main}");
+    assert!(body.contains("torii could not finish this."), "{body}");
+    assert!(!body.contains("zz-inner"));
+    assert!(body.contains("projects/app-one/edit\""), "{body}");
+    assert!(body.contains("name=\"name\" value=\"app-two\""));
+    assert!(body.contains("name=\"day.requests\" value=\"5\""));
+    assert_eq!(pages.get(edit).await.0, StatusCode::OK);
+    assert_eq!(
+        pages.get("projects/app-two/edit").await.0,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]

@@ -21,27 +21,38 @@ pub struct SseSplitter {
     data: Option<String>,
     size: usize,
     discarding: bool,
+    after_cr: bool,
 }
 
 impl SseSplitter {
     /// The events completed by `chunk`.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
-        chunk
-            .split_inclusive(|byte| *byte == b'\n')
-            .filter_map(|piece| self.push(piece))
-            .collect()
+        let mut events = Vec::new();
+        for piece in chunk.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+            // CR ends a line immediately. An LF after it is part of the
+            // same delimiter, even when it arrives in the next chunk.
+            if self.after_cr && piece == b"\n" {
+                self.after_cr = false;
+                continue;
+            }
+            self.after_cr = piece.ends_with(b"\r");
+            if let Some(event) = self.push(piece) {
+                events.push(event);
+            }
+        }
+        events
     }
 
     /// The event still open when the stream ends, for a provider that leaves out
     /// the blank line. It may be cut short.
     pub fn finish(mut self) -> Option<SseEvent> {
-        self.feed(b"\n\n").pop()
+        self.feed(b"\r\r").pop()
     }
 
     /// Takes at most one line: `piece` has a newline only as its last byte.
     fn push(&mut self, piece: &[u8]) -> Option<SseEvent> {
         self.append(piece);
-        if !piece.ends_with(b"\n") {
+        if !matches!(piece.last(), Some(b'\n' | b'\r')) {
             return None;
         }
         if is_blank(&self.line) {
@@ -60,11 +71,7 @@ impl SseSplitter {
         if !self.discarding {
             let length = self.size + self.line.len() + piece.len();
             // The terminating blank line does not count toward the limit.
-            let terminator = self.line.len() + piece.len() <= 2
-                && matches!(
-                    [self.line.as_slice(), piece].concat().as_slice(),
-                    b"\r" | b"\n" | b"\r\n"
-                );
+            let terminator = self.line.is_empty() && is_blank(piece);
             if length <= MAX_EVENT_BYTES || terminator {
                 self.line.extend_from_slice(piece);
                 return;
@@ -91,8 +98,8 @@ impl SseSplitter {
     }
 
     fn read_field(&mut self) {
-        let line = self.line.strip_suffix(b"\n").unwrap_or(&self.line);
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        // push only calls this on a complete line with a single delimiter.
+        let line = &self.line[..self.line.len() - 1];
         let text = String::from_utf8_lossy(line);
         let (field, value) = text.split_once(':').unwrap_or((&text, ""));
         let value = value.strip_prefix(' ').unwrap_or(value);
@@ -111,7 +118,7 @@ impl SseSplitter {
 }
 
 fn is_blank(line: &[u8]) -> bool {
-    matches!(line, b"\n" | b"\r\n")
+    matches!(line, b"\n" | b"\r")
 }
 
 #[cfg(test)]
@@ -140,6 +147,23 @@ mod tests {
             event(None, "no-space\n two spaces"),
             event(None, ""),
         ]
+    }
+
+    #[test]
+    fn regression_mixed_line_endings_across_chunks() {
+        let mut splitter = SseSplitter::default();
+        let got: Vec<_> = b"data: one\r\rdata: two\r\ndata: three\n\r\ndata: four\n\n"
+            .iter()
+            .flat_map(|b| splitter.feed(std::slice::from_ref(b)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                event(None, "one"),
+                event(None, "two\nthree"),
+                event(None, "four")
+            ]
+        );
     }
 
     #[test]
@@ -179,7 +203,7 @@ mod tests {
 
     #[test]
     fn discards_an_oversized_event_and_continues_with_the_next() {
-        for terminator in ["\n", "\r\n"] {
+        for terminator in ["\n", "\r\n", "\r"] {
             let mut splitter = SseSplitter::default();
             assert!(splitter.feed(&line_of(MAX_EVENT_BYTES + 1)).is_empty());
             let rest = format!("data: tail{terminator}{terminator}data: next\n\n");

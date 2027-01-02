@@ -36,6 +36,7 @@ pub use ledger::{GroupBy, KeyUse, LedgerRow, ReportRow, Scope, Step, StepRow, To
 pub use listing::{ListedKey, ListedProject};
 pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unbound, log_unrecorded};
 pub use postgres::{PgTarget, TargetError};
+pub(crate) use projects::ProjectSnapshot;
 pub use projects::{DEFAULT_PROJECT, Project, Providers};
 pub(crate) use refusals::RefusalRow;
 pub use requests::{RequestFilter, RequestOf, RequestRow};

@@ -293,3 +293,28 @@ async fn the_window_that_ends_last_wins_across_both_sets() {
         assert_eq!(reached.unwrap(), Some(expected), "{keys:?} {projects:?}");
     }
 }
+
+#[tokio::test]
+async fn regression_decimal_cost_at_the_ceiling() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    for cost in [0.1, 0.7] {
+        store.record(LedgerRow {
+            cost_usd: Some(cost),
+            ..ledger_row()
+        });
+        assert!(store.flush(Duration::from_secs(5)).await);
+    }
+    let now = at(WEDNESDAY + 1);
+    assert!(
+        key_check(&store, &[rule("day:cost=0.80")], now)
+            .await
+            .is_some()
+    );
+    assert!(
+        key_check(&store, &[rule("day:cost=0.800000001")], now)
+            .await
+            .is_none()
+    );
+    assert!(!rule("day:cost=0.000000000001").is_reached_by(0.0));
+}
