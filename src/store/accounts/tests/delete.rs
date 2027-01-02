@@ -221,6 +221,7 @@ async fn a_database_of_the_previous_version_lists_its_enabled_account() {
          ALTER TABLE gateway_keys DROP COLUMN uncounted_since;
          ALTER TABLE projects DROP COLUMN uncounted_since;
          ALTER TABLE ledger DROP COLUMN billable;
+         ALTER TABLE ledger DROP COLUMN provider_request_id;
          ALTER TABLE gateway_keys DROP COLUMN created_at;
          ALTER TABLE gateway_keys DROP COLUMN expires_at;
          ALTER TABLE gateway_keys DROP COLUMN parallel;
@@ -234,6 +235,7 @@ async fn a_database_of_the_previous_version_lists_its_enabled_account() {
          ALTER TABLE gateway_keys DROP COLUMN uncounted_since;
          ALTER TABLE projects DROP COLUMN uncounted_since;
          ALTER TABLE ledger DROP COLUMN billable;
+         ALTER TABLE ledger DROP COLUMN provider_request_id;
          ALTER TABLE gateway_keys DROP COLUMN created_at;
          ALTER TABLE gateway_keys DROP COLUMN expires_at;
          ALTER TABLE gateway_keys DROP COLUMN parallel;

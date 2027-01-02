@@ -42,7 +42,7 @@ pub use postgres::{PgTarget, TargetError};
 pub(crate) use projects::ProjectSnapshot;
 pub use projects::{DEFAULT_PROJECT, Project, Providers};
 pub(crate) use refusals::RefusalRow;
-pub use requests::{RequestFilter, RequestOf, RequestRow};
+pub use requests::{RequestFilter, RequestOf, RequestRow, new_request_id};
 pub use reset::{Cleared, Reset};
 pub(crate) use sessions::{LIFETIME, REFRESH, SharedSessions};
 pub(crate) use sqlite::{check_value, copy_database, is_sound};

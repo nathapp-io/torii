@@ -125,6 +125,7 @@ impl Told {
             usage: Usage::default(),
             cost_usd: None,
             billable: false,
+            provider_request_id: None,
         }
     }
 }

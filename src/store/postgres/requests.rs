@@ -5,15 +5,13 @@ use sqlx::Row;
 use super::Postgres;
 use crate::store::ledger::Bound;
 use crate::store::requests::{sum, time};
-use crate::store::{RequestFilter, RequestRow, StoreError};
+use crate::store::{RequestRow, StoreError};
 
 impl Postgres {
     pub(in crate::store) async fn requests(
         &self,
-        filter: RequestFilter,
+        (sql, values): (String, Vec<Bound>),
     ) -> Result<Vec<RequestRow>, StoreError> {
-        let (sql, values) = filter.sql('$');
-        let values = values.into_iter().map(Bound::from).collect();
         self.read_report(sql, values, |row| {
             let counts = [
                 row.try_get(10)?,
@@ -35,6 +33,8 @@ impl Postgres {
                 completed: row.try_get(9)?,
                 tokens: sum(counts),
                 cost_usd: row.try_get(14)?,
+                id: row.try_get(15)?,
+                provider_request_id: row.try_get(16)?,
             })
         })
         .await

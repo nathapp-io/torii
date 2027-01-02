@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::reports::MOST_GROUPS;
 use super::uncounted::Uncounted;
-use super::{Backend, Store, StoreError};
+use super::{Backend, Store, StoreError, new_request_id};
 use crate::config::Price;
 use crate::usage::Usage;
 use crate::wire::Wire;
@@ -36,6 +36,8 @@ pub struct LedgerRow {
     /// caller before a reply. A billable row that reports no use is a request
     /// whose use is unknown, not one that cost nothing.
     pub billable: bool,
+    /// What the provider calls the request, for a question to its support.
+    pub provider_request_id: Option<String>,
 }
 
 #[derive(Default, PartialEq, Debug)]
@@ -364,7 +366,12 @@ impl Store {
     /// Takes a row to be stored soon. Never waits, so it can be called from a
     /// `drop`.
     pub fn record(&self, row: LedgerRow) {
-        self.queue.push(row);
+        self.record_as(new_request_id(), row);
+    }
+
+    /// `record` under an id that the caller was told.
+    pub(crate) fn record_as(&self, id: String, row: LedgerRow) {
+        self.queue.push(id, row);
     }
 
     /// Waits until the rows taken so far are stored; false when `within` ran

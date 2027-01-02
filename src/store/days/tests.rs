@@ -44,6 +44,7 @@ fn row(key_id: i64, ms: i64) -> LedgerRow {
         usage: Usage::default(),
         cost_usd: None,
         billable: false,
+        provider_request_id: None,
     }
 }
 

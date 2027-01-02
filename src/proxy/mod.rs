@@ -34,6 +34,7 @@ use crate::pool::session_key;
 use crate::refusals::Reason;
 use crate::store::{
     FoundKey, FoundProject, GatewayKey, StoreError, UNAVAILABLE_MESSAGE, log_unavailable,
+    new_request_id,
 };
 use crate::usage::UsageTap;
 use crate::wire::{GatewayErrorKind, Wire, detect, gateway_error};
@@ -52,6 +53,7 @@ pub use slowdown::Slowdown;
 use stream::{Finished, tee_body};
 
 const TAG_HEADER: &str = "x-torii-tag";
+const REQUEST_ID_HEADER: &str = "x-torii-request-id";
 const KEY_MARKER: &str = "torii_";
 /// Compared exactly: method names are case-sensitive.
 pub(crate) const FORWARDED_METHODS: [Method; 7] = [
@@ -148,12 +150,22 @@ struct Admitted<'a> {
     headers: HeaderMap,
 }
 
-/// Handles `/p/{provider}/{*rest}` for every method.
+/// Handles `/p/{provider}/{*rest}` for every method. Each reply names the
+/// request, also one that torii gives itself.
 pub async fn handle(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
+    let id = new_request_id();
+    let named = HeaderValue::from_str(&id).expect("hex digits are a header value");
+    let mut response = answer(state, peer, request, id).await;
+    // In place of one from a torii behind this one, which the ledger keeps.
+    response.headers_mut().insert(REQUEST_ID_HEADER, named);
+    response
+}
+
+async fn answer(state: AppState, peer: SocketAddr, request: Request, id: String) -> Response {
     let received = Instant::now();
     let at = state.clock.now();
     // Apart, because a borrow of the whole request cannot be held over a wait.
@@ -172,6 +184,7 @@ pub async fn handle(
     };
     // Only a configured id is logged: the caller chose the text in the path.
     let mut log = RequestLog::new(
+        id,
         received,
         at,
         found.map(|found| found.id.clone()),
@@ -363,7 +376,7 @@ async fn relay(
     let tag = head
         .headers
         .get(TAG_HEADER)
-        .and_then(|value| record::tag(value.as_bytes(), KEY_MARKER));
+        .and_then(|value| record::tag(value.as_bytes()));
     let declared_length = head.headers.contains_key(header::CONTENT_LENGTH);
     let idle = Duration::from_secs(provider.idle_timeout_secs);
     let kept = state.load.kept(state.config.load.body_memory);
@@ -398,7 +411,7 @@ async fn relay(
     let mut recorder = Recorder::new(state.clone(), log, meta, wire);
     match checked::run(state, &outbound, body, recorder.sends()).await {
         Ok((reply, account_id)) => {
-            recorder.answered(account_id, reply.status());
+            recorder.answered(account_id, reply.status(), reply.headers());
             let load = &state.config.load;
             let kept = state
                 .load

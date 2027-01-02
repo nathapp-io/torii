@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Every reply to `/p/<provider>/<rest>` has the header `x-torii-request-id`, also one that torii gives itself.
+  `torii requests --id` finds the request by it, as long as the ledger has it, and shows what
+  the provider calls it. The id is in the log line of the request as well, as `request_id`.
 - An account with a limit of its own at 100% is tried after all others until that limit resets,
   where torii knows how full it is. It is listed as `full`, with the reset and the limit, and a
   conversation on it moves to another account. No request is refused for it.

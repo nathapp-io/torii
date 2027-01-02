@@ -48,6 +48,15 @@ const UNREPORTED: &str = "COUNT(*) FILTER (WHERE COALESCE(l.billable = 1,
     AND COALESCE(l.input_tokens, l.output_tokens,
                  l.cache_read_tokens, l.cache_write_tokens) IS NULL)";
 
+impl From<Bound> for Value {
+    fn from(value: Bound) -> Value {
+        match value {
+            Bound::Whole(whole) => Value::from(whole),
+            Bound::Text(text) => Value::from(text),
+        }
+    }
+}
+
 impl Sqlite {
     /// Stores the rows, all or none, ignoring a uid that is already stored.
     pub(in crate::store) async fn insert_rows(&self, rows: &[Queued]) -> Result<(), StoreError> {
@@ -142,11 +151,7 @@ impl Sqlite {
             true => most_used(&sql, ""),
             false => sql,
         };
-        let values = values.into_iter().map(|value| match value {
-            Bound::Whole(whole) => Value::from(whole),
-            Bound::Text(text) => Value::from(text),
-        });
-        let values: Vec<Value> = values.collect();
+        let values: Vec<Value> = values.into_iter().map(Value::from).collect();
         self.run(move |conn| {
             let mut statement = conn.prepare(&sql)?;
             let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
@@ -210,9 +215,9 @@ fn insert(conn: &mut Connection, rows: &[Queued]) -> Result<(), StoreError> {
         let mut statement = tx.prepare(
             "INSERT INTO ledger (at, key_id, tag, provider, account_id, wire, model, status,
                  latency_ms, completed, input_tokens, output_tokens, cache_read_tokens,
-                 cache_write_tokens, cost_usd, billable, uid)
+                 cache_write_tokens, cost_usd, billable, uid, provider_request_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17)
+                 ?17, ?18)
              ON CONFLICT (uid) DO NOTHING",
         )?;
         for Queued { uid, row } in rows {
@@ -234,6 +239,7 @@ fn insert(conn: &mut Connection, rows: &[Queued]) -> Result<(), StoreError> {
                 row.cost_usd,
                 row.billable,
                 uid,
+                row.provider_request_id,
             ])?;
         }
     }

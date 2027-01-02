@@ -217,6 +217,9 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
             unpriced = unpriced + excluded.unpriced,
             cost_picos = cost_picos + excluded.cost_picos;
     END;",
+    // 14: what the provider calls a request. Only adds, so an older version goes
+    // on using the database.
+    "ALTER TABLE ledger ADD COLUMN provider_request_id TEXT;",
 ];
 
 /// The step from which a version knows secrets tied to their accounts.
