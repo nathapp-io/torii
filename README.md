@@ -1250,6 +1250,22 @@ cost includes what that provider bills. It reads:
 - `no price set`: none of the requests with token counts has a cost;
 - `-`: there is no cost, and no request reported a token count.
 
+`torii usage` counts all requests of the time, or only some of them:
+
+```sh
+torii usage --by key --then model        # a row for each key and model that it used
+torii usage --by model --key 3           # only the key with the id 3; also --project NAME,
+                                         # --account ID, --provider NAME and --model NAME
+torii usage --model -                    # the requests that name no model
+torii usage --hide-deleted               # without the usage of deleted keys
+torii usage --by tag --since 30d --csv   # comma-separated values, for a spreadsheet
+```
+
+`--then` takes what `--by` takes, and the options can be given together. With `--csv` the
+cost is the sum of what is known, and the columns `counted` and `unpriced` say how many
+requests had token counts and how many of those no cost. A name that a spreadsheet would
+take for a formula, as a tag may be, begins with `'` there.
+
 On PostgreSQL the report behind `torii usage` and `torii status` may take 60 s,
 where other calls to the database get 5 s.
 

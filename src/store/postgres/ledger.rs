@@ -7,9 +7,11 @@ use super::errors::cancelled;
 use super::uncounted::UNCOUNTED;
 use super::{Postgres, begin};
 use crate::store::days::{Dialect, OF_TOTALS, PAIRS_AT_ONCE, Part, add_up, statement};
-use crate::store::ledger::{integer, millis, most_used};
+use crate::store::ledger::{Bound, integer, millis, most_used};
 use crate::store::queue::Queued;
-use crate::store::{GroupBy, KeyUse, ReportRow, Scope, Step, StoreError, Totals, Uncounted};
+use crate::store::{
+    GroupBy, KeyUse, ReportOf, ReportRow, Scope, Step, StoreError, Totals, Uncounted,
+};
 
 /// The columns `totals` reads. A sum of `BIGINT` cannot overflow.
 pub(in crate::store) const TOTALS: &str = "COUNT(*),
@@ -107,56 +109,43 @@ impl Postgres {
     }
 
     /// Each row with the start of its step, which is 0 for a report that is
-    /// not split.
+    /// not split. A report that is split has one grouping.
     pub(in crate::store) async fn report(
         &self,
         by: GroupBy,
+        then: Option<GroupBy>,
         since: i64,
-        project: Option<i64>,
+        of: ReportOf,
         step: Option<Step>,
     ) -> Result<Vec<(i64, ReportRow)>, StoreError> {
+        debug_assert!(then.is_none() || step.is_none());
         // Fixed text only: nothing from a caller goes into the statement.
-        let (name, key) = match by {
-            GroupBy::Key => (
-                "CASE WHEN k.deleted THEN k.label || ' (deleted)'
-                     ELSE COALESCE(k.label, '#' || l.key_id) END",
-                "l.key_id, k.label, k.deleted",
+        let (name, key) = grouping(by);
+        let (second, second_key, second_order) = match then.map(grouping) {
+            Some((name, key)) => (
+                format!(", {name} COLLATE \"C\" AS then_name"),
+                format!(", {key}"),
+                ", then_name",
             ),
-            GroupBy::Provider => ("l.provider", "l.provider"),
-            GroupBy::Account => (
-                "CASE WHEN a.deleted THEN a.provider || '/' || a.name || ' (deleted)'
-                     ELSE COALESCE(a.provider || '/' || a.name, '#' || l.account_id, '-') END",
-                "l.account_id, a.provider, a.name, a.deleted",
-            ),
-            GroupBy::Model => ("COALESCE(l.model, '-')", "l.model"),
-            GroupBy::Tag => ("COALESCE(l.tag, '-')", "l.tag"),
-            GroupBy::Project => (
-                "CASE WHEN p.deleted THEN p.name || ' (deleted)'
-                     ELSE COALESCE(p.name, '-') END",
-                "p.id",
-            ),
+            None => (String::new(), String::new(), ""),
         };
-        let mut values = vec![since];
-        let of_project = project.map_or_else(String::new, |id| {
-            let (of_scope, id) = Scope::Project(id).condition("$2");
-            values.push(id);
-            format!("AND {of_scope}")
-        });
+        let (asked, asked_values) = of.conditions('$', 2);
+        let values = std::iter::once(Bound::Whole(since)).chain(asked_values);
+        let values: Vec<Bound> = values.collect();
         let (start, split) = match step {
             Some(step) => (step.sql(), format!(", {}", step.sql())),
             None => ("0::bigint".to_string(), String::new()),
         };
-        // Sorted by byte, whatever the database's locale.
         let sql = format!(
             "SELECT {name} COLLATE \"C\" AS name, {TOTALS}, {PRICING}, {UNREPORTED},
-                 {start} AS step
+                 {start} AS step{second}
              FROM ledger l
              LEFT JOIN gateway_keys k ON k.id = l.key_id
              LEFT JOIN accounts a ON a.id = l.account_id
              LEFT JOIN projects p ON p.id = k.project_id
-             WHERE l.at >= $1 {of_project}
-             GROUP BY {key}{split}
-             ORDER BY name, step"
+             WHERE l.at >= $1 {asked}
+             GROUP BY {key}{second_key}{split}
+             ORDER BY name, step{second_order}"
         );
         let sql = match step.is_some() && by.is_unbounded() {
             true => most_used(&sql, "::bigint"),
@@ -166,6 +155,11 @@ impl Postgres {
             let count = |column| row.try_get::<i64, _>(column).map(i64::unsigned_abs);
             let report = ReportRow {
                 group: row.try_get(0)?,
+                // The column is there only in a report with two groupings.
+                then: match row.len() > 8 {
+                    true => Some(row.try_get(8)?),
+                    false => None,
+                },
                 totals: totals(row, 1)?,
                 counted: count(4)?,
                 unpriced: count(5)?,
@@ -189,7 +183,7 @@ impl Postgres {
              GROUP BY l.key_id, k.project_id
              ORDER BY l.key_id"
         );
-        self.read_report(sql, vec![since], |row| {
+        self.read_report(sql, vec![since.into()], |row| {
             let count = |column| row.try_get::<i64, _>(column).map(i64::unsigned_abs);
             let used = KeyUse {
                 key_id: row.try_get(0)?,
@@ -212,7 +206,7 @@ impl Postgres {
     pub(super) async fn read_report<T: Send + 'static>(
         &self,
         sql: String,
-        values: Vec<i64>,
+        values: Vec<Bound>,
         read: fn(&PgRow) -> Result<T, StoreError>,
     ) -> Result<Vec<T>, StoreError> {
         let limits = self.limits();
@@ -230,9 +224,10 @@ impl Postgres {
                     .execute(&mut *tx)
                     .await?;
                 let query = sqlx::query(AssertSqlSafe(sql));
-                let query = values
-                    .into_iter()
-                    .fold(query, |query, value| query.bind(value));
+                let query = values.into_iter().fold(query, |query, value| match value {
+                    Bound::Whole(whole) => query.bind(whole),
+                    Bound::Text(text) => query.bind(text),
+                });
                 let rows = query.fetch_all(&mut *tx).await;
                 let rows = rows.map_err(|error| match cancelled(&error) {
                     true => StoreError::ReportTimedOut,
@@ -285,4 +280,28 @@ fn totals(row: &PgRow, start: usize) -> Result<Totals, StoreError> {
         tokens: row.try_get::<f64, _>(start + 1)? as u64,
         cost_usd: row.try_get(start + 2)?,
     })
+}
+
+/// The name of a group and what tells its rows apart, for a grouping.
+fn grouping(by: GroupBy) -> (&'static str, &'static str) {
+    match by {
+        GroupBy::Key => (
+            "CASE WHEN k.deleted THEN k.label || ' (deleted)'
+                 ELSE COALESCE(k.label, '#' || l.key_id) END",
+            "l.key_id, k.label, k.deleted",
+        ),
+        GroupBy::Provider => ("l.provider", "l.provider"),
+        GroupBy::Account => (
+            "CASE WHEN a.deleted THEN a.provider || '/' || a.name || ' (deleted)'
+                 ELSE COALESCE(a.provider || '/' || a.name, '#' || l.account_id, '-') END",
+            "l.account_id, a.provider, a.name, a.deleted",
+        ),
+        GroupBy::Model => ("COALESCE(l.model, '-')", "l.model"),
+        GroupBy::Tag => ("COALESCE(l.tag, '-')", "l.tag"),
+        GroupBy::Project => (
+            "CASE WHEN p.deleted THEN p.name || ' (deleted)'
+                 ELSE COALESCE(p.name, '-') END",
+            "p.id",
+        ),
+    }
 }

@@ -3,6 +3,7 @@
 use sqlx::Row;
 
 use super::Postgres;
+use crate::store::ledger::Bound;
 use crate::store::requests::{sum, time};
 use crate::store::{RequestFilter, RequestRow, StoreError};
 
@@ -12,6 +13,7 @@ impl Postgres {
         filter: RequestFilter,
     ) -> Result<Vec<RequestRow>, StoreError> {
         let (sql, values) = filter.sql('$');
+        let values = values.into_iter().map(Bound::from).collect();
         self.read_report(sql, values, |row| {
             let counts = [
                 row.try_get(10)?,

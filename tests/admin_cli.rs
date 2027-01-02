@@ -41,6 +41,8 @@ mod socket;
 mod support;
 #[path = "admin_cli/uncounted.rs"]
 mod uncounted;
+#[path = "admin_cli/usage.rs"]
+mod usage;
 
 use std::time::Duration;
 

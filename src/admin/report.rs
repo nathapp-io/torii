@@ -8,11 +8,11 @@ use axum::extract::{Query, State};
 use axum::response::Json;
 use serde::{Deserialize, Serialize};
 
-use super::{ApiError, StatusRow, UsageRow, accounts};
+use super::{ApiError, StatusRow, UsageRow, accounts, requests};
 use crate::AppState;
 use crate::limits::{Window, window_start};
 use crate::pool::SETTLE_WAIT;
-use crate::store::{GroupBy, ReportRow, Step, StepRow, Totals};
+use crate::store::{GroupBy, ReportOf, ReportRow, Step, StepRow, Totals};
 
 pub(super) const DEFAULT_SINCE: &str = "24h";
 const SINCE_MAX: u64 = 3660;
@@ -58,7 +58,30 @@ pub(crate) async fn used_today(state: &AppState) -> Result<HashMap<String, Total
 #[serde(deny_unknown_fields)]
 pub(super) struct UsageQuery {
     by: Option<String>,
+    then: Option<String>,
     since: Option<String>,
+    key: Option<i64>,
+    /// By name.
+    project: Option<String>,
+    account: Option<i64>,
+    provider: Option<String>,
+    model: Option<String>,
+    #[serde(default)]
+    live_keys: bool,
+}
+
+const GROUPINGS: &str = "must be key, project, provider, account, model or tag";
+
+fn grouping(name: &str) -> Option<GroupBy> {
+    Some(match name {
+        "key" => GroupBy::Key,
+        "provider" => GroupBy::Provider,
+        "account" => GroupBy::Account,
+        "model" => GroupBy::Model,
+        "tag" => GroupBy::Tag,
+        "project" => GroupBy::Project,
+        _ => return None,
+    })
 }
 
 pub(super) async fn usage(
@@ -67,23 +90,34 @@ pub(super) async fn usage(
 ) -> Result<Json<Vec<UsageRow>>, ApiError> {
     let Ok(Query(query)) = query else {
         return Err(ApiError::invalid(
-            "the query may hold `by` and `since` only",
+            "the query may hold `by`, `then`, `since`, `key`, `project`, `account`, `provider`, \
+             `model` and `live_keys` only, with a number for `key` and `account`",
         ));
     };
-    let by = match query.by.as_deref() {
-        None | Some("key") => GroupBy::Key,
-        Some("provider") => GroupBy::Provider,
-        Some("account") => GroupBy::Account,
-        Some("model") => GroupBy::Model,
-        Some("tag") => GroupBy::Tag,
-        Some("project") => GroupBy::Project,
-        Some(_) => {
-            let message = "`by` (--by) must be key, project, provider, account, model or tag";
-            return Err(ApiError::invalid(message));
-        }
+    let by = grouping(query.by.as_deref().unwrap_or("key"))
+        .ok_or_else(|| ApiError::invalid(format!("`by` (--by) {GROUPINGS}")))?;
+    let then = match query.then.as_deref() {
+        None => None,
+        Some(name) => Some(grouping(name).filter(|then| *then != by).ok_or_else(|| {
+            let message = format!("`then` (--then) {GROUPINGS}, and not what `by` is");
+            ApiError::invalid(message)
+        })?),
     };
     let span = span(query.since.as_deref().unwrap_or(DEFAULT_SINCE))?;
-    usage_by(&state, by, span).await.map(Json)
+    let project = match &query.project {
+        Some(name) => Some(requests::project(&state, name).await?),
+        None => None,
+    };
+    let of = ReportOf {
+        key: query.key,
+        project,
+        account: query.account,
+        provider: query.provider,
+        model: query.model,
+        live_keys: query.live_keys,
+    };
+    let rows = state.store.usage(by, then, since(&state, span), of).await?;
+    Ok(Json(rows.into_iter().map(usage_row).collect()))
 }
 
 /// How long usage is kept, of which `/usage` itself cannot tell: its answer is a
@@ -97,16 +131,6 @@ pub struct Kept {
 pub(super) async fn kept(State(state): State<AppState>) -> Json<Kept> {
     let days = state.config.ledger.keep_days;
     Json(Kept { days })
-}
-
-/// The totals of the time up to now that `span` covers.
-pub(crate) async fn usage_by(
-    state: &AppState,
-    by: GroupBy,
-    span: Duration,
-) -> Result<Vec<UsageRow>, ApiError> {
-    let rows = state.store.report(by, since(state, span)).await?;
-    Ok(rows.into_iter().map(usage_row).collect())
 }
 
 /// What each group used over time.
@@ -204,6 +228,7 @@ fn since(state: &AppState, span: Duration) -> SystemTime {
 fn usage_row(row: ReportRow) -> UsageRow {
     UsageRow {
         group: row.group,
+        then: row.then,
         requests: row.totals.requests,
         tokens: row.totals.tokens,
         cost_usd: row.totals.cost_usd,

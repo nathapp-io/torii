@@ -33,7 +33,9 @@ pub use accounts::{Account, AccountKind};
 pub(crate) use attempts::{AttemptRow, AttemptSum};
 pub(crate) use keys::KeySnapshot;
 pub use keys::{FoundKey, FoundProject, GatewayKey, KeyChange, KeyTimes};
-pub use ledger::{GroupBy, KeyUse, LedgerRow, ReportRow, Scope, Step, StepRow, Totals, cost};
+pub use ledger::{
+    GroupBy, KeyUse, LedgerRow, ReportOf, ReportRow, Scope, Step, StepRow, Totals, cost,
+};
 pub use listing::{ListedKey, ListedProject};
 pub(crate) use outage::{UNAVAILABLE_MESSAGE, log_unavailable, log_unbound, log_unrecorded};
 pub use postgres::{PgTarget, TargetError};

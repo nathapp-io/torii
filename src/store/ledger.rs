@@ -169,9 +169,83 @@ pub enum GroupBy {
     Project,
 }
 
+/// Which requests a report counts: all of them, but for what a field asks for.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct ReportOf {
+    pub key: Option<i64>,
+    /// Of the keys that are in it now, deleted ones included.
+    pub project: Option<i64>,
+    /// Those whose reply came from the account.
+    pub account: Option<i64>,
+    pub provider: Option<String>,
+    /// `-` for the requests that name none.
+    pub model: Option<String>,
+    /// Without those of keys that are deleted, or not stored any more.
+    pub live_keys: bool,
+}
+
+/// A value that a statement is given apart from its text.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum Bound {
+    Whole(i64),
+    Text(String),
+}
+
+impl From<i64> for Bound {
+    fn from(whole: i64) -> Bound {
+        Bound::Whole(whole)
+    }
+}
+
+/// The model that stands for the requests without one, as a report names them.
+const NO_MODEL: &str = "-";
+
+impl ReportOf {
+    /// The conditions on the ledger, each after an `AND`, and their values,
+    /// which are numbered from `first` on after `mark`. What was asked for is
+    /// among the values only, never in the text.
+    pub(super) fn conditions(&self, mark: char, first: usize) -> (String, Vec<Bound>) {
+        let mut values = Vec::new();
+        let mut parameter = |value: Bound| {
+            values.push(value);
+            format!("{mark}{}", first + values.len() - 1)
+        };
+        let mut conditions = Vec::new();
+        if let Some(id) = self.key {
+            conditions.push(Scope::Key(id).condition(&parameter(id.into())).0);
+        }
+        if let Some(id) = self.project {
+            conditions.push(Scope::Project(id).condition(&parameter(id.into())).0);
+        }
+        if let Some(id) = self.account {
+            conditions.push(format!("l.account_id = {}", parameter(id.into())));
+        }
+        if let Some(provider) = &self.provider {
+            let provider = parameter(Bound::Text(provider.clone()));
+            conditions.push(format!("l.provider = {provider}"));
+        }
+        match self.model.as_deref() {
+            Some(NO_MODEL) => conditions.push("l.model IS NULL".to_string()),
+            Some(model) => {
+                let model = parameter(Bound::Text(model.to_string()));
+                conditions.push(format!("l.model = {model}"));
+            }
+            None => {}
+        }
+        if self.live_keys {
+            // Not true either of a key that has no row.
+            conditions.push("NOT k.deleted".to_string());
+        }
+        let text = conditions.iter().map(|one| format!("AND {one} "));
+        (text.collect(), values)
+    }
+}
+
 #[derive(PartialEq, Debug)]
 pub struct ReportRow {
     pub group: String,
+    /// The group of the second grouping, in a report that has one.
+    pub then: Option<String>,
     pub totals: Totals,
     /// Requests with at least one of the four token counts.
     pub counted: u64,

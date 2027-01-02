@@ -225,6 +225,9 @@ pub struct NewOrder {
 #[derive(Default, Serialize, Deserialize)]
 pub struct UsageRow {
     pub group: String,
+    /// The group of the second grouping, when two were asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<String>,
     pub requests: u64,
     pub tokens: u64,
     pub cost_usd: f64,

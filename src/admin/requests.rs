@@ -113,7 +113,8 @@ pub(super) async fn list(
     Ok(Json(found))
 }
 
-async fn project(state: &AppState, name: &str) -> Result<i64, ApiError> {
+/// The id of the project of that name.
+pub(super) async fn project(state: &AppState, name: &str) -> Result<i64, ApiError> {
     let projects = state.store.project_listing().await?;
     let found = projects.iter().find(|project| project.name == name);
     let project = found.ok_or(StoreError::NoSuchProject)?;
