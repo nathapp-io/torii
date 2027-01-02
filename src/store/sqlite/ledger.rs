@@ -170,9 +170,13 @@ impl Sqlite {
         .await
     }
 
-    pub(in crate::store) async fn use_by_key(&self, since: i64) -> Result<Vec<KeyUse>, StoreError> {
+    pub(in crate::store) async fn use_by_key(
+        &self,
+        since: i64,
+    ) -> Result<Vec<(KeyUse, f64)>, StoreError> {
         let sql = format!(
-            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}, {UNCOUNTED}
+            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}, {UNCOUNTED},
+                    TOTAL(ROUND(l.cost_usd * 1e12))
              FROM ledger l
              JOIN gateway_keys k ON k.id = l.key_id
              WHERE l.at >= ?1
@@ -183,7 +187,7 @@ impl Sqlite {
             let mut statement = conn.prepare(&sql)?;
             let rows = statement.query_map(params![since], |row| {
                 let count = |column| row.get::<_, i64>(column).map(i64::unsigned_abs);
-                Ok(KeyUse {
+                let used = KeyUse {
                     key_id: row.get(0)?,
                     project_id: row.get(1)?,
                     totals: totals(row, 2)?,
@@ -194,7 +198,8 @@ impl Sqlite {
                         cost: count(8)?,
                         unpriced: count(9)?,
                     },
-                })
+                };
+                Ok((used, row.get(10)?))
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
         })

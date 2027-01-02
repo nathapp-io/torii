@@ -153,6 +153,39 @@ fn count_of_default(body: &str) -> &str {
 }
 
 #[tokio::test]
+async fn project_limit_sums_rounded_charges_across_keys() {
+    let pages = Pages::new().await;
+    let state = pages.state();
+    let store = &state.store;
+    let project = store.create_project("app", None, &[]).await.unwrap();
+    for (label, cost) in [("first", 0.10), ("second", 0.70)] {
+        let (key, _) = store.create_key_in("app", label, None, &[]).await.unwrap();
+        for charge in [cost, 0.4e-12, 0.4e-12] {
+            store.record(LedgerRow {
+                project_id: project.id,
+                cost_usd: Some(charge),
+                ..row(key.id, pages.clock.now())
+            });
+        }
+    }
+    let numbers = numbers::Numbers::read(&state, vec![Window::Day])
+        .await
+        .unwrap_or_else(|_| panic!("could not read project usage"));
+    let used = numbers.used(Scope::Project(project.id), Window::Day, Metric::CostUsd);
+    assert_eq!(used, Some(0.80));
+    let report = store.use_by_key(UNIX_EPOCH).await.unwrap();
+    assert!(
+        report
+            .iter()
+            .find(|key| key.project_id == project.id)
+            .unwrap()
+            .totals
+            .cost_usd
+            > 0.10
+    );
+}
+
+#[tokio::test]
 async fn pages_work_when_reports_do_not() {
     let pages = Pages::new().await;
     let store = pages.state().store;

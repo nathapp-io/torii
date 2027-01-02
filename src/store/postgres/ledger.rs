@@ -176,9 +176,13 @@ impl Postgres {
         .await
     }
 
-    pub(in crate::store) async fn use_by_key(&self, since: i64) -> Result<Vec<KeyUse>, StoreError> {
+    pub(in crate::store) async fn use_by_key(
+        &self,
+        since: i64,
+    ) -> Result<Vec<(KeyUse, f64)>, StoreError> {
         let sql = format!(
-            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}, {UNCOUNTED}
+            "SELECT l.key_id, k.project_id, {TOTALS}, {PRICING}, {UNCOUNTED},
+                    COALESCE(SUM(ROUND((l.cost_usd * 1e12)::numeric)), 0)::double precision
              FROM ledger l
              JOIN gateway_keys k ON k.id = l.key_id
              WHERE l.at >= $1
@@ -187,7 +191,7 @@ impl Postgres {
         );
         self.read_report(sql, vec![since], |row| {
             let count = |column| row.try_get::<i64, _>(column).map(i64::unsigned_abs);
-            Ok(KeyUse {
+            let used = KeyUse {
                 key_id: row.try_get(0)?,
                 project_id: row.try_get(1)?,
                 totals: totals(row, 2)?,
@@ -198,7 +202,8 @@ impl Postgres {
                     cost: count(8)?,
                     unpriced: count(9)?,
                 },
-            })
+            };
+            Ok((used, row.try_get(10)?))
         })
         .await
     }

@@ -63,6 +63,15 @@ impl Store {
 
     /// Totals per key, deleted ones included, ordered by id.
     pub async fn use_by_key(&self, since: SystemTime) -> Result<Vec<KeyUse>, StoreError> {
+        let rows = self.use_by_key_with_picos(since).await?;
+        Ok(rows.into_iter().map(|(used, _)| used).collect())
+    }
+
+    /// Keep report dollars alongside the sum of individually rounded charges for limits.
+    pub(crate) async fn use_by_key_with_picos(
+        &self,
+        since: SystemTime,
+    ) -> Result<Vec<(KeyUse, f64)>, StoreError> {
         self.in_turn(move |backend| async move {
             match &*backend {
                 Backend::Sqlite(db) => db.use_by_key(millis(since)).await,

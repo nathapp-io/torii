@@ -144,12 +144,16 @@ impl Counted {
 const PICOS: f64 = 1e12;
 
 impl Totals {
+    pub(crate) fn usd_from_picos(picos: f64) -> f64 {
+        picos / PICOS
+    }
+
     /// From the sums of the columns of `LIMIT_TOTALS`.
     pub(super) fn of([requests, tokens, cost_picos]: [f64; 3]) -> Totals {
         Totals {
             requests: requests as u64,
             tokens: tokens as u64,
-            cost_usd: cost_picos / PICOS,
+            cost_usd: Self::usd_from_picos(cost_picos),
         }
     }
 }
