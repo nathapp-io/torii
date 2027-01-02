@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{Canned, FakeUpstream, TestGateway, torii};
+use common::{CLOSED_PORT, Canned, FakeUpstream, TestGateway, torii};
 use serde_json::{Value, json};
 use torii::chatgpt::tokens::ChatGptTokens;
 use torii::secret::MasterKey;
@@ -209,10 +209,7 @@ async fn login_for_another_kind_of_provider_says_to_use_add() {
 
 #[tokio::test]
 async fn login_with_an_issuer_that_cannot_be_reached_stores_nothing() {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = closed.local_addr().unwrap();
-    drop(closed);
-    let gateway = TestGateway::start(&config(&format!("http://{address}"))).await;
+    let gateway = TestGateway::start(&config(&format!("http://{CLOSED_PORT}"))).await;
 
     let ran = login(&gateway, "first").await;
 
