@@ -11,6 +11,10 @@
 - A conversation of Claude Code stays on one account, by its header
   `x-claude-code-session-id`. Codex CLI's `session-id` is read as well, so its subagents
   keep to the account of the session they belong to.
+- `torii config check` says whether the config file is good, or another one that you name, and
+  changes nothing. It also warns of what is easily missed: an alerts
+  program that cannot run and, while torii runs, accounts whose provider the file does not
+  have and models in use without a price.
 - `torii status` and the page Accounts show how full the limits of a subscription are and
   when they reset: of ChatGPT from its replies, and of opencode Go and the spending
   limits of an OpenRouter key with the new setting `quota_path`, where torii then asks every

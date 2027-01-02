@@ -73,8 +73,8 @@ Keep the path short: a Unix socket path has a length limit of about 100 bytes.
 `serve` keeps the directory open to its owner only.
 
 The CLI talks to the running gateway, so every command except `serve`,
-`backup` and `master-key` needs it to be running. `backup` and `master-key new`
-run on their own, and `master-key reset` with torii stopped. If the service does not stay up, read `~/.torii/logs/torii.err.log`;
+`backup`, `config check`, `alerts check` and `master-key` needs it to be running. `backup`,
+`config check`, `alerts check` and `master-key new` run on their own, and `master-key reset` with torii stopped. If the service does not stay up, read `~/.torii/logs/torii.err.log`;
 a bad config, a port in use, a database that cannot be opened or a wrong master
 key makes launchd restart it over and over.
 
@@ -957,13 +957,26 @@ the phases and `GET /readyz`.
 The config is read at start, from `config.toml` in the home directory, or from
 the file `TORII_CONFIG_FILE` names: a path outside the home, so that a container
 can mount it read-only. An empty variable counts as unset. After changing it,
-apply it to the running gateway:
+try it out, and then apply it to the running gateway:
 
 ```sh
+torii config check              # or a copy: torii config check new.toml
 torii reload
 ```
 
-It reads the file again and prints what changed, by provider id and setting
+`config check` reads the file as a start does and changes nothing. It prints `the config is
+good`, or says what is wrong and exits with 1. torii need not run. If it does, the file is
+compared with what it has, and there is a warning about:
+
+- accounts whose provider the file does not have;
+- models that were used in the last 7 days (in the last 1,000 requests), have no cost and no price in the
+  file, where the provider has prices for others.
+
+It also warns of an alerts program that cannot be run, and as `reload` does of paths that
+every key reaches. A start can still fail for what is not in the file, such as a port in
+use, and a reload is refused when `listen` or `[metrics]` changed.
+
+`reload` reads the file again and prints what changed, by provider id and setting
 name, or `nothing changed`:
 
 ```text
