@@ -198,6 +198,10 @@ the host as the address writes it:
 postgres://torii:PASSWORD@db.example.test:5432/torii?sslrootcert=/etc/torii/ca.pem
 ```
 
+The upgrade to SQLite schema 13 or PostgreSQL schema 11 recalculates daily
+costs from the retained ledger. Allow time for this scan before restarting
+other instances. Ledger writes wait during the migration.
+
 ### When the database cannot be reached
 
 torii does not start without its database. Bringing a PostgreSQL schema up to

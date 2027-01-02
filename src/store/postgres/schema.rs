@@ -210,7 +210,10 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
                 cache_read_tokens, cache_write_tokens) IS NOT NULL)
     FROM ledger GROUP BY key_id, at / 86400000;"#,
     // Preserve cost_usd for older readers. Limit checks sum picodollars.
-    "CREATE INDEX key_days_by_day ON key_days(day, key_id);
+    // Drain inserts using the old trigger before locking key_days. Writers
+    // that arrive during the backfill must use the replacement function.
+    "LOCK TABLE ledger IN SHARE ROW EXCLUSIVE MODE;
+    CREATE INDEX key_days_by_day ON key_days(day, key_id);
     CREATE TABLE hourly_batches (uid TEXT PRIMARY KEY, hour BIGINT NOT NULL);
     CREATE INDEX hourly_batches_by_hour ON hourly_batches(hour);
     ALTER TABLE key_days ADD COLUMN cost_picos NUMERIC NOT NULL DEFAULT 0;

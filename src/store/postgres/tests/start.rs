@@ -47,3 +47,49 @@ async fn a_path_that_stops_answering_ends_the_schema_step_by_its_deadline() {
         "bringing the database schema up to date took too long"
     );
 }
+
+#[tokio::test]
+async fn cost_backfill_waits_for_ledger_writers_before_changing_the_trigger() {
+    let db = TestDb::temporary().await;
+    let Some(PgTarget(options)) = db.target() else {
+        return;
+    };
+    let old = schema::MIGRATIONS[..10].join("\n");
+    db.execute(
+        "",
+        &format!("{old} UPDATE meta SET value = '10' WHERE name = 'schema_version'"),
+    )
+    .await;
+    let pool = PgPool::connect_with(options).await.unwrap();
+    let mut writer = pool.begin().await.unwrap();
+    // A writer has opened the ledger but has not reached the old trigger yet.
+    sqlx::raw_sql("LOCK TABLE ledger IN ROW EXCLUSIVE MODE")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let mut migration = pool.begin().await.unwrap();
+    sqlx::raw_sql("SET LOCAL lock_timeout = '100ms'")
+        .execute(&mut *migration)
+        .await
+        .unwrap();
+    let error = sqlx::raw_sql(schema::MIGRATIONS[10])
+        .execute(&mut *migration)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("55P03")
+    );
+    migration.rollback().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO ledger (at,key_id,provider,wire,status,latency_ms,completed,cost_usd,uid)
+                   VALUES (0,1,'prov','opaque',200,1,true,0.1,'old')",
+    )
+    .execute(&mut *writer)
+    .await
+    .unwrap();
+    writer.commit().await.unwrap();
+    let store = db.store().await;
+    let totals = store.totals(&[(Scope::Key(1), UNIX_EPOCH)]).await.unwrap();
+    assert_eq!(totals[0].cost_usd, 0.1);
+}
