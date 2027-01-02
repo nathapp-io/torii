@@ -450,7 +450,7 @@ pub(super) async fn run(
         None if maybe_done => {
             let message = "the provider did not answer; it may have done the work, so the request \
                            was not sent again";
-            Err(Refusal::new(GatewayErrorKind::UpstreamUnavailable, message))
+            Err(Refusal::maybe_done(message))
         }
         None if unreachable => {
             let message = "the provider could not be reached";

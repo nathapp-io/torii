@@ -52,6 +52,8 @@ pub use slowdown::Slowdown;
 use stream::{Finished, tee_body};
 
 const TAG_HEADER: &str = "x-torii-tag";
+/// With `false` the SDKs of OpenAI and Anthropic do not send a request again.
+const SHOULD_RETRY_HEADER: &str = "x-should-retry";
 const KEY_MARKER: &str = "torii_";
 /// Compared exactly: method names are case-sensitive.
 pub(crate) const FORWARDED_METHODS: [Method; 7] = [
@@ -82,11 +84,34 @@ pub struct RequestMeta {
 struct Refusal {
     kind: GatewayErrorKind,
     message: &'static str,
+    /// Whether a provider may have done the work already.
+    maybe_done: bool,
 }
 
 impl Refusal {
     fn new(kind: GatewayErrorKind, message: &'static str) -> Refusal {
-        Refusal { kind, message }
+        Refusal {
+            kind,
+            message,
+            maybe_done: false,
+        }
+    }
+
+    /// For a request that could be billed twice if the caller sent it again.
+    fn maybe_done(message: &'static str) -> Refusal {
+        Refusal {
+            maybe_done: true,
+            ..Refusal::new(GatewayErrorKind::UpstreamUnavailable, message)
+        }
+    }
+
+    fn response(&self, wire: Wire) -> Response {
+        let mut response = gateway_error(wire, self.kind, self.message);
+        if self.maybe_done {
+            let headers = response.headers_mut();
+            headers.insert(SHOULD_RETRY_HEADER, HeaderValue::from_static("false"));
+        }
+        response
     }
 }
 
@@ -255,7 +280,7 @@ impl Answer {
 
     fn into_response(self, wire: Wire) -> Response {
         match self {
-            Answer::Refused(refusal, _) => gateway_error(wire, refusal.kind, refusal.message),
+            Answer::Refused(refusal, _) => refusal.response(wire),
             Answer::Ready(response, _) => response,
         }
     }
@@ -340,7 +365,7 @@ async fn relay(
     let body = match RequestBody::read(body, declared_length, idle, kept).await {
         Ok(body) => body,
         Err(refusal) => {
-            let response = gateway_error(wire, refusal.kind, refusal.message);
+            let response = refusal.response(wire);
             log.status = response.status().as_u16();
             return response;
         }
@@ -376,7 +401,7 @@ async fn relay(
             respond(reply, wire, recorder, kept)
         }
         Err(refusal) => {
-            let response = gateway_error(wire, refusal.kind, refusal.message);
+            let response = refusal.response(wire);
             recorder.refused(refusal.kind, response.status());
             response
         }

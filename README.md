@@ -1313,7 +1313,8 @@ reply has reached the caller.
 
 The two further tries are for the whole request: when the first account took them, the
 next ones are tried once each. A tool that sends a failed request again itself can still
-have it billed twice.
+have it billed twice. So the 502 for a request that may have been done has the header
+`x-should-retry: false`, which the SDKs of OpenAI and Anthropic keep to.
 
 A resting account is tried last, not skipped: the healthy accounts come first, in
 the order set, then the resting ones, the soonest to be done first. A success

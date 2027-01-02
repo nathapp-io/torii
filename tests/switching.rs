@@ -214,6 +214,8 @@ async fn no_reply_from_any_account_is_502() {
     let first = call(&gateway, &key).await;
 
     assert_eq!(first.status(), 502);
+    // Nothing was sent, so the caller may try again.
+    assert!(!first.headers().contains_key("x-should-retry"));
     let body = first.text().await.unwrap();
     assert!(body.contains("gateway_upstream_unavailable"), "{body}");
     // Both are now resting, and are tried all the same.

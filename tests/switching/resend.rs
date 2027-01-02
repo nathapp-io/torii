@@ -127,6 +127,8 @@ async fn a_request_that_may_have_been_done_is_not_sent_again() {
     let (gateway, key) = gateway_to(address).await;
     let got = call(&gateway, &key).await;
     assert_eq!(got.status(), 502);
+    // The SDKs of OpenAI and Anthropic would send it again themselves.
+    assert_eq!(got.headers()["x-should-retry"], "false");
     let text = got.text().await.unwrap();
     assert!(text.contains("may have done the work"), "{text}");
     assert_eq!(served.load(Ordering::SeqCst), 1);
