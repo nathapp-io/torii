@@ -391,6 +391,8 @@ fn server_cell(row: &PgRow, index: usize) -> Cell {
         "INT4" => Cell::Int(row.get::<i32, _>(index).into()),
         "BOOL" => Cell::Int(row.get::<bool, _>(index).into()),
         "FLOAT8" => Cell::Real(row.get(index)),
+        // Keep exact numeric values in wire form for whole-database scans.
+        "NUMERIC" => Cell::Bytes(value.as_bytes().unwrap().to_vec()),
         "TEXT" | "NAME" => Cell::Text(row.get(index)),
         "BYTEA" => Cell::Bytes(row.get(index)),
         other => panic!("a column of type {other}"),

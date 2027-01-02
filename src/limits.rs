@@ -98,11 +98,7 @@ impl LimitRule {
     }
 
     pub(crate) fn is_reached_by(&self, used: f64) -> bool {
-        // Costs are summed in binary floating point, in different orders
-        // in the queue and the two databases. Allow one part per trillion
-        // at the boundary only. A tiny positive budget still permits zero use.
         used >= self.ceiling
-            || (self.metric == Metric::CostUsd && self.ceiling - used <= self.ceiling * 1e-12)
     }
 }
 

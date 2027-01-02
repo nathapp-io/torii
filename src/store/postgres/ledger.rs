@@ -18,6 +18,12 @@ pub(in crate::store) const TOTALS: &str = "COUNT(*),
         + COALESCE(SUM(l.cache_write_tokens), 0))::double precision,
     COALESCE(SUM(l.cost_usd), 0)::double precision";
 
+const LIMIT_TOTALS: &str = "COUNT(*),
+    (COALESCE(SUM(l.input_tokens), 0) + COALESCE(SUM(l.output_tokens), 0)
+        + COALESCE(SUM(l.cache_read_tokens), 0)
+        + COALESCE(SUM(l.cache_write_tokens), 0))::double precision,
+    COALESCE(SUM(ROUND((l.cost_usd * 1e12)::numeric)), 0)::double precision";
+
 /// The uids are an array.
 pub(in crate::store) const DIALECT: Dialect = Dialect {
     parameter: '$',
@@ -61,9 +67,8 @@ impl Postgres {
         &self,
         of: Vec<(Scope, i64)>,
         except: Vec<String>,
-    ) -> Result<Vec<Totals>, StoreError> {
-        let sums = self.sums(of, except, OF_TOTALS, TOTALS).await?;
-        Ok(sums.into_iter().map(Totals::of).collect())
+    ) -> Result<Vec<[f64; 3]>, StoreError> {
+        self.sums(of, except, OF_TOTALS, LIMIT_TOTALS).await
     }
 
     /// The sums of each scope since its start time, of the three columns that

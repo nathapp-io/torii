@@ -215,7 +215,7 @@ async fn a_database_of_the_previous_version_lists_its_enabled_account() {
         id
     };
     db.execute(
-        "DROP TABLE key_days;
+        "DROP TABLE hourly_batches; DROP TABLE key_days;
          DROP TRIGGER ledger_to_key_days;
          ALTER TABLE accounts DROP COLUMN deleted;
          ALTER TABLE gateway_keys DROP COLUMN uncounted_since;
@@ -228,7 +228,7 @@ async fn a_database_of_the_previous_version_lists_its_enabled_account() {
          DROP TABLE refusals;
          DROP TABLE attempts;
          PRAGMA user_version = 6;",
-        "DROP TABLE key_days;
+        "DROP TABLE hourly_batches; DROP TABLE key_days;
          DROP FUNCTION ledger_to_key_days CASCADE;
          ALTER TABLE accounts DROP COLUMN deleted;
          ALTER TABLE gateway_keys DROP COLUMN uncounted_since;

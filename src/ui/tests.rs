@@ -299,9 +299,9 @@ async fn a_change_that_the_store_fails_is_not_said_to_be_done_or_not() {
     assert!(!body.contains("zz-inner"), "{body}");
 }
 
-/// The limits are written after the rest of the form, so they can fail alone.
+/// A failed limit write must roll the label back too, so the form remains current.
 #[tokio::test]
-async fn an_edit_that_the_store_fails_halfway_is_not_said_to_be_done_or_not() {
+async fn a_key_edit_can_be_retried_after_a_limit_write_fails() {
     let pages = Pages::new().await;
     let sqlite = "CREATE TRIGGER refuse BEFORE UPDATE OF limits ON gateway_keys
          BEGIN SELECT RAISE(ABORT, 'zz-inner'); END";
@@ -319,9 +319,13 @@ async fn an_edit_that_the_store_fails_halfway_is_not_said_to_be_done_or_not() {
     let said = "torii could not finish this. Check the page before you try again.";
     assert!(body.contains(said), "{body}");
     assert!(!body.contains("is saved"), "{body}");
-    // Sent again as it is shown, it is out of date and overwrites nothing.
+    assert!(!body.contains("zz-inner"));
+    pages
+        .db
+        .execute("DROP TRIGGER refuse", "DROP TRIGGER refuse ON gateway_keys")
+        .await;
     let (status, _) = pages.post_with("keys/1/edit", &body, fields).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
 /// No part was saved. Keep the form at the existing name with its edits.

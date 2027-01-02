@@ -13,8 +13,8 @@ use super::Scope;
 /// As the steps of both schemas divide it.
 pub(super) const DAY_MS: i64 = 86_400_000;
 
-/// The sums of the three columns of `TOTALS`.
-pub(super) const OF_TOTALS: &str = "requests, tokens, cost_usd";
+/// The sums of the three columns of `LIMIT_TOTALS`.
+pub(super) const OF_TOTALS: &str = "requests, tokens, cost_picos";
 /// The sums of the three columns of `UNCOUNTED`.
 pub(super) const OF_UNCOUNTED: &str = "uncounted_tokens, uncounted_cost, unpriced";
 

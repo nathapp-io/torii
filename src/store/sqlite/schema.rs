@@ -184,6 +184,39 @@ pub(in crate::store) const MIGRATIONS: &[&str] = &[
             uncounted_cost = uncounted_cost + excluded.uncounted_cost,
             unpriced = unpriced + excluded.unpriced;
     END;",
+    // Preserve cost_usd for older readers. Limit checks sum picodollars.
+    "CREATE INDEX key_days_by_day ON key_days(day, key_id);
+    CREATE TABLE hourly_batches (uid TEXT PRIMARY KEY, hour BIGINT NOT NULL);
+    CREATE INDEX hourly_batches_by_hour ON hourly_batches(hour);
+    ALTER TABLE key_days ADD COLUMN cost_picos INTEGER NOT NULL DEFAULT 0;
+    UPDATE key_days SET cost_picos = (
+        SELECT TOTAL(ROUND(cost_usd * 1e12)) FROM ledger l
+        WHERE l.key_id = key_days.key_id AND l.at >= key_days.day * 86400000
+            AND l.at < (key_days.day + 1) * 86400000
+    );
+    DROP TRIGGER ledger_to_key_days;
+    CREATE TRIGGER ledger_to_key_days AFTER INSERT ON ledger BEGIN
+        INSERT INTO key_days
+        VALUES (NEW.key_id, NEW.at / 86400000, 1,
+            0.0 + COALESCE(NEW.input_tokens, 0) + COALESCE(NEW.output_tokens, 0)
+                + COALESCE(NEW.cache_read_tokens, 0) + COALESCE(NEW.cache_write_tokens, 0),
+            COALESCE(NEW.cost_usd, 0.0),
+            NEW.billable IS 1 AND COALESCE(NEW.input_tokens, NEW.output_tokens,
+                NEW.cache_read_tokens, NEW.cache_write_tokens) IS NULL,
+            NEW.billable IS 1 AND NEW.cost_usd IS NULL,
+            NEW.billable IS 1 AND NEW.cost_usd IS NULL
+                AND COALESCE(NEW.input_tokens, NEW.output_tokens,
+                    NEW.cache_read_tokens, NEW.cache_write_tokens) IS NOT NULL,
+            ROUND(COALESCE(NEW.cost_usd, 0.0) * 1e12))
+        ON CONFLICT (key_id, day) DO UPDATE SET
+            requests = requests + excluded.requests,
+            tokens = tokens + excluded.tokens,
+            cost_usd = cost_usd + excluded.cost_usd,
+            uncounted_tokens = uncounted_tokens + excluded.uncounted_tokens,
+            uncounted_cost = uncounted_cost + excluded.uncounted_cost,
+            unpriced = unpriced + excluded.unpriced,
+            cost_picos = cost_picos + excluded.cost_picos;
+    END;",
 ];
 
 /// The step from which a version knows secrets tied to their accounts.

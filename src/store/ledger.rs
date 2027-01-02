@@ -141,21 +141,16 @@ impl Counted {
     }
 }
 
+const PICOS: f64 = 1e12;
+
 impl Totals {
-    /// From the sums of the columns of `TOTALS`.
-    pub(super) fn of([requests, tokens, cost_usd]: [f64; 3]) -> Totals {
+    /// From the sums of the columns of `LIMIT_TOTALS`.
+    pub(super) fn of([requests, tokens, cost_picos]: [f64; 3]) -> Totals {
         Totals {
             requests: requests as u64,
             tokens: tokens as u64,
-            cost_usd,
+            cost_usd: cost_picos / PICOS,
         }
-    }
-
-    /// Adds a row that is not read from the database.
-    fn add(&mut self, row: Counted) {
-        self.requests += 1;
-        self.tokens = self.tokens.saturating_add(row.tokens);
-        self.cost_usd += row.cost_usd;
     }
 }
 
@@ -341,16 +336,28 @@ impl Store {
             .collect();
         let waiting = self.pending_usage(&scopes).await?;
         let except: Vec<String> = waiting.iter().map(|(uid, _)| uid.clone()).collect();
-        let mut totals = match &*self.backend {
+        let sums = match &*self.backend {
             Backend::Sqlite(db) => db.totals(of.clone(), except).await?,
             Backend::Postgres(db) => db.totals(of.clone(), except).await?,
         };
-        for (_, row) in waiting {
-            for (total, &(scope, since)) in totals.iter_mut().zip(&of) {
+        // Apply the same per-charge rounding as the ledger triggers.
+        let mut totals = Vec::with_capacity(of.len());
+        for (mut sums, &(scope, since)) in sums.into_iter().zip(&of) {
+            let mut pending = 0.0;
+            let mut requests = 0;
+            let mut tokens = 0_u64;
+            for &(_, row) in &waiting {
                 if row.is_in(scope) && row.at >= since {
-                    total.add(row);
+                    requests += 1;
+                    tokens = tokens.saturating_add(row.tokens);
+                    pending += (row.cost_usd * PICOS).round();
                 }
             }
+            sums[2] += pending;
+            let mut total = Totals::of(sums);
+            total.requests += requests;
+            total.tokens = total.tokens.saturating_add(tokens);
+            totals.push(total);
         }
         Ok(totals)
     }

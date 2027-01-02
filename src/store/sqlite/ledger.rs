@@ -16,6 +16,11 @@ pub(in crate::store) const TOTALS: &str = "COUNT(*),
         + TOTAL(l.cache_read_tokens) + TOTAL(l.cache_write_tokens),
     TOTAL(l.cost_usd)";
 
+const LIMIT_TOTALS: &str = "COUNT(*),
+    TOTAL(l.input_tokens) + TOTAL(l.output_tokens)
+        + TOTAL(l.cache_read_tokens) + TOTAL(l.cache_write_tokens),
+    TOTAL(ROUND(l.cost_usd * 1e12))";
+
 /// The uids are a JSON list. The order of the join keeps the planner from
 /// reading every row since the start for the few that are left out.
 pub(in crate::store) const DIALECT: Dialect = Dialect {
@@ -54,9 +59,8 @@ impl Sqlite {
         &self,
         of: Vec<(Scope, i64)>,
         except: Vec<String>,
-    ) -> Result<Vec<Totals>, StoreError> {
-        let sums = self.sums(of, except, OF_TOTALS, TOTALS).await?;
-        Ok(sums.into_iter().map(Totals::of).collect())
+    ) -> Result<Vec<[f64; 3]>, StoreError> {
+        self.sums(of, except, OF_TOTALS, LIMIT_TOTALS).await
     }
 
     /// The sums of each scope since its start time, of the three columns that
