@@ -13,8 +13,9 @@ use crate::usage::{Usage, UsageTap};
 /// How a reply ended.
 pub struct Finished {
     pub usage: Usage,
-    /// The provider ended the body itself: it was not dropped, cut for being
-    /// idle, or abandoned by the caller.
+    /// The caller got all of it: the provider ended the body itself, or the
+    /// caller left only after the last event. It was not dropped or cut for
+    /// being idle.
     pub completed: bool,
 }
 
@@ -64,10 +65,16 @@ pub fn tee_body(
 
 impl Tee {
     fn finish(&mut self, completed: bool) {
+        self.report(|_| completed);
+    }
+
+    /// `completed` is told whether the reply came to its last event.
+    fn report(&mut self, completed: impl FnOnce(bool) -> bool) {
         if let Some((tap, on_end)) = self.end.take() {
+            let (usage, whole) = tap.close();
             on_end(Finished {
-                usage: tap.finish(),
-                completed,
+                usage,
+                completed: completed(whole),
             });
         }
     }
@@ -137,7 +144,8 @@ impl HttpBody for Tee {
 
 impl Drop for Tee {
     fn drop(&mut self) {
-        self.finish(false);
+        // The caller left, or torii stops. A tool may leave once it has it all.
+        self.report(|whole| whole);
     }
 }
 

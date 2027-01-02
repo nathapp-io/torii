@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A stream whose caller leaves after its last event counts as complete. `torii requests`
+  listed it as `cut`, and so among the failed ones. Requests stored before stay as they are.
 - Every reply to `/p/<provider>/<rest>` has the header `x-torii-request-id`, also one that torii gives itself.
   `torii requests --id` finds the request by it, as long as the ledger has it, and shows what
   the provider calls it. The id is in the log line of the request as well, as `request_id`.

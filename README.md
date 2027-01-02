@@ -1975,7 +1975,8 @@ torii requests --key 3 --last 200        # or --project NAME, or --account ID
 `--last` goes up to 1000 and `--since` back to 90 days. `--failed` keeps those with a
 status of 400 or more and those whose reply did not end. Of these the column `END` says
 `cut` when the status alone would look good: the provider broke off, or the caller left
-before the end. A `-` stands for what is not known, such as the tokens of a reply that
+before the end. A caller that leaves once it has the last event of a stream, as some tools
+do, had the whole reply, and so it is not `cut`. A `-` stands for what is not known, such as the tokens of a reply that
 did not report any. torii keeps no text of a request or a reply.
 
 A request that torii refused itself is not in the list, as it never reached a provider:
