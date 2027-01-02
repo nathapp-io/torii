@@ -1313,14 +1313,16 @@ reply has reached the caller.
 
 The two further tries are for the whole request: when the first account took them, the
 next ones are tried once each. A tool that sends a failed request again itself can still
-have it billed twice.
+have it billed twice. So the reply to a request that may have been done has the header
+`x-should-retry: false`, which the SDKs of OpenAI and Anthropic keep to: the 502 below, or
+the reply of an earlier attempt.
 
 A resting account is tried last, not skipped: the healthy accounts come first, in
 the order set, then the resting ones, the soonest to be done first. A success
 ends an account's rest, unless its request was sent before the 429 or 402 that
 the account rests for. So a forwarded request gets a provider's reply whenever
 one can be had without doing it twice, and when every attempt fails the caller gets the
-last provider reply unchanged.
+last provider reply, unchanged but for that header.
 
 torii answers a forwarded request itself only:
 

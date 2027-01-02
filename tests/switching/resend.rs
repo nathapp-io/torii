@@ -127,6 +127,8 @@ async fn a_request_that_may_have_been_done_is_not_sent_again() {
     let (gateway, key) = gateway_to(address).await;
     let got = call(&gateway, &key).await;
     assert_eq!(got.status(), 502);
+    // The SDKs of OpenAI and Anthropic would send it again themselves.
+    assert_eq!(got.headers()["x-should-retry"], "false");
     let text = got.text().await.unwrap();
     assert!(text.contains("may have done the work"), "{text}");
     assert_eq!(served.load(Ordering::SeqCst), 1);
@@ -139,6 +141,23 @@ async fn a_request_that_may_have_been_done_is_not_sent_again() {
     upstream.enqueue_stalled(reply(200), seconds(30));
     assert_eq!(status(&gateway, &key).await, 502);
     assert_eq!(secrets(&upstream), ["sk-one"]);
+}
+
+/// The caller gets the failure, and would send the request again for it.
+#[tokio::test]
+async fn a_failure_before_a_silence_says_not_to_send_it_again() {
+    // Then the silence is of the same account, or of the next one.
+    for (first, sent_to) in [(500, ["sk-one", "sk-one"]), (429, ["sk-one", "sk-two"])] {
+        let (upstream, gateway, key) = setup_with("idle_timeout_secs = 1").await;
+        upstream.enqueue(reply(first));
+        upstream.enqueue_stalled(reply(200), seconds(30));
+
+        let got = call(&gateway, &key).await;
+
+        assert_eq!(got.status(), first);
+        assert_eq!(got.headers()["x-should-retry"], "false");
+        assert_eq!(secrets(&upstream), sent_to);
+    }
 }
 
 /// Nobody is billed for these.
