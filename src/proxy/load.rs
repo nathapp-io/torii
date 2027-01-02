@@ -234,6 +234,14 @@ impl Kept {
 
 impl Drop for Kept {
     fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl Kept {
+    /// Give back the current reply buffer before reading the next event.
+    pub(crate) fn release(&mut self) {
+        let refused = std::mem::take(&mut self.refused);
         if self.bytes == 0 {
             return;
         }
@@ -244,12 +252,13 @@ impl Drop for Kept {
             if let Some(of) = of_keys.get_mut(&key) {
                 of.bytes -= self.bytes;
                 // What a refused one gives back was there when it was refused.
-                of.short &= self.refused || of.bytes > share / 2;
+                of.short &= refused || of.bytes > share / 2;
                 if of.bytes == 0 {
                     of_keys.remove(&key);
                 }
             }
         }
+        self.bytes = 0;
     }
 }
 

@@ -284,3 +284,39 @@ async fn a_secret_replaced_during_the_wait_is_the_one_sent() {
     assert_eq!(got, 200);
     assert_eq!(secrets(&upstream), ["sk-one", "sk-new"]);
 }
+
+#[tokio::test]
+async fn an_upstream_retry_refusal_stops_resends_and_account_switches() {
+    for status in [429, 502] {
+        let (upstream, gateway, key) = setup().await;
+        upstream.enqueue(Canned::new(
+            status,
+            &[("x-should-retry", "false")],
+            vec![b"original".to_vec()],
+        ));
+
+        let got = call(&gateway, &key).await;
+
+        assert_eq!(secrets(&upstream), ["sk-one"], "{status}");
+        assert_eq!(got.status(), status);
+        assert_eq!(got.headers()["x-should-retry"], "false");
+        assert_eq!(got.text().await.unwrap(), "original");
+        let id = account(&gateway, "one").await.id;
+        assert!(gateway.pool.cooling_until(id).is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_connection_specific_retry_header_does_not_apply_to_the_gateway_request() {
+    let (upstream, gateway, key) = setup().await;
+    upstream.enqueue(Canned::new(
+        429,
+        &[
+            ("connection", "X-Should-Retry"),
+            ("x-should-retry", "false"),
+        ],
+        vec![],
+    ));
+    assert_eq!(status(&gateway, &key).await, 200);
+    assert_eq!(secrets(&upstream), ["sk-one", "sk-two"]);
+}

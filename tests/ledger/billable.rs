@@ -21,14 +21,17 @@ async fn a_speech_request_answered_ok_is_marked_billable() {
 
 #[tokio::test]
 async fn a_providers_error_reply_is_not_marked_billable() {
-    let (upstream, gateway, key) = setup().await;
-    upstream.enqueue(Canned::new(400, &[], vec![b"no".to_vec()]));
+    for status in [400, 499] {
+        let (upstream, gateway, key) = setup().await;
+        upstream.enqueue(Canned::new(status, &[], vec![b"no".to_vec()]));
 
-    assert_eq!(post(&gateway, &key, "/p/prov/v1/messages").await, 400);
+        assert_eq!(post(&gateway, &key, "/p/prov/v1/messages").await, status);
 
-    let row = only(&gateway).await;
-    assert_eq!(row.status, 400);
-    assert_eq!(row.billable, Some(false));
+        let row = only(&gateway).await;
+        assert!(row.completed);
+        assert_eq!(row.status, status);
+        assert_eq!(row.billable, Some(false));
+    }
 }
 
 #[tokio::test]
@@ -43,6 +46,7 @@ async fn a_request_the_caller_left_before_a_reply_is_marked_billable() {
     within_two_seconds(async || !rows(&gateway).await.is_empty()).await;
     let row = only(&gateway).await;
     assert_eq!(row.status, 499);
+    assert!(!row.completed);
     assert_eq!(row.billable, Some(true));
 }
 

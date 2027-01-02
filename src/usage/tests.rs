@@ -446,3 +446,44 @@ fn a_small_body_is_read_when_no_memory_is_left() {
 
     assert_eq!(tap.finish().output, Some(2));
 }
+
+#[test]
+fn late_openai_cache_details_are_deducted_from_the_last_total() {
+    let chat = r#"data: {"usage":{"prompt_tokens":1000}}
+
+data: {"usage":{"prompt_tokens_details":{"cached_tokens":800}}}
+
+"#;
+    let responses = r#"data: {"response":{"usage":{"input_tokens":1000}}}
+
+data: {"response":{"usage":{"input_tokens_details":{"cached_tokens":800}}}}"#;
+    for (wire, stream) in [(Wire::OpenAiChat, chat), (Wire::OpenAiResponses, responses)] {
+        let got = tap(wire, SSE, &[stream.as_bytes()]);
+        assert_eq!(
+            (got.input, got.cache_read),
+            (Some(200), Some(800)),
+            "{wire:?}"
+        );
+    }
+}
+
+#[test]
+fn unfinished_events_share_the_reply_budget_and_release_it_on_dispatch() {
+    let load = Arc::new(Load::default());
+    let budget = 1 << 18;
+    let tap = |key| {
+        UsageTap::new(Wire::OpenAiChat, None, None).within(load.for_reply(key, budget, budget))
+    };
+    let large = format!("data: {}{CHAT_BODY}\n", " ".repeat(1 << 18));
+    let mut first = tap(1);
+    first.feed(large.as_bytes());
+    assert!(load.reply_bytes() > budget / 2);
+    let mut second = tap(2);
+    second.feed(large.as_bytes());
+    second.feed(b"\ndata: {\"usage\":{\"prompt_tokens\":9}}\n\n");
+    let got = second.finish();
+    assert_eq!((got.input, got.output), (Some(9), None));
+    first.feed(b"\n");
+    assert_eq!(load.reply_bytes(), 0);
+    assert_eq!(first.finish().output, Some(2));
+}

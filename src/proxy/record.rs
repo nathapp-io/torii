@@ -147,7 +147,7 @@ impl Recorder {
             },
             billable: self.meta.may_bill
                 && self.log.sends.may_have_arrived()
-                && billable_status(self.log.status),
+                && billable_status(self.log.status, self.log.answered),
             // The provider chose this text, so its length is bounded here, and
             // NUL, which PostgreSQL text cannot hold, is taken out. The price
             // above was looked up by the name as it came.
@@ -192,8 +192,8 @@ impl Drop for Recorder {
 /// Whether a status is one a provider may bill for: a reply that says it did
 /// the work, or a caller that left before there was a reply, which the provider
 /// may still bill.
-fn billable_status(status: u16) -> bool {
-    (200..=299).contains(&status) || status == CALLER_GONE
+fn billable_status(status: u16, answered: bool) -> bool {
+    (200..=299).contains(&status) || (!answered && status == CALLER_GONE)
 }
 
 /// Whether the method and path allow a provider to bill for a request. Only a
