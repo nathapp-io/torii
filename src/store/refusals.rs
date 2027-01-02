@@ -37,4 +37,13 @@ impl Store {
             Backend::Postgres(db) => db.refusals_since(hour).await,
         }
     }
+
+    /// Whether the batch of counts with that uid, of refusals or of attempts,
+    /// was stored.
+    pub(crate) async fn hourly_batch_stored(&self, uid: String) -> Result<bool, StoreError> {
+        match &*self.backend {
+            Backend::Sqlite(db) => db.hourly_batch_stored(uid).await,
+            Backend::Postgres(db) => db.hourly_batch_stored(uid).await,
+        }
+    }
 }

@@ -143,6 +143,7 @@ impl Refusals {
             .read(
                 from,
                 |batch| Self::add(store, batch),
+                |uid| store.hourly_batch_stored(uid),
                 store.refusals_since(from),
             )
             .await?;

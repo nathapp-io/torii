@@ -83,3 +83,18 @@ async fn a_lost_commit_reply_and_more_attempts_do_not_count_the_batch_twice() {
         .unwrap();
     assert!(db.rows("SELECT uid FROM hourly_batches").await.is_empty());
 }
+
+#[tokio::test]
+async fn the_store_tells_whether_a_batch_was_written() {
+    let db = crate::testdb::TestDb::temporary().await;
+    let store = &db.store().await;
+    let attempts = Attempts::default();
+    let now = SystemTime::now();
+    attempts.note(now, 1, Came::Ok, None);
+    attempts.store(store, now).await.unwrap();
+    let rows = db.rows("SELECT uid FROM hourly_batches").await;
+    let uid = rows[0][0].text().unwrap();
+
+    assert!(store.hourly_batch_stored(uid).await.unwrap());
+    assert!(!store.hourly_batch_stored("none".to_string()).await.unwrap());
+}

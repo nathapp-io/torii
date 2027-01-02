@@ -8,7 +8,7 @@ use reqwest::RequestBuilder;
 use url::Url;
 
 use super::body::{RequestBody, Streamed, unreadable};
-use super::forward::{filter_request_headers, retry_forbidden};
+use super::forward::{filter_request_headers, maybe_done, retry_forbidden};
 use super::resend::{Sends, Unsettled};
 use super::stream::IdleTimeout;
 use super::unauthorized::{self, Call, Retry};
@@ -261,6 +261,15 @@ pub(super) async fn send(
     })
 }
 
+/// Whether the reply goes back to the caller as it is, with no further try on
+/// any account. A provider's `x-should-retry: false` is about the credentials it
+/// was asked with: a refused or spent account did no work, so the next one is
+/// tried all the same, unless a torii marked the reply as maybe done.
+fn stops(headers: &HeaderMap, outcome: &Outcome) -> bool {
+    let did_nothing = matches!(outcome, Outcome::AuthRejected | Outcome::Quota { .. });
+    retry_forbidden(headers) && (!did_nothing || maybe_done(headers))
+}
+
 /// Tries the provider's accounts in order, an account whose trouble may be short
 /// more than once. A request that may have been done, and may be billed, is not
 /// sent again. Returns the first reply that does not
@@ -351,7 +360,7 @@ pub(super) async fn run(
             };
             let now = state.clock.now();
             let mut outcome = classify_at(Some(reply.status()), reply.headers(), now);
-            let mut forbidden = retry_forbidden(reply.headers());
+            let mut forbidden = stops(reply.headers(), &outcome);
             if !forbidden && outcome == Outcome::AuthRejected && body.can_resend() {
                 let again = match &used {
                     Some(used) => {
@@ -395,7 +404,7 @@ pub(super) async fn run(
                         taken = again.unwrap_or(taken);
                         let now = state.clock.now();
                         outcome = classify_at(Some(second.status()), second.headers(), now);
-                        forbidden = retry_forbidden(second.headers());
+                        forbidden = stops(second.headers(), &outcome);
                         reply = second;
                     }
                     // A reply in hand is not given up because the store fails.
