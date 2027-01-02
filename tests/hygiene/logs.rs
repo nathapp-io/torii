@@ -15,12 +15,13 @@ use tracing::subscriber::NoSubscriber;
 
 use super::common::{CLOSED_PORT, Canned, FakeUpstream, TestGateway};
 
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "account_id",
     "attempts",
     "key_id",
     "latency_ms",
     "provider",
+    "request_id",
     "status",
     "wire",
 ];
@@ -214,13 +215,47 @@ async fn logs_contain_no_secret_no_key_no_body() {
     for line in &lines {
         let names: BTreeSet<&str> = line.iter().map(|(name, _)| name.as_str()).collect();
         assert!(names.iter().all(|name| FIELDS.contains(name)), "{names:?}");
-        for name in ["wire", "status", "latency_ms", "attempts"] {
+        for name in ["request_id", "wire", "status", "latency_ms", "attempts"] {
             assert!(names.contains(name), "{name}: {names:?}");
         }
     }
     let first: BTreeSet<&str> = lines[0].iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(first, BTreeSet::from(FIELDS));
     assert_eq!(value(&lines[0], "wire"), Some("\"anthropic-messages\""));
+}
+
+/// Of a request that torii refuses, the log is the only record.
+#[tokio::test]
+async fn the_log_has_the_id_that_the_caller_was_told() {
+    let (captured, _guards) = capture();
+    let upstream = FakeUpstream::start().await;
+    upstream.enqueue(reply(200));
+    let address = upstream.addr;
+    let toml = format!("[providers.prov]\nbase_url = \"http://{address}\"\n");
+    let gateway = TestGateway::start(&toml).await;
+    gateway.account("prov", "one", "sk-one").await;
+    let key = gateway.key("caller").await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let mut told = Vec::new();
+    for (path, key, status) in [
+        ("/p/prov/v1/messages", key.as_str(), 200),
+        ("/p/prov/v1/messages", "torii_wrong", 401),
+        ("/p/absent/v1/messages", key.as_str(), 404),
+    ] {
+        let request = client.post(gateway.url(path)).header("x-api-key", key);
+        let got = request.body("{}").send().await.unwrap();
+        assert_eq!(got.status(), status, "{path}");
+        let id = got.headers()["x-torii-request-id"].to_str().unwrap();
+        told.push(format!("\"{id}\""));
+        got.bytes().await.unwrap();
+    }
+
+    let log = captured.text();
+    let lines = request_lines(&log);
+    let logged: Vec<_> = lines.iter().map(|line| value(line, "request_id")).collect();
+    let told: Vec<_> = told.iter().map(|id| Some(id.as_str())).collect();
+    assert_eq!(logged, told, "{log}");
 }
 
 #[tokio::test]

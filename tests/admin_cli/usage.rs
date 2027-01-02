@@ -32,6 +32,7 @@ fn request(gateway: &TestGateway, key_id: i64) -> LedgerRow {
         },
         cost_usd: Some(0.5),
         billable: true,
+        provider_request_id: None,
     }
 }
 

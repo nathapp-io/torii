@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use tokio::time::Instant;
 
-use super::RequestMeta;
 use super::load::Slot;
 use super::resend::Sends;
 use super::stream::Finished;
+use super::{KEY_MARKER, REQUEST_ID_HEADER, RequestMeta};
 use crate::AppState;
 use crate::metrics::Requests;
 use crate::store::{LedgerRow, cost};
@@ -22,11 +22,17 @@ use crate::wire::{GatewayErrorKind, Wire};
 const CALLER_GONE: u16 = 499;
 const TAG_MAX_CHARS: usize = 64;
 const MODEL_MAX_CHARS: usize = 128;
+const PROVIDER_ID_MAX_CHARS: usize = 128;
+/// Where a provider names the request, the first that can be kept: a torii behind
+/// this one, then OpenAI and many others, then Anthropic.
+const PROVIDER_ID_HEADERS: [&str; 3] = [REQUEST_ID_HEADER, "x-request-id", "request-id"];
 
 /// The one log line of a request, written when it is dropped, so also when the
 /// caller goes away. It holds nothing of the request's path, query, headers or
 /// body.
 pub(super) struct RequestLog {
+    /// Names the request to the caller, in the log and in the ledger.
+    id: String,
     received: Instant,
     /// Arrival by the gateway clock, before admission or a buffered upload.
     at: SystemTime,
@@ -46,6 +52,7 @@ pub(super) struct RequestLog {
 
 impl RequestLog {
     pub(super) fn new(
+        id: String,
         received: Instant,
         at: SystemTime,
         provider: Option<String>,
@@ -53,6 +60,7 @@ impl RequestLog {
         ended: Arc<Requests>,
     ) -> RequestLog {
         RequestLog {
+            id,
             received,
             at,
             key_id: None,
@@ -79,6 +87,7 @@ impl Drop for RequestLog {
         self.ended.ended(self.provider.as_deref(), status);
         // A field with no value is left out of the line.
         tracing::info!(
+            request_id = self.id,
             key_id = self.key_id,
             provider = self.provider.as_deref(),
             account_id = self.account_id,
@@ -100,6 +109,7 @@ pub(super) struct Recorder {
     wire: Wire,
     completed: bool,
     usage: Usage,
+    provider_request_id: Option<String>,
     /// Whether the request gets a row.
     counted: bool,
 }
@@ -114,6 +124,7 @@ impl Recorder {
             wire,
             completed: false,
             usage: Usage::default(),
+            provider_request_id: None,
             counted: true,
         }
     }
@@ -148,6 +159,7 @@ impl Recorder {
             billable: self.meta.may_bill
                 && self.log.sends.may_have_arrived()
                 && billable_status(self.log.status, self.log.answered),
+            provider_request_id: self.provider_request_id.clone(),
             // The provider chose this text, so its length is bounded here, and
             // NUL, which PostgreSQL text cannot hold, is taken out. The price
             // above was looked up by the name as it came.
@@ -159,7 +171,8 @@ impl Recorder {
     }
 
     /// The account's reply, with this status, is being passed to the caller.
-    pub(super) fn answered(&mut self, account_id: i64, status: StatusCode) {
+    pub(super) fn answered(&mut self, account_id: i64, status: StatusCode, headers: &HeaderMap) {
+        self.provider_request_id = provider_request_id(headers);
         self.meta.account_id = Some(account_id);
         self.log.account_id = Some(account_id);
         self.log.status = status.as_u16();
@@ -184,7 +197,8 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         if self.counted {
-            self.state.store.record(self.row());
+            let id = self.log.id.clone();
+            self.state.store.record_as(id, self.row());
         }
     }
 }
@@ -212,13 +226,26 @@ pub(super) fn may_bill(method: &Method, rest: &str) -> bool {
     last != "count_tokens" && last != "input_tokens" && !last.ends_with(":countTokens")
 }
 
-/// The first characters of the caller's tag. A tag with control characters, not
-/// in UTF-8, or holding what looks like a gateway key is not kept.
-pub(super) fn tag(value: &[u8], key_marker: &str) -> Option<String> {
+/// The first characters of the caller's tag.
+pub(super) fn tag(value: &[u8]) -> Option<String> {
+    short(value, TAG_MAX_CHARS)
+}
+
+/// What the provider calls the request, if its reply says.
+fn provider_request_id(headers: &HeaderMap) -> Option<String> {
+    PROVIDER_ID_HEADERS
+        .iter()
+        .find_map(|name| short(headers.get(*name)?.as_bytes(), PROVIDER_ID_MAX_CHARS))
+}
+
+/// The first `most` characters of a header's value. One with control
+/// characters, not in UTF-8, or holding what looks like a gateway key is not
+/// kept.
+fn short(value: &[u8], most: usize) -> Option<String> {
     let text = std::str::from_utf8(value).ok()?;
     let refused =
-        text.is_empty() || text.contains(key_marker) || text.chars().any(char::is_control);
-    (!refused).then(|| text.chars().take(TAG_MAX_CHARS).collect())
+        text.is_empty() || text.contains(KEY_MARKER) || text.chars().any(char::is_control);
+    (!refused).then(|| text.chars().take(most).collect())
 }
 
 #[cfg(test)]

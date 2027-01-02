@@ -143,6 +143,7 @@ fn row(key_id: i64, at: std::time::SystemTime) -> LedgerRow {
         usage: Usage::default(),
         cost_usd: None,
         billable: false,
+        provider_request_id: None,
     }
 }
 

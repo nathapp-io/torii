@@ -3,7 +3,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::ledger::millis;
+use super::ledger::{Bound, millis};
 use super::{Backend, Scope, Store, StoreError};
 
 /// Whose requests are asked for.
@@ -26,8 +26,16 @@ pub struct RequestFilter {
     pub last: u32,
 }
 
+/// A name for a request that no other one has.
+pub fn new_request_id() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct RequestRow {
+    /// `None` only for a row from before there were ids.
+    pub id: Option<String>,
+    pub provider_request_id: Option<String>,
     pub at: SystemTime,
     /// The key's label, or `#` and its id when it is not stored any more.
     pub key: String,
@@ -56,12 +64,17 @@ const COLUMNS: &str = "l.at,
          ELSE COALESCE(a.name, '#' || l.account_id) END,
     l.model, l.tag, l.status, l.latency_ms, l.completed,
     l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_write_tokens,
-    l.cost_usd";
+    l.cost_usd, l.uid, l.provider_request_id";
+
+const TABLES: &str = "ledger l
+             LEFT JOIN gateway_keys k ON k.id = l.key_id
+             LEFT JOIN accounts a ON a.id = l.account_id
+             LEFT JOIN projects p ON p.id = k.project_id";
 
 impl RequestFilter {
     /// The statement and its values, the same for both databases but for the
     /// `mark` before a parameter's number.
-    pub(super) fn sql(&self, mark: char) -> (String, Vec<i64>) {
+    fn sql(&self, mark: char) -> (String, Vec<Bound>) {
         let mut values = vec![millis(self.since), i64::from(self.last)];
         let of = self.of.map_or_else(String::new, |of| {
             let parameter = format!("{mark}3");
@@ -79,16 +92,18 @@ impl RequestFilter {
         };
         let sql = format!(
             "SELECT {COLUMNS}
-             FROM ledger l
-             LEFT JOIN gateway_keys k ON k.id = l.key_id
-             LEFT JOIN accounts a ON a.id = l.account_id
-             LEFT JOIN projects p ON p.id = k.project_id
+             FROM {TABLES}
              WHERE l.at >= {mark}1 {of} {failed}
              ORDER BY l.at DESC, l.id DESC
              LIMIT {mark}2"
         );
-        (sql, values)
+        (sql, values.into_iter().map(Bound::from).collect())
     }
+}
+
+/// The statement for the one request with the id that is bound to it.
+fn one(mark: char) -> String {
+    format!("SELECT {COLUMNS} FROM {TABLES} WHERE l.uid = {mark}1")
 }
 
 /// The time of a row, from the database's milliseconds.
@@ -108,11 +123,23 @@ impl Store {
     pub async fn requests(&self, filter: RequestFilter) -> Result<Vec<RequestRow>, StoreError> {
         self.in_turn(move |backend| async move {
             match &*backend {
-                Backend::Sqlite(db) => db.requests(filter).await,
-                Backend::Postgres(db) => db.requests(filter).await,
+                Backend::Sqlite(db) => db.requests(filter.sql('?')).await,
+                Backend::Postgres(db) => db.requests(filter.sql('$')).await,
             }
         })
         .await
+    }
+
+    /// The request with the id, however old it is.
+    pub async fn request(&self, id: String) -> Result<Option<RequestRow>, StoreError> {
+        let asked = vec![Bound::Text(id)];
+        let found = self.in_turn(move |backend| async move {
+            match &*backend {
+                Backend::Sqlite(db) => db.requests((one('?'), asked)).await,
+                Backend::Postgres(db) => db.requests((one('$'), asked)).await,
+            }
+        });
+        Ok(found.await?.pop())
     }
 }
 

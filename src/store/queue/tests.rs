@@ -6,7 +6,7 @@ use tokio::time::Instant;
 use tracing::subscriber::DefaultGuard;
 
 use super::*;
-use crate::store::Scope;
+use crate::store::{Scope, new_request_id};
 use crate::usage::Usage;
 use crate::wire::Wire;
 
@@ -130,6 +130,7 @@ fn row(key_id: i64) -> LedgerRow {
         usage: Usage::default(),
         cost_usd: None,
         billable: false,
+        provider_request_id: None,
     }
 }
 
@@ -150,7 +151,7 @@ async fn a_temporary_failure_is_retried_until_it_works() {
         let sink = Scripted::busy(failures);
         let (queue, _, _guard) = queue(&sink);
         // More than one batch.
-        (0..150).for_each(|_| queue.push(row(1)));
+        (0..150).for_each(|_| queue.push(new_request_id(), row(1)));
         let taken = uids(&queue, 1);
 
         pass(millis - 50).await;
@@ -172,7 +173,7 @@ async fn backed_off() -> (Arc<Scripted>, Queue, Lines, DefaultGuard) {
         ..Scripted::default()
     });
     let (queue, lines, guard) = queue(&sink);
-    queue.push(row(1));
+    queue.push(new_request_id(), row(1));
     // Past the attempt at 6.3 s; the next is due at 11.3 s.
     pass(6_400).await;
     (sink, queue, lines, guard)
@@ -221,7 +222,7 @@ async fn the_backoff_returns_once_no_flush_waits() {
 #[tokio::test(start_paused = true)]
 async fn a_failing_database_is_logged_once_and_its_recovery_once() {
     let (sink, queue, lines, _guard) = backed_off().await;
-    queue.push(row(1));
+    queue.push(new_request_id(), row(1));
     pass(20_000).await;
 
     let failing = lines.all();
@@ -232,7 +233,7 @@ async fn a_failing_database_is_logged_once_and_its_recovery_once() {
 
     sink.down.store(false, Ordering::SeqCst);
     pass(5_100).await;
-    queue.push(row(1));
+    queue.push(new_request_id(), row(1));
     pass(100).await;
 
     let lines = lines.all();
@@ -250,7 +251,7 @@ async fn a_temporary_failure_while_finding_a_refused_row_keeps_the_rest() {
     });
     let (queue, lines, _guard) = queue(&sink);
     for key in [1, 2, 3, 4] {
-        queue.push(row(key));
+        queue.push(new_request_id(), row(key));
     }
     let expected = [uids(&queue, 1), uids(&queue, 3), uids(&queue, 4)].concat();
 
@@ -270,7 +271,7 @@ async fn a_row_the_database_refuses_is_dropped_and_the_rest_stored() {
     });
     let (queue, lines, _guard) = queue(&sink);
     for key in [1, 2, 3] {
-        queue.push(row(key));
+        queue.push(new_request_id(), row(key));
     }
     let expected = [uids(&queue, 1), uids(&queue, 3)].concat();
 
@@ -292,7 +293,7 @@ async fn a_row_whose_insert_panics_is_dropped_in_words_of_its_own() {
     });
     let (queue, lines, _guard) = queue(&sink);
     for key in [1, 2, 3] {
-        queue.push(row(key));
+        queue.push(new_request_id(), row(key));
     }
     let expected = [uids(&queue, 1), uids(&queue, 3)].concat();
 
@@ -312,10 +313,10 @@ async fn a_row_whose_insert_panics_is_dropped_in_words_of_its_own() {
 async fn a_full_queue_keeps_the_oldest_rows() {
     let sink = Scripted::busy(usize::MAX);
     let (queue, _, _guard) = queue(&sink);
-    queue.push(row(1));
+    queue.push(new_request_id(), row(1));
     let first = uids(&queue, 1).remove(0);
 
-    (1..10_003).for_each(|_| queue.push(row(1)));
+    (1..10_003).for_each(|_| queue.push(new_request_id(), row(1)));
     assert!(!queue.flush(Duration::from_secs(1)).await);
 
     let waiting = uids(&queue, 1);
@@ -329,7 +330,7 @@ async fn a_full_queue_logs_once_and_then_the_number_lost() {
     let sink = Scripted::busy(0);
     let (queue, lines, _guard) = queue(&sink);
 
-    (0..10_003).for_each(|_| queue.push(row(1)));
+    (0..10_003).for_each(|_| queue.push(new_request_id(), row(1)));
 
     assert_eq!(lines.all().len(), 1, "{:?}", lines.all());
     assert!(lines.all()[0].contains("full"));
@@ -348,7 +349,7 @@ async fn flush_gives_up_after_its_deadline() {
         ..Scripted::default()
     });
     let (queue, _, _guard) = queue(&sink);
-    queue.push(row(1));
+    queue.push(new_request_id(), row(1));
     let started = Instant::now();
 
     assert!(!queue.flush(Duration::from_secs(1)).await);
@@ -361,7 +362,7 @@ async fn flush_gives_up_after_its_deadline() {
 async fn the_writer_ends_with_the_queue_even_while_the_database_is_busy() {
     let sink = Scripted::busy(usize::MAX);
     let (queue, _, _guard) = queue(&sink);
-    queue.push(row(1));
+    queue.push(new_request_id(), row(1));
     assert!(!queue.flush(Duration::from_secs(1)).await);
 
     drop(queue);
@@ -376,7 +377,7 @@ async fn a_writer_that_ends_with_rows_left_logs_how_many_were_lost() {
     let sink = Scripted::busy(usize::MAX);
     let (queue, lines, _guard) = queue(&sink);
     // 10,000 wait and 3 are lost to the full queue.
-    (0..10_003).for_each(|_| queue.push(row(1)));
+    (0..10_003).for_each(|_| queue.push(new_request_id(), row(1)));
     assert!(!queue.flush(Duration::from_secs(1)).await);
 
     drop(queue);
@@ -393,7 +394,7 @@ async fn regression_only_the_display_model_waits_in_memory() {
     let mut item = row(1);
     item.model = Some("short".into());
     item.usage.model = Some("long".repeat(65536));
-    queue.push(item);
+    queue.push(new_request_id(), item);
     let waiting = queue.shared.waiting();
     let row = &waiting.rows[0].row;
     assert_eq!(row.model.as_deref(), Some("short"));
@@ -409,7 +410,7 @@ async fn only_the_rows_that_are_asked_for_are_copied() {
     });
     let (queue, _lines, _guard) = queue(&sink);
     for key_id in [2, 1, 2] {
-        queue.push(row(key_id));
+        queue.push(new_request_id(), row(key_id));
     }
 
     assert_eq!(queue.waiting_keys(), [1, 2]);

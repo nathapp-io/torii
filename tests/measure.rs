@@ -126,6 +126,7 @@ async fn other_work_beside_the_checks_of_a_million_rows() {
         usage: Usage::default(),
         cost_usd: None,
         billable: true,
+        provider_request_id: None,
     };
     let asked = Instant::now();
     for n in 0..ROWS_STORED {

@@ -32,6 +32,7 @@ fn row(key_id: i64, at: SystemTime, tag: Option<&str>) -> LedgerRow {
         usage: Usage::default(),
         cost_usd: None,
         billable: false,
+        provider_request_id: None,
     }
 }
 
@@ -97,20 +98,20 @@ async fn a_newer_database_opens_while_marked_compatible() {
         let sql = format!("UPDATE meta SET value = '{value}' WHERE name = '{name}'");
         db.execute(&sql, &sql).await;
     };
-    mark("schema_version", "12").await;
+    mark("schema_version", "13").await;
 
     let compatible = Store::connect(db.target().unwrap()).await;
-    mark("oldest_compatible", "12").await;
+    mark("oldest_compatible", "13").await;
     let incompatible = Store::connect(db.target().unwrap()).await;
 
     assert!(compatible.is_ok(), "{:?}", compatible.err());
-    assert!(matches!(incompatible, Err(StoreError::NewerSchema(12))));
+    assert!(matches!(incompatible, Err(StoreError::NewerSchema(13))));
 }
 
 /// The steps from the third on only add: a version that knows none of them goes on using the database
 /// beside this one.
 #[tokio::test]
-async fn the_schema_is_at_version_eleven_and_version_two_may_go_on_using_it() {
+async fn the_schema_is_at_version_twelve_and_version_two_may_go_on_using_it() {
     let db = TestDb::temporary().await;
     if !db.is_postgres() {
         return;
@@ -124,7 +125,7 @@ async fn the_schema_is_at_version_eleven_and_version_two_may_go_on_using_it() {
         .rows("SELECT value FROM meta WHERE name = 'oldest_compatible'")
         .await;
 
-    assert_eq!(marks[0][0].text().unwrap(), "11");
+    assert_eq!(marks[0][0].text().unwrap(), "12");
     assert_eq!(oldest[0][0].text().unwrap(), "2");
 }
 
@@ -193,6 +194,7 @@ async fn a_database_before_the_claims_keeps_its_accounts_and_takes_claims() {
         "ALTER TABLE gateway_keys DROP COLUMN uncounted_since",
         "ALTER TABLE projects DROP COLUMN uncounted_since",
         "ALTER TABLE ledger DROP COLUMN billable",
+        "ALTER TABLE ledger DROP COLUMN provider_request_id",
         "ALTER TABLE gateway_keys DROP COLUMN created_at",
         "ALTER TABLE gateway_keys DROP COLUMN expires_at",
         "ALTER TABLE gateway_keys DROP COLUMN parallel",

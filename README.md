@@ -202,6 +202,11 @@ The upgrade to SQLite schema 13 or PostgreSQL schema 11 recalculates daily
 costs from the retained ledger. Allow time for this scan before restarting
 other instances. Ledger writes wait during the migration.
 
+PostgreSQL schema 12 adds a column to the ledger. That takes a moment, but waits at most
+5 seconds for whoever reads the ledger, such as a long `torii usage`, and meanwhile holds
+up other instances. If the start fails on that wait, start torii again once the report is
+done: nothing was changed.
+
 ### When the database cannot be reached
 
 torii does not start without its database. Bringing a PostgreSQL schema up to
@@ -1370,7 +1375,8 @@ the order set, then the resting ones, the soonest to be done first. A success
 ends an account's rest, unless its request was sent before the 429 or 402 that
 the account rests for. So a forwarded request gets a provider's reply whenever
 one can be had without doing it twice, and when every attempt fails the caller gets the
-last provider reply, unchanged but for that header.
+last provider reply, unchanged but for that header and the
+[id of the request](#the-id-of-a-request).
 
 torii answers a forwarded request itself only:
 
@@ -1975,6 +1981,28 @@ did not report any. torii keeps no text of a request or a reply.
 A request that torii refused itself is not in the list, as it never reached a provider:
 see [Refused requests](#refused-requests).
 
+### The id of a request
+
+Every reply to `/p/<provider>/<rest>` has the header `x-torii-request-id`, also one that torii gives
+itself. It finds the request, however old it is, unless `keep_days` has deleted it:
+
+```sh
+torii requests --id 3f0c9a4e5b7d41c28a6e0d9f1b2c3d4e
+```
+
+`PROVIDER_ID` is what the provider calls the same request, to give to its support. torii
+reads it from the reply's `x-request-id` or `request-id`, keeps the first 128 characters,
+and passes the header on as it came. A `-` means that there was no reply, or none of these
+in it that torii could keep, or that the request is from before torii kept them. With
+`--json` the two are `id` and `provider_request_id`, also in the list without `--id`.
+
+A request is stored when its reply ends, so one under way is not found yet. One that torii
+refused before sending it anywhere is not stored: look for its id, `request_id`, in the
+[log](#what-is-logged).
+
+Of one torii behind another, the caller gets the id of the outer one, which has the
+inner one's as its `PROVIDER_ID`.
+
 ## Health of the accounts
 
 When one account fails and the next one serves the request, the caller notices nothing,
@@ -2319,7 +2347,7 @@ One line for each request to `/p/<provider>/<rest>`, with these
 fields and no others (a bare `/p/<provider>` or `/p/<provider>/` matches no
 route: it gets an empty 404 and no line):
 
-`key_id`, `provider`, `account_id`, `wire`, `status`, `latency_ms`, `attempts`
+`request_id`, `key_id`, `provider`, `account_id`, `wire`, `status`, `latency_ms`, `attempts`
 
 A field with no value is left out: a refused request has no `account_id`, one
 with a bad key has no `key_id`, and `provider` appears only when it is a
@@ -2347,7 +2375,8 @@ The line written when `serve` starts listening names the database, `sqlite` or
 The ledger holds one row for each forwarded request (see [Limits](#limits) for
 what is not counted): time, key id, tag, provider, account id, wire, model (as
 the reply names it), status, latency, whether the reply completed, input,
-output, cache read and cache write tokens, and cost. Unknown counts and costs
+output, cache read and cache write tokens, cost, and the id of the request, torii's
+and the provider's. Unknown counts and costs
 are left empty, not zero. It never holds bodies, keys or secrets.
 
 ## Tests

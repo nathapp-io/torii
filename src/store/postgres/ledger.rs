@@ -246,7 +246,7 @@ fn insert(rows: &[Queued]) -> QueryBuilder<Db> {
     let mut insert = QueryBuilder::<Db>::new(
         "INSERT INTO ledger (at, key_id, tag, provider, account_id, wire, model, status,
              latency_ms, completed, input_tokens, output_tokens, cache_read_tokens,
-             cache_write_tokens, cost_usd, billable, uid) ",
+             cache_write_tokens, cost_usd, billable, uid, provider_request_id) ",
     );
     insert.push_values(rows, |mut values, Queued { uid, row }| {
         values
@@ -266,7 +266,8 @@ fn insert(rows: &[Queued]) -> QueryBuilder<Db> {
             .push_bind(row.usage.cache_write.map(integer))
             .push_bind(row.cost_usd)
             .push_bind(row.billable)
-            .push_bind(uid.as_str());
+            .push_bind(uid.as_str())
+            .push_bind(row.provider_request_id.as_deref());
     });
     insert.push(" ON CONFLICT (uid) DO NOTHING");
     insert

@@ -30,6 +30,7 @@ fn request(gateway: &TestGateway, key_id: i64, ago: Duration) -> LedgerRow {
         usage: Usage::default(),
         cost_usd: None,
         billable: false,
+        provider_request_id: None,
     }
 }
 
@@ -197,8 +198,11 @@ async fn the_route_gives_what_is_not_known_as_null() {
 
     let (status, body) = admin(&gateway, "GET", "/requests?last=5", "").await;
 
-    let body: Value = serde_json::from_str(&body).unwrap();
+    let mut body: Value = serde_json::from_str(&body).unwrap();
+    let id = body[0]["id"].take();
+    assert_eq!(id.as_str().map(str::len), Some(32), "{id}");
     let expected = json!([{
+        "id": null, "provider_request_id": null,
         "at": "2027-01-15T07:00:00Z", "key": "a", "project": "default",
         "provider": "prov", "account": null, "model": null, "tag": null,
         "status": 200, "latency_ms": 5, "completed": true, "tokens": null,

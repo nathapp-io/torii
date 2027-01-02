@@ -22,6 +22,11 @@ const MAX_DAYS: u64 = 90;
 /// What is not known is `None`, and never 0.
 #[derive(Serialize, Deserialize)]
 pub struct RequestInfo {
+    /// What the reply's `x-torii-request-id` said. Not known of old requests,
+    /// nor from an older gateway.
+    pub id: Option<String>,
+    /// What the provider calls it.
+    pub provider_request_id: Option<String>,
     /// When it came, in RFC 3339.
     pub at: String,
     pub key: String,
@@ -49,6 +54,8 @@ impl RequestInfo {
 impl From<RequestRow> for RequestInfo {
     fn from(row: RequestRow) -> RequestInfo {
         RequestInfo {
+            id: row.id,
+            provider_request_id: row.provider_request_id,
             at: rfc3339(row.at),
             key: row.key,
             project: row.project,
@@ -68,12 +75,13 @@ impl From<RequestRow> for RequestInfo {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RequestQuery {
+    /// Of one request, in place of all else.
+    id: Option<String>,
     key: Option<i64>,
     /// By name.
     project: Option<String>,
     account: Option<i64>,
-    #[serde(default)]
-    failed: bool,
+    failed: Option<bool>,
     since: Option<String>,
     last: Option<u32>,
 }
@@ -84,9 +92,28 @@ pub(super) async fn list(
 ) -> Result<Json<Vec<RequestInfo>>, ApiError> {
     let Ok(Query(query)) = query else {
         return Err(ApiError::invalid(
-            "the query may hold `key`, `project`, `account`, `failed`, `since` and `last` only",
+            "the query may hold `id`, `key`, `project`, `account`, `failed`, `since` and `last` only",
         ));
     };
+    if let Some(id) = query.id {
+        let others = [
+            query.key.is_some(),
+            query.project.is_some(),
+            query.account.is_some(),
+            query.failed.is_some(),
+            query.since.is_some(),
+            query.last.is_some(),
+        ];
+        if others.contains(&true) {
+            return Err(ApiError::invalid("`id` (--id) goes with nothing else"));
+        }
+        if !is_id(&id) {
+            let message = "`id` (--id) must be what `x-torii-request-id` said on the reply";
+            return Err(ApiError::invalid(message));
+        }
+        let found = state.store.request(id).await?;
+        return Ok(Json(found.into_iter().map(RequestInfo::from).collect()));
+    }
     let span = span(query.since.as_deref().unwrap_or(DEFAULT_SINCE))?;
     if span > Duration::from_secs(MAX_DAYS * DAY_SECS) {
         return Err(ApiError::invalid(format!(
@@ -109,8 +136,15 @@ pub(super) async fn list(
             ));
         }
     };
-    let found = requests(&state, of, query.failed, span, last).await?;
+    let found = requests(&state, of, query.failed.unwrap_or(false), span, last).await?;
     Ok(Json(found))
+}
+
+/// Whether the text can be the id of a request. Those from before the replies
+/// named them are base64 for URLs.
+fn is_id(text: &str) -> bool {
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+    (1..=64).contains(&text.len()) && text.bytes().all(|b| allowed(b) || b == b'_')
 }
 
 /// The id of the project of that name.

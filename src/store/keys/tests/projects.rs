@@ -68,6 +68,7 @@ async fn used(s: &Store, key_id: i64) {
         },
         cost_usd: None,
         billable: false,
+        provider_request_id: None,
     });
     assert!(s.flush(Duration::from_secs(10)).await);
 }

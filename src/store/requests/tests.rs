@@ -28,6 +28,7 @@ fn row(key_id: i64, seconds: u64) -> LedgerRow {
         usage: Usage::default(),
         cost_usd: None,
         billable: false,
+        provider_request_id: None,
     }
 }
 
@@ -65,25 +66,31 @@ async fn the_newest_request_comes_first_and_shows_all_that_is_stored() {
     let [key, ..] = three_keys(&store).await;
     let account = store.add_account("prov", "one", b"secret").await.unwrap();
     store.record(row(key, 10));
-    store.record(LedgerRow {
-        tag: Some("t".to_string()),
-        account_id: Some(account.id),
-        model: Some("m".to_string()),
-        status: 201,
-        latency_ms: 77,
-        completed: false,
-        usage: Usage {
-            input: Some(3),
-            cache_read: Some(4),
-            ..Usage::default()
+    store.record_as(
+        "named".to_string(),
+        LedgerRow {
+            tag: Some("t".to_string()),
+            account_id: Some(account.id),
+            model: Some("m".to_string()),
+            status: 201,
+            latency_ms: 77,
+            completed: false,
+            usage: Usage {
+                input: Some(3),
+                cache_read: Some(4),
+                ..Usage::default()
+            },
+            cost_usd: Some(0.25),
+            provider_request_id: Some("up-1".to_string()),
+            ..row(key, 20)
         },
-        cost_usd: Some(0.25),
-        ..row(key, 20)
-    });
+    );
 
     let rows = store.requests(ALL).await.unwrap();
 
     let newest = RequestRow {
+        id: Some("named".to_string()),
+        provider_request_id: Some("up-1".to_string()),
         at: at(20),
         key: "a".to_string(),
         project: "default".to_string(),
@@ -100,6 +107,9 @@ async fn the_newest_request_comes_first_and_shows_all_that_is_stored() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], newest);
     assert_eq!(rows[1].at, at(10));
+    let named = store.request("named".to_string()).await.unwrap();
+    assert_eq!(named, Some(newest));
+    assert_eq!(store.request("other".to_string()).await.unwrap(), None);
 }
 
 #[tokio::test]

@@ -162,6 +162,7 @@ fn ledger_row() -> LedgerRow {
         },
         cost_usd: Some(1.0),
         billable: false,
+        provider_request_id: None,
     }
 }
 

@@ -7,8 +7,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use tokio::sync::{Notify, watch};
 
 use super::ledger::{Counted, Scope};
@@ -22,7 +20,6 @@ const BATCH_ROWS: usize = 100;
 /// flush waits.
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
-const UID_BYTES: usize = 16;
 
 #[derive(Clone)]
 pub(super) struct Queued {
@@ -142,11 +139,11 @@ impl Queue {
         }
     }
 
-    /// Takes a row to be stored soon. Never waits.
-    pub(super) fn push(&self, mut row: LedgerRow) {
+    /// Takes a row to be stored soon under `uid`, which no other row has. Never
+    /// waits.
+    pub(super) fn push(&self, uid: String, mut row: LedgerRow) {
         // Pricing is complete. Only the bounded display name belongs here.
         row.usage.model = None;
-        let uid = URL_SAFE_NO_PAD.encode(rand::random::<[u8; UID_BYTES]>());
         let first_lost = {
             let mut waiting = self.shared.waiting();
             if waiting.rows.len() < QUEUE_ROWS {
