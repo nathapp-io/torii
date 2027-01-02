@@ -141,9 +141,18 @@ impl Store {
     }
 
     pub async fn set_project_enabled(&self, name: &str, enabled: bool) -> Result<i64, StoreError> {
+        self.set_project_enabled_if(name, enabled, None).await
+    }
+
+    pub(crate) async fn set_project_enabled_if(
+        &self,
+        name: &str,
+        enabled: bool,
+        expected: Option<i64>,
+    ) -> Result<i64, StoreError> {
         let found = match &*self.backend {
-            Backend::Sqlite(db) => db.set_project_enabled(name, enabled).await?,
-            Backend::Postgres(db) => db.set_project_enabled(name, enabled).await?,
+            Backend::Sqlite(db) => db.set_project_enabled(name, enabled, expected).await?,
+            Backend::Postgres(db) => db.set_project_enabled(name, enabled, expected).await?,
         };
         existing(found)
     }
@@ -151,12 +160,20 @@ impl Store {
     /// Deletes a project that has no keys. Its row stays, under a name that
     /// frees the old one.
     pub async fn delete_project(&self, name: &str) -> Result<i64, StoreError> {
+        self.delete_project_if(name, None).await
+    }
+
+    pub(crate) async fn delete_project_if(
+        &self,
+        name: &str,
+        expected: Option<i64>,
+    ) -> Result<i64, StoreError> {
         if name == DEFAULT_PROJECT {
             return Err(StoreError::DefaultProject);
         }
         match &*self.backend {
-            Backend::Sqlite(db) => db.delete_project(name).await,
-            Backend::Postgres(db) => db.delete_project(name).await,
+            Backend::Sqlite(db) => db.delete_project(name, expected).await,
+            Backend::Postgres(db) => db.delete_project(name, expected).await,
         }
     }
 }

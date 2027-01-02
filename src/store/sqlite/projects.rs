@@ -117,25 +117,30 @@ impl Sqlite {
         &self,
         name: &str,
         enabled: bool,
+        expected: Option<i64>,
     ) -> Result<Option<i64>, StoreError> {
         let name = name.to_string();
         self.run(move |conn| {
-            let sql = "UPDATE projects SET enabled = ?2 WHERE name = ?1 AND deleted = 0
+            let sql = "UPDATE projects SET enabled = ?2 WHERE name = ?1 AND deleted = 0 AND (?3 IS NULL OR id=?3)
                  RETURNING id";
-            Ok(changed_id(conn, sql, params![name, enabled])?)
+            Ok(changed_id(conn, sql, params![name, enabled, expected])?)
         })
         .await
     }
 
-    pub(in crate::store) async fn delete_project(&self, name: &str) -> Result<i64, StoreError> {
+    pub(in crate::store) async fn delete_project(
+        &self,
+        name: &str,
+        expected: Option<i64>,
+    ) -> Result<i64, StoreError> {
         let name = name.to_string();
         self.run(move |conn| {
             // Immediate, so no key can be put in it between the look and the change.
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let id: i64 = tx
                 .query_row(
-                    "SELECT id FROM projects WHERE name = ?1 AND deleted = 0",
-                    params![name],
+                    "SELECT id FROM projects WHERE name = ?1 AND deleted = 0 AND (?2 IS NULL OR id=?2)",
+                    params![name,expected],
                     |row| row.get(0),
                 )
                 .optional()?

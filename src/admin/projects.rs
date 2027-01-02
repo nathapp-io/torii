@@ -258,7 +258,7 @@ pub(super) async fn enable(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    set_project_enabled(&state, &name, true, BY_CLI).await?;
+    set_project_enabled(&state, &name, true, None, BY_CLI).await?;
     Ok(Json(Done {}))
 }
 
@@ -266,7 +266,7 @@ pub(super) async fn disable(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    set_project_enabled(&state, &name, false, BY_CLI).await?;
+    set_project_enabled(&state, &name, false, None, BY_CLI).await?;
     Ok(Json(Done {}))
 }
 
@@ -274,11 +274,14 @@ pub(crate) async fn set_project_enabled(
     state: &AppState,
     name: &str,
     enabled: bool,
+    expected: Option<i64>,
     by: &'static str,
 ) -> Result<(), ApiError> {
     let (store, name) = (state.store.clone(), name.to_string());
     finished(async move {
-        let id = store.set_project_enabled(&name, enabled).await?;
+        let id = store
+            .set_project_enabled_if(&name, enabled, expected)
+            .await?;
         if enabled {
             tracing::info!(project_id = id, by, "project enabled");
         } else {
@@ -293,18 +296,19 @@ pub(super) async fn delete(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<Json<Done>, ApiError> {
-    delete_project(&state, &name, BY_CLI).await?;
+    delete_project(&state, &name, None, BY_CLI).await?;
     Ok(Json(Done {}))
 }
 
 pub(crate) async fn delete_project(
     state: &AppState,
     name: &str,
+    expected: Option<i64>,
     by: &'static str,
 ) -> Result<(), ApiError> {
     let (store, name) = (state.store.clone(), name.to_string());
     finished(async move {
-        let id = store.delete_project(&name).await?;
+        let id = store.delete_project_if(&name, expected).await?;
         tracing::info!(project_id = id, by, "project deleted");
         Ok(())
     })

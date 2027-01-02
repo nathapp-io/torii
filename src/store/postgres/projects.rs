@@ -147,16 +147,19 @@ impl Postgres {
         &self,
         name: &str,
         enabled: bool,
+        expected: Option<i64>,
     ) -> Result<Option<i64>, StoreError> {
         let name = name.to_string();
         self.run(move |conn| {
             Box::pin(async move {
                 let id = sqlx::query_scalar(
                     "UPDATE projects SET enabled = $2 WHERE name = $1 AND NOT deleted
+                     AND ($3::bigint IS NULL OR id=$3)
                      RETURNING id",
                 )
                 .bind(name)
                 .bind(enabled)
+                .bind(expected)
                 .fetch_optional(conn)
                 .await?;
                 Ok(id)
@@ -165,7 +168,11 @@ impl Postgres {
         .await
     }
 
-    pub(in crate::store) async fn delete_project(&self, name: &str) -> Result<i64, StoreError> {
+    pub(in crate::store) async fn delete_project(
+        &self,
+        name: &str,
+        expected: Option<i64>,
+    ) -> Result<i64, StoreError> {
         let name = name.to_string();
         self.run(move |conn| {
             Box::pin(async move {
@@ -174,9 +181,11 @@ impl Postgres {
                 // which holds the row `FOR SHARE`; the look after it sees
                 // their keys.
                 let id: i64 = sqlx::query_scalar(
-                    "SELECT id FROM projects WHERE name = $1 AND NOT deleted FOR UPDATE",
+                    "SELECT id FROM projects WHERE name = $1 AND NOT deleted
+                     AND ($2::bigint IS NULL OR id=$2) FOR UPDATE",
                 )
                 .bind(name)
+                .bind(expected)
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or(StoreError::NoSuchProject)?;

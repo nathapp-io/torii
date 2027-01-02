@@ -74,6 +74,7 @@ pub struct FoundKey {
 
 /// A key as a backend holds it, its provider list still text.
 pub(super) struct KeyRow {
+    pub project_id: i64,
     pub id: i64,
     pub label: String,
     pub project: String,
@@ -87,8 +88,27 @@ pub(super) struct KeyRow {
     pub parallel: Option<i64>,
 }
 
+/// Editable values as read, including any malformed JSON to be repaired.
+#[derive(Debug, Clone)]
+pub(crate) struct KeySnapshot {
+    pub id: i64,
+    pub label: String,
+    pub project_id: i64,
+    pub providers: Option<String>,
+    pub limits: Option<String>,
+    pub expires_at: Option<i64>,
+}
+
+/// The precondition and optional limits of a whole-form save.
+pub(super) struct KeyForm {
+    pub old: KeySnapshot,
+    pub destination: i64,
+    pub limits: Option<Option<String>>,
+}
+
 /// A key to store.
 pub(super) struct NewRow {
+    pub expected: Option<i64>,
     pub project: String,
     pub label: String,
     pub hash: [u8; 32],
@@ -160,9 +180,23 @@ impl Store {
         rules: &[LimitRule],
         times: KeyTimes,
     ) -> Result<(GatewayKey, String), StoreError> {
+        self.create_key_if(project, None, label, providers, rules, times)
+            .await
+    }
+
+    pub(crate) async fn create_key_if(
+        &self,
+        project: &str,
+        expected: Option<i64>,
+        label: &str,
+        providers: Option<&[String]>,
+        rules: &[LimitRule],
+        times: KeyTimes,
+    ) -> Result<(GatewayKey, String), StoreError> {
         let limits = stored_limits(rules)?;
         let plain = new_plaintext();
         let row = NewRow {
+            expected,
             project: project.to_string(),
             label: label.to_string(),
             hash: hash(&plain),
@@ -189,9 +223,38 @@ impl Store {
     /// providers are given must end up naming only providers that its project
     /// allows.
     pub async fn edit_key(&self, id: i64, change: KeyChange) -> Result<(), StoreError> {
+        self.write_key(id, change, None).await
+    }
+
+    pub(crate) async fn save_key(
+        &self,
+        old: KeySnapshot,
+        change: KeyChange,
+        destination: i64,
+        rules: Option<&[LimitRule]>,
+    ) -> Result<(), StoreError> {
+        let limits = rules.map(stored_limits).transpose()?;
+        self.write_key(
+            old.id,
+            change,
+            Some(KeyForm {
+                old,
+                destination,
+                limits,
+            }),
+        )
+        .await
+    }
+
+    async fn write_key(
+        &self,
+        id: i64,
+        change: KeyChange,
+        form: Option<KeyForm>,
+    ) -> Result<(), StoreError> {
         match &*self.backend {
-            Backend::Sqlite(db) => db.edit_key(id, change).await,
-            Backend::Postgres(db) => db.edit_key(id, change).await,
+            Backend::Sqlite(db) => db.edit_key(id, change, form).await,
+            Backend::Postgres(db) => db.edit_key(id, change, form).await,
         }
     }
 

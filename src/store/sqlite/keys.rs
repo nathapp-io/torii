@@ -4,7 +4,9 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::schema::{TIMES_STEP, raise_mark};
 use super::{Sqlite, duplicate_or};
-use crate::store::keys::{FoundRow, KeyRow, NewRow, check_within, checked_list, stored_providers};
+use crate::store::keys::{
+    FoundRow, KeyForm, KeyRow, NewRow, check_within, checked_list, stored_providers,
+};
 use crate::store::ledger::millis;
 use crate::store::{KeyChange, StoreError};
 
@@ -14,6 +16,9 @@ impl Sqlite {
             // Immediate, so the project stays as it was looked at.
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let (project_id, allowed) = project_named(&tx, &new.project)?;
+            if new.expected.is_some_and(|id| id != project_id) {
+                return Err(StoreError::NoSuchProject);
+            }
             check_within(new.providers.as_deref(), allowed)?;
             let list = stored_providers(new.providers.as_deref())?;
             tx.execute(
@@ -45,19 +50,31 @@ impl Sqlite {
         &self,
         id: i64,
         change: KeyChange,
+        form: Option<KeyForm>,
     ) -> Result<(), StoreError> {
         self.run(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let named = change.project.as_deref();
             let named = named.map(|name| project_named(&tx, name)).transpose()?;
-            let (kept, stored) = tx
+            let (kept, stored, matches) = tx
                 .query_row(
-                    "SELECT project_id, providers FROM gateway_keys
+                    "SELECT project_id, providers, label, limits, expires_at FROM gateway_keys
                      WHERE id = ?1 AND deleted = 0",
                     params![id],
                     |row| {
                         let stored = row.get(1).map_err(StoreError::from);
-                        Ok((row.get::<_, i64>(0)?, stored))
+                        let kept = row.get::<_, i64>(0)?;
+                        let matches = match &form {
+                            None => true,
+                            Some(form) => {
+                                kept == form.old.project_id
+                                    && row.get::<_, String>(2)? == form.old.label
+                                    && stored.as_ref().ok() == Some(&form.old.providers)
+                                    && row.get::<_, Option<String>>(3)? == form.old.limits
+                                    && row.get::<_, Option<i64>>(4)? == form.old.expires_at
+                            }
+                        };
+                        Ok((kept, stored, matches))
                     },
                 )
                 .optional()?
@@ -69,25 +86,41 @@ impl Sqlite {
                     (kept, tx.query_row(sql, params![kept], |row| row.get(0))?)
                 }
             };
+            if !matches || form.as_ref().is_some_and(|f| f.destination != project_id) {
+                return Err(StoreError::KeyChanged);
+            }
             let list = checked_list(&change, stored, allowed)?;
             let replace = list.is_some();
             let expires = change.expires.flatten().map(millis);
-            tx.execute(
-                "UPDATE gateway_keys SET label = COALESCE(?2, label), project_id = ?3,
+            let written = tx
+                .execute(
+                    "UPDATE gateway_keys SET label = COALESCE(?2, label), project_id = ?3,
                      providers = CASE WHEN ?4 THEN ?5 ELSE providers END,
                      expires_at = CASE WHEN ?6 THEN ?7 ELSE expires_at END
                  WHERE id = ?1",
-                params![
-                    id,
-                    change.label,
-                    project_id,
-                    replace,
-                    list.flatten(),
-                    change.expires.is_some(),
-                    expires
-                ],
-            )
-            .map_err(|error| duplicate_or(error, StoreError::DuplicateLabel))?;
+                    params![
+                        id,
+                        change.label,
+                        project_id,
+                        replace,
+                        list.flatten(),
+                        change.expires.is_some(),
+                        expires
+                    ],
+                )
+                .map_err(|error| duplicate_or(error, StoreError::DuplicateLabel))?;
+            if written != 1 {
+                return Err(StoreError::KeyChanged);
+            }
+            if let Some(limits) = form.and_then(|f| f.limits) {
+                let written = tx.execute(
+                    "UPDATE gateway_keys SET limits=?2 WHERE id=?1",
+                    params![id, limits],
+                )?;
+                if written != 1 {
+                    return Err(StoreError::KeyChanged);
+                }
+            }
             if expires.is_some() {
                 raise_mark(&tx, TIMES_STEP)?;
             }
@@ -171,7 +204,7 @@ impl Sqlite {
         self.run(|conn| {
             let mut statement = conn.prepare(
                 "SELECT k.id, k.label, p.name, k.providers, k.enabled, k.limits,
-                     k.uncounted_since, k.created_at, k.expires_at, k.parallel
+                     k.uncounted_since, k.created_at, k.expires_at, k.parallel, p.id
                  FROM gateway_keys k JOIN projects p ON p.id = k.project_id
                  WHERE k.deleted = 0 ORDER BY k.id",
             )?;
@@ -260,6 +293,7 @@ impl Sqlite {
 
 fn key_row(row: &Row<'_>) -> rusqlite::Result<KeyRow> {
     Ok(KeyRow {
+        project_id: row.get(10)?,
         id: row.get(0)?,
         label: row.get(1)?,
         project: row.get(2)?,

@@ -27,12 +27,13 @@ pub(super) async fn create(
     State(state): State<AppState>,
     Input(new): Input<NewKey>,
 ) -> Result<Json<CreatedKey>, ApiError> {
-    create_key(&state, new, BY_CLI).await.map(Json)
+    create_key(&state, new, None, BY_CLI).await.map(Json)
 }
 
 pub(crate) async fn create_key(
     state: &AppState,
     new: NewKey,
+    expected: Option<i64>,
     by: &'static str,
 ) -> Result<CreatedKey, ApiError> {
     check_name("label", &new.label)?;
@@ -52,7 +53,7 @@ pub(crate) async fn create_key(
         let allowed = project_providers(&state, project).await?;
         let (key, plain) = state
             .store
-            .create_key_at(project, &new.label, providers, &rules, times)
+            .create_key_if(project, expected, &new.label, providers, &rules, times)
             .await?;
         tracing::info!(key_id = key.id, by, "key created");
         let allowed = reachable(providers, allowed);
@@ -102,6 +103,7 @@ pub(crate) async fn keys(state: &AppState) -> Result<Vec<KeyInfo>, ApiError> {
     for key in state.store.key_listing().await? {
         let uncounted = Uncounted::of(key.uncounted_since);
         listed.push(KeyInfo {
+            snapshot: key.snapshot,
             id: key.id,
             label: key.label,
             providers: shown_providers(key.providers),
@@ -138,6 +140,17 @@ pub(crate) async fn edit_key(
     edit: KeyEdit,
     by: &'static str,
 ) -> Result<(), ApiError> {
+    let change = key_change(state, edit)?;
+    let store = state.store.clone();
+    finished(async move {
+        store.edit_key(id, change).await?;
+        tracing::info!(key_id = id, by, "key changed");
+        Ok(())
+    })
+    .await
+}
+
+fn key_change(state: &AppState, edit: KeyEdit) -> Result<KeyChange, ApiError> {
     if let Some(label) = &edit.label {
         check_name("label", label)?;
     }
@@ -162,11 +175,57 @@ pub(crate) async fn edit_key(
     if nothing {
         return Err(ApiError::invalid(NOTHING_TO_CHANGE));
     }
-    let store = state.store.clone();
+    Ok(change)
+}
+
+/// A single task owns the complete save, even if the browser disconnects.
+pub(crate) async fn save_key(
+    state: &AppState,
+    key: &KeyInfo,
+    edit: Option<KeyEdit>,
+    destination: i64,
+    limits: Option<Vec<String>>,
+) -> Result<Vec<String>, ApiError> {
+    let old = key
+        .snapshot
+        .clone()
+        .ok_or_else(|| ApiError::conflict("Cannot read the stored key settings"))?;
+    let changed = edit.is_some();
+    let change = edit
+        .map(|edit| key_change(state, edit))
+        .transpose()?
+        .unwrap_or_default();
+    let rules = limits.as_deref().map(limit_rules).transpose()?;
+    let project = change
+        .project
+        .clone()
+        .unwrap_or_else(|| key.project.clone());
+    let own = match &change.providers {
+        Some(crate::store::Providers::Only(list)) => Some(list.clone()),
+        Some(crate::store::Providers::All) => None,
+        None => key.providers.clone(),
+    };
+    let state = state.clone();
     finished(async move {
-        store.edit_key(id, change).await?;
-        tracing::info!(key_id = id, by, "key changed");
-        Ok(())
+        let id = old.id;
+        let allowed = if rules.is_some() {
+            project_providers(&state, &project).await?
+        } else {
+            None
+        };
+        state
+            .store
+            .save_key(old, change, destination, rules.as_deref())
+            .await?;
+        if changed {
+            tracing::info!(key_id = id, by = super::BY_UI, "key changed");
+        }
+        if let Some(rules) = rules {
+            tracing::info!(key_id = id, by = super::BY_UI, "key limits set");
+            let allowed = reachable(own.as_deref(), allowed);
+            return Ok(warnings(&state, allowed.as_deref(), &rules).await);
+        }
+        Ok(Vec::new())
     })
     .await
 }

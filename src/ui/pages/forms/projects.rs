@@ -297,7 +297,7 @@ async fn set_enabled(
     };
     let state = &ctx.listed.state;
     let back = format!("projects/{}", project.name);
-    match admin::set_project_enabled(state, &project.name, enabled, BY_UI).await {
+    match admin::set_project_enabled(state, &project.name, enabled, Some(project.id), BY_UI).await {
         Ok(()) => {
             let what = if enabled { "enabled" } else { "disabled" };
             ctx.led_to(
@@ -342,7 +342,7 @@ pub(super) async fn delete(
         Ok(project) => project,
         Err(refused) => return refused,
     };
-    match admin::delete_project(&ctx.listed.state, &project.name, BY_UI).await {
+    match admin::delete_project(&ctx.listed.state, &project.name, Some(project.id), BY_UI).await {
         Ok(()) => ctx.led_to(
             "",
             vec![format!("The project {} is deleted.", project.name)],

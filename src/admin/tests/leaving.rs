@@ -96,11 +96,15 @@ impl Gateway {
     /// Starts `change`, leaves it at its first wait, and then waits for the
     /// line that says it was made.
     async fn left(&self, change: impl Future, said: &str) {
+        self.left_by(change, said, "cli").await
+    }
+
+    async fn left_by(&self, change: impl Future, said: &str, by: &str) {
         let held = self.hold().await;
         let ended = change.now_or_never().is_some();
         held.release().await;
         assert!(!ended, "{said}: it ended before the caller left");
-        let line = format!(": {said} by=\"cli\"");
+        let line = format!(": {said} by=\"{by}\"");
         let logged = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 let log = String::from_utf8(self.log.0.lock().unwrap().clone()).unwrap();
@@ -177,14 +181,14 @@ async fn every_change_is_finished_and_logged_for_a_caller_that_leaves() {
     gateway
         .left(change, "project limits set project_id=2")
         .await;
-    let change = projects::set_project_enabled(state, "q", false, "cli");
+    let change = projects::set_project_enabled(state, "q", false, None, "cli");
     gateway.left(change, "project disabled project_id=2").await;
-    let change = projects::set_project_enabled(state, "q", true, "cli");
+    let change = projects::set_project_enabled(state, "q", true, None, "cli");
     gateway.left(change, "project enabled project_id=2").await;
-    let change = projects::delete_project(state, "q", "cli");
+    let change = projects::delete_project(state, "q", None, "cli");
     gateway.left(change, "project deleted project_id=2").await;
 
-    let change = keys::create_key(state, label("a"), "cli");
+    let change = keys::create_key(state, label("a"), None, "cli");
     gateway.left(change, "key created key_id=1").await;
     let change = keys::edit_key(state, 1, relabel, "cli");
     gateway.left(change, "key changed key_id=1").await;
@@ -216,4 +220,126 @@ async fn every_change_is_finished_and_logged_for_a_caller_that_leaves() {
     let change = accounts::delete_account(state, 1, "cli");
     gateway.left(change, "account deleted account_id=1").await;
     assert!(state.store.list_accounts(None).await.unwrap().is_empty());
+}
+
+fn move_key() -> KeyEdit {
+    KeyEdit {
+        label: Some("moved".into()),
+        project: Some("destination".into()),
+        providers: None,
+        all_providers: false,
+        expires: None,
+        no_expiry: false,
+    }
+}
+
+#[tokio::test]
+async fn a_reused_name_after_lookup_does_not_redirect_a_project_action() {
+    let gateway = Gateway::start(Captured::default()).await;
+    let state = &gateway.state;
+    let store = &state.store;
+    store.create_key("original", None).await.unwrap();
+    store
+        .create_project("destination", None, &[])
+        .await
+        .unwrap();
+    let shown = projects::projects(state).await.ok().unwrap().pop().unwrap();
+    let key = keys::keys(state).await.ok().unwrap().pop().unwrap();
+    store
+        .edit_project("destination", Some("renamed"), None)
+        .await
+        .unwrap();
+    store
+        .create_project("destination", None, &[])
+        .await
+        .unwrap();
+
+    for enabled in [false, true] {
+        store
+            .set_project_enabled("destination", !enabled)
+            .await
+            .unwrap();
+        assert!(
+            projects::set_project_enabled(state, &shown.name, enabled, Some(shown.id), "ui")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .project_listing()
+                .await
+                .unwrap()
+                .iter()
+                .find(|p| p.name == "destination")
+                .unwrap()
+                .enabled,
+            !enabled
+        );
+    }
+    assert!(
+        projects::delete_project(state, &shown.name, Some(shown.id), "ui")
+            .await
+            .is_err()
+    );
+    let mut new = label("new");
+    new.project = Some(shown.name.clone());
+    assert!(
+        keys::create_key(state, new, Some(shown.id), "ui")
+            .await
+            .is_err()
+    );
+    assert!(
+        keys::save_key(state, &key, Some(move_key()), shown.id, None)
+            .await
+            .is_err()
+    );
+    let listed = store.list_keys().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].project, "default");
+}
+
+#[tokio::test]
+async fn a_key_form_finishes_with_its_limits_when_the_caller_leaves() {
+    let (log, _guards) = capture();
+    let gateway = Gateway::start(log).await;
+    let state = &gateway.state;
+    let store = &state.store;
+    store.create_key("original", None).await.unwrap();
+    let project = store
+        .create_project("destination", None, &[])
+        .await
+        .unwrap();
+    let shown = keys::keys(state).await.ok().unwrap().pop().unwrap();
+    let change = keys::save_key(
+        state,
+        &shown,
+        Some(move_key()),
+        project.id,
+        Some(vec!["day:requests=5".into()]),
+    );
+    gateway
+        .left_by(change, "key limits set key_id=1", "ui")
+        .await;
+    let key = keys::keys(state).await.ok().unwrap().pop().unwrap();
+    assert_eq!(key.label, "moved");
+    assert_eq!(key.project, "destination");
+    assert_eq!(key.limits, ["day:requests=5"]);
+}
+
+#[tokio::test]
+async fn concurrent_key_forms_cannot_overwrite_a_new_limit() {
+    let gateway = Gateway::start(Captured::default()).await;
+    let state = &gateway.state;
+    state.store.create_key("original", None).await.unwrap();
+    let shown = keys::keys(state).await.ok().unwrap().pop().unwrap();
+    let save = |limit: &str| keys::save_key(state, &shown, None, 1, Some(vec![limit.into()]));
+    let (first, second) = tokio::join!(save("day:requests=5"), save("day:requests=7"));
+    let (conflict, winner) = match (first, second) {
+        (Ok(_), Err(e)) => (e, "day:requests=5"),
+        (Err(e), Ok(_)) => (e, "day:requests=7"),
+        _ => panic!("expected one successful write"),
+    };
+    assert_eq!(conflict.status, 409);
+    let key = keys::keys(state).await.ok().unwrap().pop().unwrap();
+    assert_eq!(key.limits, [winner]);
 }

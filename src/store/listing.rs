@@ -12,6 +12,7 @@ use crate::limits::LimitRule;
 /// A key that is not deleted.
 #[derive(Debug)]
 pub struct ListedKey {
+    pub(crate) snapshot: Option<super::KeySnapshot>,
     pub id: i64,
     pub label: String,
     pub project: String,
@@ -53,6 +54,17 @@ impl Store {
             Backend::Postgres(db) => db.keys().await?,
         };
         let listed = rows.into_iter().map(|row| ListedKey {
+            snapshot: match (&row.providers, &row.limits) {
+                (Ok(providers), Ok(limits)) => Some(super::KeySnapshot {
+                    id: row.id,
+                    label: row.label.clone(),
+                    project_id: row.project_id,
+                    providers: providers.clone(),
+                    limits: limits.clone(),
+                    expires_at: row.expires_at,
+                }),
+                _ => None,
+            },
             id: row.id,
             label: row.label,
             project: row.project,

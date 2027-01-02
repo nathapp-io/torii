@@ -345,3 +345,51 @@ async fn regression_failed_limits_do_not_commit_a_rename() {
     assert!(operator.find("projects", "name", "app-one").await.is_some());
     assert!(operator.find("projects", "name", "renamed").await.is_none());
 }
+
+#[tokio::test]
+async fn failed_key_limits_leave_the_entire_key_in_its_original_project() {
+    check_failed_save(
+        "CREATE TRIGGER fail_limits BEFORE UPDATE OF limits ON gateway_keys
+         BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+        "ALTER TABLE gateway_keys ADD CONSTRAINT no_limits CHECK (limits IS NULL)",
+        500,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_skipped_limit_update_rolls_back_the_move() {
+    check_failed_save(
+        "CREATE TRIGGER skip_limits BEFORE UPDATE OF limits ON gateway_keys
+         BEGIN SELECT RAISE(IGNORE); END;",
+        "CREATE FUNCTION skip_limits() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RETURN NULL; END $$;
+         CREATE TRIGGER skip_limits BEFORE UPDATE OF limits ON gateway_keys
+         FOR EACH ROW EXECUTE FUNCTION skip_limits();",
+        409,
+    )
+    .await;
+}
+
+async fn check_failed_save(sqlite: &str, postgres: &str, status: u16) {
+    let operator = Operator::open().await;
+    operator.project("destination").await;
+    let destination = operator.project_id("destination").await;
+    let id = operator.key("default", "original", None).await;
+    let before = operator.everything().await;
+    operator.ui.gateway.db.execute(sqlite, postgres).await;
+    let reply = operator
+        .post(
+            &format!("keys/{id}/edit"),
+            &[
+                ("label", "renamed"),
+                ("project", &destination),
+                ("providers", "only"),
+                ("provider", "prov"),
+                ("day.requests", "5"),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, status, "{}", reply.body);
+    assert_eq!(operator.everything().await, before);
+}
