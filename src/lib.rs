@@ -26,6 +26,7 @@ pub mod paths;
 pub mod pool;
 pub mod proxy;
 mod publish;
+pub mod quota;
 pub mod refusals;
 pub mod reset;
 pub mod retention;
@@ -362,6 +363,10 @@ fn start_jobs(state: &AppState, live: &Arc<Live>) -> JoinSet<()> {
     let (of, config) = (state.clone(), live.clone());
     jobs.spawn(keep_doing("alerts", move || {
         alerts::keep_looking(of.clone(), config.clone())
+    }));
+    let (of, config) = (state.clone(), live.clone());
+    jobs.spawn(keep_doing("asking for quotas", move || {
+        quota::keep_asking(of.clone(), config.clone())
     }));
     jobs
 }

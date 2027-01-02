@@ -1,5 +1,3 @@
-use std::time::{Duration, UNIX_EPOCH};
-
 use super::*;
 
 #[test]
@@ -65,4 +63,39 @@ fn a_date_and_its_day_lead_to_each_other() {
     ] {
         assert_eq!(days_from_date(year, month, day), None);
     }
+}
+
+#[test]
+fn a_timestamp_is_read_as_it_is_written() {
+    for seconds in [0, 951_868_799, 1_800_000_000] {
+        let time = UNIX_EPOCH + Duration::from_secs(seconds);
+        assert_eq!(parse_rfc3339(&rfc3339(time)), Some(time));
+    }
+    let time = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    assert_eq!(parse_rfc3339("2027-01-15T08:00:00.123Z"), Some(time));
+    for text in [
+        "",
+        "2027-01-15",
+        "2027-01-15T08:00:00",
+        "2027-01-15T08:00:00+01:00",
+        "2027-02-30T08:00:00Z",
+        "2027-01-15T24:00:00Z",
+        "2027-01-15T08:60:00Z",
+        "2027-01-15T08:00Z",
+        "2027-01-15T08:00:00.Z",
+        "2027-1-15T08:00:00Z",
+        "2027-01-15T+8:00:00Z",
+        "1969-01-15T08:00:00Z",
+    ] {
+        assert_eq!(parse_rfc3339(text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_short_time_is_the_clock_today_and_the_date_on_another_day() {
+    let now = "2027-01-15T08:00:00Z";
+    assert_eq!(short("2027-01-15T13:05:59Z", now), "13:05");
+    assert_eq!(short("2027-01-16T00:00:00Z", now), "16 Jan");
+    assert_eq!(short("2027-12-04T00:00:00Z", now), "4 Dec");
+    assert_eq!(short("soon", now), "soon");
 }

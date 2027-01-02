@@ -19,6 +19,7 @@ use crate::auth::{CHATGPT_ACCOUNT_ID, KeyHeader, apply_chatgpt, apply_credential
 use crate::chatgpt::refresh;
 use crate::config::{AuthStyle, ProviderConfig};
 use crate::pool::{Outcome, SessionKey, Taken, classify_at, retry_after};
+use crate::quota;
 use crate::store::{Account, AccountKind, StoreError, log_unrecorded};
 use crate::wire::GatewayErrorKind;
 
@@ -410,6 +411,11 @@ pub(super) async fn run(
                     // A reply in hand is not given up because the store fails.
                     Err(_) => return Ok((reply, account.id)),
                 }
+            }
+            if outbound.provider.auth == AuthStyle::ChatGpt {
+                let limits = quota::codex(reply.headers(), state.clock.now());
+                let source = outbound.provider.quota_source();
+                state.pool.note_quota(taken, source, limits);
             }
             if !forbidden && outcome == Outcome::Transient {
                 tracing::warn!(

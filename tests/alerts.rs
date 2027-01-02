@@ -7,6 +7,8 @@ mod again;
 #[path = "alerts/check.rs"]
 mod check;
 mod common;
+#[path = "alerts/quota.rs"]
+mod quota;
 #[path = "alerts/service.rs"]
 mod service;
 #[path = "alerts/told.rs"]

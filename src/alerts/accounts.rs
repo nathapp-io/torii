@@ -7,7 +7,7 @@ use super::watch::{Kind, Problem, Seen};
 use crate::AppState;
 use crate::admin::{self, AccountInfo, ApiError};
 use crate::attention::{self, OfProvider};
-use crate::calendar::rfc3339;
+use crate::calendar::{brief, parse_rfc3339, rfc3339};
 
 /// How long a provider has no working account before that is told.
 const PROVIDER_AFTER: Duration = Duration::from_secs(2 * 60);
@@ -25,6 +25,7 @@ pub(super) async fn look(state: &AppState) -> Result<Seen, ApiError> {
         let told_for_all = provider(state, &of, &now, &mut seen);
         for one in &of.accounts {
             account(state, one, &now, told_for_all, &mut seen);
+            seen.problems.extend(quotas(state, one, &now));
         }
     }
     Ok(seen)
@@ -133,6 +134,39 @@ fn provider(state: &AppState, of: &OfProvider, now: &str, seen: &mut Seen) -> bo
         alert: Alert::new("provider_not_ready", text).of_provider(name),
     });
     true
+}
+
+/// The account's own limits that are nearly full, each told of once until it
+/// resets. That the account then stops working is told by the others.
+fn quotas(state: &AppState, one: &AccountInfo, now: &str) -> Vec<Problem> {
+    let percent = state.config.alerts.limit_percent;
+    let near = one.quota.iter();
+    let near = near.filter(|limit| one.enabled && limit.percent >= percent);
+    near.filter_map(|limit| {
+        let period = state.pool.quota_period(one.id, &limit.limit)?;
+        let text = format!(
+            "Account {} of {} has used {}% of its {} limit. It resets {}.",
+            one.name,
+            one.provider,
+            limit.percent,
+            limit.limit,
+            brief(&limit.resets, now)
+        );
+        let alert = Alert::new("quota_near", text).of_provider(&one.provider);
+        Some(Problem {
+            // The next period, and one of a new secret, is another problem.
+            id: format!("quota:{}:{}:{period:?}", one.id, limit.limit),
+            after: Duration::ZERO,
+            quiet: false,
+            until: parse_rfc3339(&limit.resets),
+            form: "",
+            alert: Alert {
+                account: Some(one.name.clone()),
+                ..alert
+            },
+        })
+    })
+    .collect()
 }
 
 fn account(state: &AppState, one: &AccountInfo, now: &str, told_for_all: bool, seen: &mut Seen) {

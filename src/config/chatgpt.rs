@@ -69,6 +69,7 @@ pub(super) fn codex() -> ProviderConfig {
         allow_paths: AllowPaths::default(),
         test_path: None,
         disable_revoked: false,
+        quota_path: None,
         built_in: true,
     }
 }

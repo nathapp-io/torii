@@ -1,6 +1,6 @@
 //! UTC calendar dates and timestamps.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY_SECS: u64 = 86_400;
 
@@ -29,6 +29,48 @@ pub(crate) fn brief(at: &str, now: &str) -> String {
         true => format!("{clock} UTC"),
         false => format!("{date} {clock} UTC"),
     }
+}
+
+/// `at` in UTC for a narrow column: `15:00` when it is today, else `4 Jan`. Both
+/// are RFC 3339.
+pub(crate) fn short(at: &str, now: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    if let (true, Some(clock)) = (at.get(..10) == now.get(..10), at.get(11..16)) {
+        return clock.to_string();
+    }
+    let part = |range: std::ops::Range<usize>| at.get(range)?.parse::<usize>().ok();
+    let month = part(5..7).and_then(|month| MONTHS.get(month.checked_sub(1)?));
+    match (part(8..10), month) {
+        (Some(day), Some(month)) => format!("{day} {month}"),
+        _ => at.to_string(),
+    }
+}
+
+/// The time of `2027-01-15T08:00:00Z`, with or without a fraction of a second,
+/// which is dropped. Only UTC, written as `Z`.
+pub(crate) fn parse_rfc3339(text: &str) -> Option<SystemTime> {
+    let (date, clock) = text.strip_suffix('Z')?.split_once('T')?;
+    let (clock, fraction) = clock.split_once('.').unwrap_or((clock, "0"));
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let numbers = |text: &str, mark, lengths: [usize; 3]| {
+        let parts: Vec<&str> = text.split(mark).collect();
+        let parts: [&str; 3] = parts.try_into().ok()?;
+        let fits = parts.iter().zip(lengths);
+        let fits = fits
+            .clone()
+            .all(|(part, length)| part.len() == length && digits(part));
+        fits.then(|| parts.map(|part| part.parse::<u64>().unwrap_or_default()))
+    };
+    let [year, month, day] = numbers(date, '-', [4, 2, 2])?;
+    let [hour, minute, second] = numbers(clock, ':', [2, 2, 2])?;
+    if !digits(fraction) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days_from_date(year, month, day)?;
+    let seconds = days * DAY_SECS + hour * 3_600 + minute * 60 + second;
+    UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
 
 /// Gregorian year, month and day for whole days since 1970-01-01.

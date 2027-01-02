@@ -46,7 +46,8 @@ const MOST_DOUBLED: u32 = 4;
 pub type Turn = tokio::sync::Mutex<()>;
 
 /// What the command is given, as JSON. It holds names that the operator chose,
-/// and nothing from a request or a provider.
+/// and nothing from a request; from a provider only how full a limit is, and
+/// until when.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Alert {
     pub event: &'static str,

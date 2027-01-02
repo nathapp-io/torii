@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use super::doubt::Held;
 use super::failures::Failures;
+use super::quota::Quota;
 
 /// The first cooldown for a quota reply that names none; it then doubles.
 pub(super) const QUOTA_BASE: Duration = Duration::from_secs(300);
@@ -41,6 +42,8 @@ pub(super) struct Cooling {
     pub(super) checked: Option<SystemTime>,
     /// When a caller last got a good answer.
     pub(super) answered: Option<SystemTime>,
+    /// What the provider last said of its limits. No rest goes by it.
+    pub(super) quota: Quota,
 }
 
 /// An account as it was when a request took its secret. What the request learns
@@ -65,6 +68,7 @@ impl Cooling {
             quotas: self.quotas,
             checked: self.checked,
             answered: self.answered,
+            quota: std::mem::take(&mut self.quota),
             ..Cooling::default()
         };
     }

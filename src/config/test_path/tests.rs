@@ -68,3 +68,26 @@ fn disable_revoked_needs_a_path_and_a_key() {
         assert_eq!(error, says);
     }
 }
+
+#[test]
+fn quota_path_is_a_path_like_the_other_and_needs_a_key() {
+    let parse = |more: &str| {
+        let text = format!("[providers.prov]\nbase_url = \"https://example.test\"\n{more}");
+        let config = Config::parse(&text).map_err(|error| error.to_string())?;
+        Ok(config.providers["prov"].quota_path.clone())
+    };
+
+    assert_eq!(parse(""), Ok(None));
+    let set = Ok(Some("v1/usage".to_string()));
+    assert_eq!(parse("quota_path = \"/v1/usage\""), set);
+    for auth in ["none", "chatgpt"] {
+        let more = format!("auth = \"{auth}\"\nquota_path = \"v1/usage\"");
+        let error: String = parse(&more).unwrap_err();
+        assert!(error.contains("`quota_path` is for providers whose accounts have a key"));
+    }
+    let error = parse("quota_path = \"../zz\"").unwrap_err();
+    assert!(
+        error.contains("`quota_path`") && !error.contains("zz"),
+        "{error}"
+    );
+}

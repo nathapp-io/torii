@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use torii::clock::Clock;
 use torii::pool::Outcome;
 
 use crate::browser::*;
@@ -148,4 +149,43 @@ async fn with_no_provider_the_accounts_page_says_what_to_do() {
         reply.body
     );
     assert!(reply.body.contains("<code>torii reload</code>"));
+}
+
+#[tokio::test]
+async fn an_accounts_own_limits_are_shown_where_they_are_known() {
+    let browser = Browser::open().await;
+    let gateway = &browser.ui.gateway;
+    for (provider, name) in [("prov", "full"), ("prov", "quiet"), ("spare", "other")] {
+        gateway.account(provider, name, "secret").await;
+    }
+    let now = gateway.clock.now();
+    let limit = |name: &str, percent, hours: u64| torii::quota::Limit {
+        name: name.to_string(),
+        percent,
+        resets: now + Duration::from_secs(hours * 3600),
+        seen: now,
+    };
+    let limits = vec![limit("5h", 30.0, 5), limit("week", 82.0, 64)];
+    let source = gateway.state.config.providers["prov"].quota_source();
+    gateway
+        .pool
+        .note_quota(gateway.pool.taken(1), source, limits);
+
+    let body = browser.page("accounts").await;
+
+    let shown = row_of(&body, "full");
+    let week = "week 82% , nearly full , resets 2027-01-18 00:00 UTC";
+    let shown = shown.replace(" ,", ",");
+    let expected = format!("full #1 Ready 5h 30%, resets 13:00 UTC {week} 0 0");
+    assert_eq!(shown, expected.replace(" ,", ","));
+    assert!(body.contains("data-utc=\"2027-01-15T13:00:00Z\">resets 13:00 UTC</span>"));
+    assert_eq!(row_of(&body, "quiet"), "quiet #2 Ready - 0 0");
+    assert_eq!(row_of(&body, "other"), "other #3 Ready 0 0");
+
+    gateway.clock.advance(Duration::from_secs(14 * 60));
+    let body = browser.page("accounts").await;
+    assert!(!row_of(&body, "full").contains("as of"));
+    gateway.clock.advance(Duration::from_secs(60));
+    let body = browser.page("accounts").await;
+    assert!(row_of(&body, "full").contains("as of 08:00 UTC"), "{body}");
 }

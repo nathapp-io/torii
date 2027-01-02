@@ -2,6 +2,7 @@
 //! error messages never echo configured values in case one was put there anyway.
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
@@ -108,6 +109,9 @@ pub struct ProviderConfig {
     pub test_path: Option<String>,
     /// Whether an account goes out of use once its key is refused there.
     pub disable_revoked: bool,
+    /// Where opencode says how full the limits of an account are, below
+    /// `base_url`.
+    pub quota_path: Option<String>,
     /// Not from the file: a provider torii has without being told.
     pub built_in: bool,
 }
@@ -159,6 +163,7 @@ struct RawProvider {
     allow_paths: Option<Vec<String>>,
     test_path: Option<String>,
     disable_revoked: Option<bool>,
+    quota_path: Option<String>,
 }
 
 impl Config {
@@ -201,6 +206,16 @@ impl Config {
             chatgpt,
             providers,
         })
+    }
+}
+
+impl ProviderConfig {
+    /// Where and how the accounts' own limits are asked for, as a number to
+    /// compare: what was said elsewhere is not about these accounts.
+    pub fn quota_source(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (&self.base_url, &self.auth, &self.quota_path).hash(&mut hasher);
+        hasher.finish()
     }
 }
 
@@ -330,6 +345,8 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
     let test_path = test_path::read(raw.test_path).map_err(|why| invalid("test_path", why))?;
     let disable_revoked = test_path::revoked(raw.disable_revoked, test_path.as_deref(), &auth)
         .map_err(|why| invalid("disable_revoked", why))?;
+    let quota_path =
+        test_path::quota(raw.quota_path, &auth).map_err(|why| invalid("quota_path", why))?;
     Ok(ProviderConfig {
         id,
         base_url,
@@ -341,6 +358,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         allow_paths,
         test_path,
         disable_revoked,
+        quota_path,
         built_in: false,
     })
 }

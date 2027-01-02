@@ -5,6 +5,7 @@ mod affinity;
 mod cooling;
 mod doubt;
 mod failures;
+mod quota;
 mod shared;
 mod written;
 
@@ -310,6 +311,7 @@ impl Pool {
         state.end();
         state.checked = None;
         state.answered = None;
+        state.quota = Default::default();
         state.clears += 1;
     }
 
