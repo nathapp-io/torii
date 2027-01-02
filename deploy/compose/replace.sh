@@ -33,12 +33,12 @@ compose() {
         docker compose --project-directory "$dir" -f "$dir/compose.yaml" "$@"
 }
 
-# The image the service's container was made from.
+# Inspect the reference and immutable ID on the same container.
 service_image() {
     local id
-    id=$(compose ps -q "$1" 2>/dev/null | head -n 1) || return 1
+    id=$(compose ps -q "$1" 2>/dev/null) || return 1
     [ -n "$id" ] || return 1
-    docker inspect -f '{{.Config.Image}}' "$id"
+    docker inspect -f '{{.Config.Image}} {{.Image}}' "$id"
 }
 
 fail() {
@@ -101,6 +101,21 @@ if ! mkdir "$lock"; then
 fi
 trap 'rmdir "$lock"' EXIT
 
+# A matching name alone cannot tell us whether a local tag moved.
+rollback_image() {
+    local old live id
+    old=$(env_image "$2")
+    [ -n "$old" ] || fail "$1: $2 is not set in $env_file"
+    live=$(service_image "$1") || fail "$1: cannot inspect the running container"
+    id=$(docker image inspect -f '{{.Id}}' "$old") || fail "$1: cannot inspect $old"
+    [ -n "$id" ] && [ "$live" = "$old $id" ] ||
+        fail "$1: image drift; running $live, expected $old $id"
+    echo "$live"
+}
+
+# Check b before changing a, then check it again after a has settled.
+rollback_image torii-b TORII_B_IMAGE >/dev/null
+
 for name in a b; do
     if [ "$name" = a ]; then
         other=b
@@ -121,8 +136,9 @@ for name in a b; do
     fi
     echo "$name: $other is ready"
 
-    old=$(env_image "$var")
-    [ -n "$old" ] || fail "$name: $var is not set in $env_file"
+    prior=$(rollback_image "$service" "$var")
+    old=${prior% *}
+    old_id=${prior##* }
 
     set_image "$var" "$image"
     echo "$name: moved to $image"
@@ -133,6 +149,7 @@ for name in a b; do
             # Ready is not enough: the container must have been made from the
             # image asked for, not from another one in the environment.
             running=$(service_image "$service") || running=none
+            running=${running% *}
             running=${running:-none}
             if [ "$running" = "$image" ]; then
                 echo "$name: ready on $image"
@@ -156,8 +173,13 @@ for name in a b; do
     # again. The other instance is not touched. Ready alone does not say the
     # image was put back: the container must have been made from it.
     set_image "$var" "$old"
+    # Refuse a tag that moved during the upgrade. Never pull a fresh copy
+    # during recovery, even for :latest.
+    if [ "$(docker image inspect -f '{{.Id}}' "$old")" != "$old_id" ]; then
+        fail "$name: $reason; $old was not restored: it no longer resolves to $old_id"
+    fi
     echo "$name: putting $old back"
-    if compose up -d --no-deps --force-recreate "$service" >/dev/null 2>&1; then
+    if compose up -d --no-deps --force-recreate --pull never "$service" >/dev/null 2>&1; then
         echo "$name: restarted"
     else
         echo "$name: restart failed" >&2
@@ -165,11 +187,11 @@ for name in a b; do
     if wait_ready "$service" "$ready_secs"; then
         restored=$(service_image "$service") || restored=none
         restored=${restored:-none}
-        if [ "$restored" = "$old" ]; then
+        if [ "$restored" = "$prior" ]; then
             echo "$name: ready on $old"
             restored_ok=yes
         else
-            echo "$name: runs $restored, not $old" >&2
+            echo "$name: runs $restored, not $prior" >&2
             restored_ok=no
             reason="$reason; and $old was not restored: $name runs $restored"
         fi

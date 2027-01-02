@@ -22,6 +22,13 @@ const DOCKER: &str = r#"#!/bin/sh
 set -eu
 if [ "$1" = inspect ]; then
     cat "$STANDINS/image-$4"
+    if [ "$3" = '{{.Config.Image}} {{.Image}}' ]; then
+        printf ' %s\n' "$(cat "$STANDINS/id-$4")"
+    fi
+    exit 0
+fi
+if [ "$1" = image ] && [ "$2" = inspect ]; then
+    cat "$STANDINS/tag-$5"
     exit 0
 fi
 if [ "$1" != compose ]; then
@@ -48,6 +55,7 @@ case "$verb" in
         printf '%s\n' "$service"
         ;;
     up)
+        touch "$STANDINS/recreated"
         for service in "$@"; do :; done
         case "$service" in
             torii-a) var=TORII_A_IMAGE ;;
@@ -63,11 +71,18 @@ case "$verb" in
             exit 1
         fi
         printf '%s' "$image" > "$STANDINS/image-$service"
+        cat "$STANDINS/tag-$image" > "$STANDINS/id-$service"
+        if [ -e "$STANDINS/retag-on-rollback" ] && [ "$image" = torii:0.1.0 ]; then
+            printf 'sha256:changed' > "$STANDINS/id-$service"
+        fi
         if [ -e "$STANDINS/stale" ]; then
             printf '%s' "torii:stale" > "$STANDINS/image-$service"
         fi
         if [ -e "$STANDINS/stale-once" ]; then
             printf '%s' "torii:stale" > "$STANDINS/image-$service"
+            if [ -e "$STANDINS/retag-before-rollback" ]; then
+                printf 'sha256:changed' > "$STANDINS/tag-torii:0.1.0"
+            fi
             rm -f "$STANDINS/stale-once"
         fi
         ;;
@@ -102,6 +117,16 @@ impl ComposeExample {
         )
         .unwrap();
         script(&bin.path().join("docker"), DOCKER);
+        for service in ["torii-a", "torii-b"] {
+            fs::write(
+                standins.path().join(format!("image-{service}")),
+                "torii:0.1.0",
+            )
+            .unwrap();
+            fs::write(standins.path().join(format!("id-{service}")), "sha256:old").unwrap();
+        }
+        fs::write(standins.path().join("tag-torii:0.1.0"), "sha256:old").unwrap();
+        fs::write(standins.path().join("tag-torii:0.2.0"), "sha256:new").unwrap();
         ComposeExample {
             example,
             standins,
@@ -245,6 +270,55 @@ fn compose_example_publishes_only_the_proxy_and_the_ui_on_loopback() {
     let env = compose_file("example.env");
     assert!(env.contains("TORII_A_IMAGE="), "{env}");
     assert!(env.contains("TORII_B_IMAGE="), "{env}");
+}
+
+#[test]
+fn compose_replace_refuses_drift_before_recreating_either_instance() {
+    for (file, value) in [
+        ("image-torii-a", "torii:other"),
+        ("image-torii-b", "torii:other"),
+        ("tag-torii:0.1.0", "sha256:changed"),
+    ] {
+        let example = ComposeExample::new();
+        let before = example.env_file();
+        fs::write(example.standins.path().join(file), value).unwrap();
+
+        let ran = example.run(&["torii:0.2.0"], &[("SETTLE_SECS", "0")]);
+
+        assert_eq!(ran.status.code(), Some(1), "{file}: {}", text(&ran.stderr));
+        assert_eq!(example.env_file(), before);
+        assert!(!example.standins.path().join("recreated").exists());
+    }
+}
+
+#[test]
+fn compose_replace_refuses_to_restart_on_a_tag_that_moved_during_the_upgrade() {
+    let example = ComposeExample::new();
+    example.mark_stale_once();
+    fs::write(example.standins.path().join("retag-before-rollback"), "").unwrap();
+
+    let ran = example.run(&["torii:0.2.0"], &[("SETTLE_SECS", "0")]);
+
+    assert_eq!(ran.status.code(), Some(1));
+    assert_eq!(example.image_of("torii-a"), "torii:stale");
+    assert_eq!(example.image_of("torii-b"), "torii:0.1.0");
+    let stderr = text(&ran.stderr);
+    assert!(stderr.contains("was not restored"), "{stderr}");
+}
+
+#[test]
+fn compose_replace_does_not_claim_recovery_when_the_tag_moves_during_rollback() {
+    let example = ComposeExample::new();
+    example.mark_stale_once();
+    fs::write(example.standins.path().join("retag-on-rollback"), "").unwrap();
+
+    let ran = example.run(&["torii:0.2.0"], &[("SETTLE_SECS", "0")]);
+
+    assert_eq!(ran.status.code(), Some(1));
+    let stderr = text(&ran.stderr);
+    assert!(stderr.contains("was not restored"), "{stderr}");
+    assert!(!stderr.contains("back on"), "{stderr}");
+    assert!(!text(&ran.stdout).contains("ready on torii:0.1.0"));
 }
 
 /// An exported image variable wins over `.env` in Compose, so the script must
