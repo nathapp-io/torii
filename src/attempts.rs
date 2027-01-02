@@ -174,6 +174,7 @@ impl Attempts {
             .read(
                 from,
                 |batch| Self::add(store, batch),
+                |uid| store.hourly_batch_stored(uid),
                 store.attempts_since(from),
             )
             .await?;

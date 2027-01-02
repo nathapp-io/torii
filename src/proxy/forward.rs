@@ -133,15 +133,35 @@ fn connection_options(headers: &HeaderMap) -> impl Iterator<Item = HeaderName> +
         .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
 }
 
-/// An end-to-end refusal applies even to a retry with different credentials.
-pub(super) fn retry_forbidden(headers: &HeaderMap) -> bool {
-    const NAME: &str = "x-should-retry";
+/// Says not to send the request again. The SDKs of OpenAI and Anthropic keep to
+/// it, and Anthropic sends it with every reply that another try would not
+/// change, such as the 401 of a key it refuses.
+pub(super) const SHOULD_RETRY: &str = "x-should-retry";
+/// Beside `SHOULD_RETRY`, torii's own word for why: a provider may have done
+/// the work, and may bill for it. So a torii that this one stands behind does
+/// not give the request to another account either.
+pub(super) const MAYBE_DONE: &str = "x-torii-maybe-done";
+
+/// Whether the header is there with this value, for the caller and not for the
+/// one connection.
+fn says(headers: &HeaderMap, name: &str, value: &[u8]) -> bool {
     headers
-        .get_all(NAME)
+        .get_all(name)
         .iter()
-        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
-        .any(|value| value.trim_ascii().eq_ignore_ascii_case(b"false"))
-        && !connection_options(headers).any(|name| name == NAME)
+        .flat_map(|given| given.as_bytes().split(|byte| *byte == b','))
+        .any(|given| given.trim_ascii().eq_ignore_ascii_case(value))
+        && !connection_options(headers).any(|option| option == name)
+}
+
+/// Whether the reply says not to send the request again with the same
+/// credentials.
+pub(super) fn retry_forbidden(headers: &HeaderMap) -> bool {
+    says(headers, SHOULD_RETRY, b"false")
+}
+
+/// Whether a torii marked the reply: the request may have been done.
+pub(super) fn maybe_done(headers: &HeaderMap) -> bool {
+    retry_forbidden(headers) && says(headers, MAYBE_DONE, b"true")
 }
 
 /// Removes the headers that belong to one connection, including any that the

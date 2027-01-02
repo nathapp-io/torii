@@ -79,9 +79,11 @@ pub struct RequestMeta {
 }
 
 /// Has the caller not send the request again, as a provider may have done the
-/// work already. The SDKs of OpenAI and Anthropic keep to it.
+/// work already, and has a torii in front of this one not give it to another
+/// account.
 fn forbid_retry(headers: &mut HeaderMap) {
-    headers.insert("x-should-retry", HeaderValue::from_static("false"));
+    headers.insert(forward::SHOULD_RETRY, HeaderValue::from_static("false"));
+    headers.insert(forward::MAYBE_DONE, HeaderValue::from_static("true"));
 }
 
 /// Why the gateway answers a request itself. The message goes to the caller.

@@ -1315,14 +1315,18 @@ reply has reached the caller.
 | No headers within the idle timeout, or a connection that is lost before them | The account rests 30 seconds. The request is **not sent again**, as the provider may have done the work and may bill for it. One that is not billed, such as listing models or counting tokens, goes to the next account. With an `idle_timeout_secs` of 10 or less this can also be a connection that takes as long to open. |
 | Anything else | Passed back to the caller. |
 
-If a provider sends an end-to-end `x-should-retry: false` header, Torii passes
-the reply back without retrying or switching accounts.
+A provider's `x-should-retry: false` header says not to send the request again with the same
+credentials. So a 5xx that has it is passed back at once, with no further try. A 401, 402 or
+429 that has it still goes to the next account, as the account did no work: Anthropic sends
+the header with the 401 of a key it refuses. Only torii's own mark beside it,
+`x-torii-maybe-done: true`, keeps such a reply from another account too.
 
 The two further tries are for the whole request: when the first account took them, the
 next ones are tried once each. A tool that sends a failed request again itself can still
 have it billed twice. So the reply to a request that may have been done has the header
 `x-should-retry: false`, which the SDKs of OpenAI and Anthropic keep to: the 502 below, or
-the reply of an earlier attempt.
+the reply of an earlier attempt. It also has `x-torii-maybe-done: true`, for a torii that
+this one stands behind.
 
 A resting account is tried last, not skipped: the healthy accounts come first, in
 the order set, then the resting ones, the soonest to be done first. A success

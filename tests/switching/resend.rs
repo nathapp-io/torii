@@ -129,6 +129,8 @@ async fn a_request_that_may_have_been_done_is_not_sent_again() {
     assert_eq!(got.status(), 502);
     // The SDKs of OpenAI and Anthropic would send it again themselves.
     assert_eq!(got.headers()["x-should-retry"], "false");
+    // For a torii that this one stands behind.
+    assert_eq!(got.headers()["x-torii-maybe-done"], "true");
     let text = got.text().await.unwrap();
     assert!(text.contains("may have done the work"), "{text}");
     assert_eq!(served.load(Ordering::SeqCst), 1);
@@ -160,6 +162,7 @@ async fn a_failure_before_a_silence_says_not_to_send_it_again() {
 
         assert_eq!(got.status(), first);
         assert_eq!(got.headers()["x-should-retry"], "false");
+        assert_eq!(got.headers()["x-torii-maybe-done"], "true");
         assert_eq!(secrets(&upstream), sent_to);
     }
 }
@@ -285,35 +288,98 @@ async fn a_secret_replaced_during_the_wait_is_the_one_sent() {
     assert_eq!(secrets(&upstream), ["sk-one", "sk-new"]);
 }
 
+/// The header alone says not to send it again with the same credentials.
 #[tokio::test]
-async fn an_upstream_retry_refusal_stops_resends_and_account_switches() {
-    for status in [429, 502] {
+async fn a_server_error_with_the_retry_header_is_passed_back_at_once() {
+    let (upstream, gateway, key) = setup().await;
+    upstream.enqueue(Canned::new(
+        502,
+        &[("x-should-retry", "false")],
+        vec![b"original".to_vec()],
+    ));
+
+    let got = call(&gateway, &key).await;
+
+    assert_eq!(secrets(&upstream), ["sk-one"]);
+    assert_eq!(got.status(), 502);
+    assert_eq!(got.headers()["x-should-retry"], "false");
+    assert_eq!(got.text().await.unwrap(), "original");
+    let id = account(&gateway, "one").await.id;
+    assert!(gateway.pool.cooling_until(id).is_some());
+}
+
+/// Such a reply says that nothing was done, so another account may do it.
+/// Anthropic sends the header with the 401 of a key it refuses.
+#[tokio::test]
+async fn a_refused_or_spent_account_with_the_retry_header_gives_way_to_the_next() {
+    for refusal in [401, 402, 429] {
+        let (upstream, gateway, key) = setup().await;
+        upstream.enqueue(Canned::new(refusal, &[("x-should-retry", "false")], vec![]));
+
+        assert_eq!(status(&gateway, &key).await, 200, "{refusal}");
+
+        assert_eq!(secrets(&upstream), ["sk-one", "sk-two"], "{refusal}");
+    }
+}
+
+/// What a torii in front of the provider says of a request that may be billed.
+#[tokio::test]
+async fn a_reply_marked_as_maybe_done_stops_account_switches() {
+    for refusal in [401, 402, 429] {
         let (upstream, gateway, key) = setup().await;
         upstream.enqueue(Canned::new(
-            status,
-            &[("x-should-retry", "false")],
+            refusal,
+            &[("x-should-retry", "false"), ("x-torii-maybe-done", "true")],
             vec![b"original".to_vec()],
         ));
 
         let got = call(&gateway, &key).await;
 
-        assert_eq!(secrets(&upstream), ["sk-one"], "{status}");
-        assert_eq!(got.status(), status);
+        assert_eq!(secrets(&upstream), ["sk-one"], "{refusal}");
+        assert_eq!(got.status(), refusal);
         assert_eq!(got.headers()["x-should-retry"], "false");
+        assert_eq!(got.headers()["x-torii-maybe-done"], "true");
         assert_eq!(got.text().await.unwrap(), "original");
-        let id = account(&gateway, "one").await.id;
-        assert!(gateway.pool.cooling_until(id).is_some());
     }
 }
 
+/// The mark is torii's word only together with the header it explains.
+#[tokio::test]
+async fn the_mark_without_the_retry_header_stops_nothing() {
+    let (upstream, gateway, key) = setup().await;
+    upstream.enqueue(Canned::new(429, &[("x-torii-maybe-done", "true")], vec![]));
+
+    assert_eq!(status(&gateway, &key).await, 200);
+
+    assert_eq!(secrets(&upstream), ["sk-one", "sk-two"]);
+}
+
+/// A header that `Connection` names is for the provider's own connection.
 #[tokio::test]
 async fn a_connection_specific_retry_header_does_not_apply_to_the_gateway_request() {
     let (upstream, gateway, key) = setup().await;
     upstream.enqueue(Canned::new(
-        429,
+        502,
         &[
             ("connection", "X-Should-Retry"),
             ("x-should-retry", "false"),
+        ],
+        vec![],
+    ));
+    // Tried again on the same account, as any 502 is.
+    assert_eq!(status(&gateway, &key).await, 200);
+    assert_eq!(secrets(&upstream), ["sk-one", "sk-one"]);
+}
+
+#[tokio::test]
+async fn a_connection_specific_mark_does_not_stop_account_switches() {
+    let (upstream, gateway, key) = setup().await;
+    upstream.enqueue(Canned::new(
+        429,
+        &[
+            ("connection", "X-Torii-Maybe-Done"),
+            ("x-should-retry", "false"),
+            ("x-torii-maybe-done", "true"),
         ],
         vec![],
     ));

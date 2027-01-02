@@ -78,4 +78,17 @@ impl Postgres {
         })
         .await
     }
+
+    pub(in crate::store) async fn hourly_batch_stored(
+        &self,
+        uid: String,
+    ) -> Result<bool, StoreError> {
+        self.run(move |conn| {
+            Box::pin(async move {
+                let sql = "SELECT EXISTS (SELECT 1 FROM hourly_batches WHERE uid = $1)";
+                Ok(sqlx::query_scalar(sql).bind(uid).fetch_one(conn).await?)
+            })
+        })
+        .await
+    }
 }

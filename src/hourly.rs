@@ -74,7 +74,9 @@ impl<K: Ord + Clone> Hourly<K> {
     }
 
     /// Keep the batch in the mutex across the await. Cancellation and a lost
-    /// commit acknowledgement both leave it available to the next caller.
+    /// commit acknowledgement both leave it available to the next caller. One
+    /// that the database refuses for good is let go: it would be sent again
+    /// for ever, and hold up every later count.
     async fn confirm<F>(
         &self,
         pending: &mut Option<Batch<K>>,
@@ -83,46 +85,77 @@ impl<K: Ord + Clone> Hourly<K> {
     where
         F: Future<Output = Result<(), StoreError>>,
     {
-        if let Some(batch) = pending.as_ref() {
-            add(batch.clone()).await?;
-            let mut waiting = self.waiting();
-            for (of, stored) in &batch.counts {
-                if let Some(count) = waiting.get_mut(of) {
-                    *count -= stored;
-                    if *count == 0 {
-                        waiting.remove(of);
-                    }
-                }
+        let Some(batch) = pending.as_ref() else {
+            return Ok(());
+        };
+        match add(batch.clone()).await {
+            Ok(()) => {}
+            Err(error) if error.is_temporary() => return Err(error),
+            Err(error) => {
+                let counts = batch.counts.len();
+                tracing::error!(%error, counts, "the database refused hourly counts; they are dropped");
             }
-            *pending = None;
         }
+        take_off(&mut self.waiting(), &batch.counts);
+        *pending = None;
         Ok(())
     }
 
     /// What `stored` reads from the database, and the counts from the hour
     /// `from` on that are not among it, as they still wait here. Those that
     /// wait in another instance are in neither.
-    pub async fn read<T, F>(
+    ///
+    /// A batch that cannot be written now does not keep the counts from being
+    /// read: they are wanted most when the database takes no writes. `known`
+    /// then tells whether the batch with that uid was stored after all, so
+    /// that it is not counted twice.
+    pub async fn read<T, F, G>(
         &self,
         from: i64,
         add: impl FnOnce(Batch<K>) -> F,
+        known: impl FnOnce(String) -> G,
         stored: impl Future<Output = Result<T, StoreError>>,
     ) -> Result<(T, Vec<(Of<K>, u64)>), StoreError>
     where
         F: Future<Output = Result<(), StoreError>>,
+        G: Future<Output = Result<bool, StoreError>>,
     {
         let mut pending = self.turn.lock().await;
         // A previous write might already be visible to the SELECT.
-        self.confirm(&mut pending, add).await?;
+        let in_doubt = match self.confirm(&mut pending, add).await {
+            Ok(()) => None,
+            Err(_) => pending.as_ref(),
+        };
+        // Nobody else sends it: the turn is held. A commit that the server ends
+        // after this look is counted twice by this one read, and never stored twice.
+        let written = match in_doubt {
+            Some(batch) if known(batch.uid.clone()).await? => Some(&batch.counts),
+            _ => None,
+        };
         let stored = stored.await?;
-        let mut waiting: Vec<_> = self.waiting().clone().into_iter().collect();
-        waiting.retain(|((hour, _), _)| *hour >= from);
-        Ok((stored, waiting))
+        let mut waiting = self.waiting().clone();
+        if let Some(counts) = written {
+            take_off(&mut waiting, counts);
+        }
+        waiting.retain(|(hour, _), _| *hour >= from);
+        Ok((stored, waiting.into_iter().collect()))
     }
 
     fn waiting(&self) -> MutexGuard<'_, BTreeMap<Of<K>, u64>> {
         // Nothing that holds it can leave a count half changed.
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Takes counts that are stored off those that wait.
+fn take_off<K: Ord>(waiting: &mut BTreeMap<Of<K>, u64>, stored: &[(Of<K>, u64)]) {
+    for (of, stored) in stored {
+        if let Some(count) = waiting.get_mut(of) {
+            *count = count.saturating_sub(*stored);
+            if *count == 0 {
+                waiting.remove(of);
+            }
+        }
     }
 }
 
@@ -139,3 +172,6 @@ pub(crate) fn hour_of(at: SystemTime) -> i64 {
         .as_millis();
     i64::try_from(millis / hour * hour).unwrap_or(i64::MAX)
 }
+
+#[cfg(test)]
+mod tests;

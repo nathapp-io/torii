@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A provider's `x-should-retry: false` no longer keeps a request from the next account when
+  the reply is a 401, 402 or 429: the account did no work. Anthropic sends the header with
+  the 401 of a key it refuses, which left a provider unusable although another account
+  worked. A reply that torii itself marks as maybe done now also has
+  `x-torii-maybe-done: true`, and only that keeps such a reply from another account.
+  Where one torii stands behind another, update the inner one first: an older inner one
+  does not set the mark.
+- `torii health`, `torii refused` and their pages work again while the database can be read
+  and takes no writes, such as a full disk or a SQLite file that another program holds. A
+  PostgreSQL server that has become a standby is still refused as a whole. Counts that the database refuses for good are dropped with a line in the log,
+  and no longer hold up all later ones.
 - Alerts: `command` under `[alerts]` in the config names a program that torii runs when
   something needs you, such as a provider without a working account, an ended sign-in, a
   limit that is nearly full or a key that expires. It gets the alert as JSON on its

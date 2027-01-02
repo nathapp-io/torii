@@ -56,4 +56,15 @@ impl Sqlite {
         })
         .await
     }
+
+    pub(in crate::store) async fn hourly_batch_stored(
+        &self,
+        uid: String,
+    ) -> Result<bool, StoreError> {
+        self.run(move |conn| {
+            let sql = "SELECT EXISTS (SELECT 1 FROM hourly_batches WHERE uid = ?1)";
+            Ok(conn.query_row(sql, params![uid], |row| row.get(0))?)
+        })
+        .await
+    }
 }
