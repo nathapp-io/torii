@@ -114,3 +114,25 @@ async fn regression_moved_key_takes_queued_usage() {
     assert_eq!(requests(&alone), [1]);
     assert_eq!(before, store.totals(&of).await.unwrap());
 }
+
+/// As its stored rows, which the keys of no project include.
+#[tokio::test]
+async fn a_queued_row_of_a_key_that_is_not_there_counts_for_no_project() {
+    let db = TestDb::temporary().await;
+    let store = db.store().await;
+    let (project, key, _) = project_of_two(&store).await;
+    let held = db.hold_ledger().await;
+    store.record(LedgerRow {
+        project_id: project,
+        ..row(key + 1000, 100)
+    });
+    store.record(row(key, 100));
+    let of = [(Scope::Project(project), at(0))];
+
+    let waiting = store.totals(&of).await.unwrap();
+
+    held.release().await;
+    stored(&store).await;
+    assert_eq!(requests(&waiting), [1]);
+    assert_eq!(waiting, store.totals(&of).await.unwrap());
+}

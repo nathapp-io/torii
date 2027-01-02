@@ -307,6 +307,11 @@ impl Store {
     /// Snapshot pending rows before reading totals. Excluding their UIDs
     /// from SQL counts each once even if the writer commits in between.
     /// Like persisted rows, these follow a key when it moves projects.
+    ///
+    /// For a project the keys that wait are looked up first, and then only the
+    /// rows that are asked for are copied: the queue is long just when the
+    /// database is slow. A key whose first row came in between counts for
+    /// the project its request came for, for this one check.
     pub(super) async fn pending_usage(
         &self,
         scopes: &[Scope],
@@ -314,18 +319,17 @@ impl Store {
         if !scopes.iter().any(|s| matches!(s, Scope::Project(_))) {
             return Ok(self.queue.waiting_for(scopes));
         }
-        let mut rows = self.queue.waiting_rows();
-        if !rows.is_empty() {
-            let mut ids: Vec<_> = rows.iter().map(|(_, row)| row.key_id).collect();
-            ids.sort_unstable();
-            ids.dedup();
-            let projects = self.key_projects(&ids).await?;
-            rows.retain_mut(|(_, row)| {
-                row.project_id = projects.get(&row.key_id).copied();
-                scopes.iter().any(|&scope| row.is_in(scope))
-            });
+        let keys = self.queue.waiting_keys();
+        if keys.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(rows)
+        let projects = self.key_projects(&keys).await?;
+        Ok(self.queue.waiting_in(|row| {
+            if keys.binary_search(&row.key_id).is_ok() {
+                row.project_id = projects.get(&row.key_id).copied();
+            }
+            scopes.iter().any(|&scope| row.is_in(scope))
+        }))
     }
 
     /// One total for each pair, from one statement and the rows still queued.

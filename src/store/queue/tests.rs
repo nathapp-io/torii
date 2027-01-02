@@ -399,3 +399,22 @@ async fn regression_only_the_display_model_waits_in_memory() {
     assert_eq!(row.model.as_deref(), Some("short"));
     assert!(row.usage.model.is_none());
 }
+
+/// A check of a project's limit asks for a few rows of a queue that may be long.
+#[tokio::test]
+async fn only_the_rows_that_are_asked_for_are_copied() {
+    let sink = Arc::new(Scripted {
+        hangs: true,
+        ..Scripted::default()
+    });
+    let (queue, _lines, _guard) = queue(&sink);
+    for key_id in [2, 1, 2] {
+        queue.push(row(key_id));
+    }
+
+    assert_eq!(queue.waiting_keys(), [1, 2]);
+    let of_one = queue.waiting_in(|row| row.key_id == 1);
+
+    assert_eq!(of_one.len(), 1);
+    assert_eq!(of_one[0].0, uids(&queue, 1)[0]);
+}
