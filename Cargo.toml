@@ -1,6 +1,6 @@
 [package]
 name = "torii"
-version = "0.2.0"
+version = "0.3.0"
 description = "A small pass-through LLM gateway: one gateway key in front of pooled provider accounts"
 license = "MIT"
 repository = "https://github.com/nathapp-io/torii"

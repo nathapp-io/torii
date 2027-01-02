@@ -1,7 +1,38 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2027-01-02
 
+Before you upgrade: copy the database and the config. Version 0.2.0 does not start with
+any of the new settings in the config: `[alerts]`, `[load]`, `[ledger]`, `[metrics]`,
+`allow_paths`, `test_path` and `disable_revoked`. Nor does it start on the database once a key
+or project has had an expiry, a cap of its own or `uncounted refuse`, or after
+`torii master-key rotate`.
+
+- `torii master-key rotate` gives the database a new master key and keeps every account
+  with its secret. From then on each secret is tied to its account: one that is copied into
+  the row of another does not open. An older version does not start on the database after it.
+- `torii health`, and the page Health of the web UI, show how often each account fails and
+  how soon it replies, by the hour and for up to 90 days.
+- `[metrics]` in the config opens a port with `GET /metrics` in the Prometheus text format.
+  It is off without it, and asks for no key. An older version does not start with it in
+  the config.
+- `torii alerts check` looks from outside whether torii answers and, with `--backups <dir>`,
+  whether there is a backup from the last 26 hours, and runs the program under `[alerts]`
+  when not. `deploy/install-service.sh check-on` has launchd run it every 5 minutes; run
+  `check-off` before you go back to an older version.
+- `UNKNOWN_USAGE` in `torii usage` counts the requests that may cost money and reported no
+  tokens, as `uncounted` does; the web UI has it under "No usage reported". A key or
+  project that `uncounted refuse` stopped says whether the usage or the price was missing.
+- The last event of a stream is read for its usage also when the provider leaves out the
+  blank line after it.
+- A limit that could not count every request is marked as partial wherever it is shown.
+- At most 8 refusals of a wrong key wait for one address; any more are answered at once.
+- The master key, opened secrets and sign-in tokens are wiped from memory after use, and
+  core dumps are off.
+- The systemd unit lets torii reach the network and its own home, and little else. The
+  Kubernetes example has limits, a network policy and no token for the cluster's API: fit the
+  ports in the policy to your providers and database. An installed unit stays as it is
+  until you copy the new one.
 - The receipts of stored counts of refused requests and of attempts are deleted after a
   week. They were kept for 90 days, one or two for every minute with traffic.
 - A check of a project's limit copies only the waiting usage rows it asks about, where it
@@ -134,7 +165,8 @@
   seconds for it.
 - Deleting old usage no longer holds up requests on SQLite while another program has the
   database locked. It is tried again a minute later.
-- A gateway key in the path of a request is refused with 400, as one in the query is.
+- A gateway key in the path of a request is refused with 400, as one in the query is, and
+  both also when the key is written in percent code.
 - The headers of a request may take about 64 KB, on all ports. It was 400 KB, which a caller
   without a key could have torii keep on every connection.
 - Replies kept while their usage is read take at most half of `load.body_memory_mb`

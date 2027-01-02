@@ -519,11 +519,11 @@ install -d -m 755 /etc/torii
 
 # Versions are kept as /opt/torii/versions/<version>/torii. The links a and b
 # name the version each instance runs.
-install -d -m 755 /opt/torii/versions/0.2.0
-[ -e /opt/torii/versions/0.2.0/torii ] ||
-  install -m 755 target/release/torii /opt/torii/versions/0.2.0/torii
-[ -L /opt/torii/a ] || ln -s versions/0.2.0 /opt/torii/a
-[ -L /opt/torii/b ] || ln -s versions/0.2.0 /opt/torii/b
+install -d -m 755 /opt/torii/versions/0.3.0
+[ -e /opt/torii/versions/0.3.0/torii ] ||
+  install -m 755 target/release/torii /opt/torii/versions/0.3.0/torii
+[ -L /opt/torii/a ] || ln -s versions/0.3.0 /opt/torii/a
+[ -L /opt/torii/b ] || ln -s versions/0.3.0 /opt/torii/b
 install -m 755 deploy/systemd/replace.sh /opt/torii/replace.sh
 
 # The master key and the database address live in files, which only the torii
@@ -555,7 +555,7 @@ To install a new version, put it in its own directory under
 `/opt/torii/versions/` and run:
 
 ```sh
-/opt/torii/replace.sh 0.3.0
+/opt/torii/replace.sh 0.4.0
 ```
 
 `replace.sh <version>` replaces both instances, the second only after the
@@ -584,7 +584,7 @@ While the script runs, a second one gives up and changes nothing: the directory
 
 The script exits 0 when both instances run the new version, 1 when they do not,
 and 2 for wrong usage. On stdout it prints one line for each step, such as
-`a: ready on 0.3.0`; on stderr why it failed, or its usage.
+`a: ready on 0.4.0`; on stderr why it failed, or its usage.
 
 The unit lets torii, and a command of [`[alerts]`](#alerts), reach the network and
 its own home, and little else: no other files to write, no devices, no capabilities.
@@ -629,7 +629,7 @@ one that others can read. `.env` holds `TORII_A_IMAGE` and `TORII_B_IMAGE`, and
 nothing secret. From a checkout of this repository, on the Docker host:
 
 ```sh
-docker build -t torii:0.2.0 --build-arg TORII_COMMIT="$(git describe --always --abbrev=9 --exclude='*' --dirty=-modified)" .
+docker build -t torii:0.3.0 --build-arg TORII_COMMIT="$(git describe --always --abbrev=9 --exclude='*' --dirty=-modified)" .
 [ -e deploy/compose/.env ] || cp deploy/compose/example.env deploy/compose/.env
 
 # The master key and the database address live in files, which only the
@@ -638,7 +638,7 @@ docker build -t torii:0.2.0 --build-arg TORII_COMMIT="$(git describe --always --
 # A key that is there is kept: the database opens only with the key it was set
 # up with.
 [ -e deploy/compose/master.key ] || (umask 077
-  docker run --rm torii:0.2.0 master-key new > deploy/compose/master.key.new &&
+  docker run --rm torii:0.3.0 master-key new > deploy/compose/master.key.new &&
     mv deploy/compose/master.key.new deploy/compose/master.key ||
     rm -f deploy/compose/master.key.new)
 [ -e deploy/compose/database-url ] || (umask 077
@@ -654,11 +654,11 @@ docker compose up -d
 Point callers and the tools at the proxy's address, `http://127.0.0.1:8060`:
 they need no change beyond that (see [Pointing tools at it](#pointing-tools-at-it)).
 
-To replace both instances with a new image (here tagged `torii:0.3.0`), from the
+To replace both instances with a new image (here tagged `torii:0.4.0`), from the
 checkout:
 
 ```sh
-deploy/compose/replace.sh torii:0.3.0
+deploy/compose/replace.sh torii:0.4.0
 ```
 
 `replace.sh <image>` changes `TORII_A_IMAGE` or `TORII_B_IMAGE` in `.env` and
@@ -707,7 +707,7 @@ provider address it took when it arrived, and a pod sees only the secrets
 replaced through itself.
 
 To have the rollout carry the config instead, give each version of the config a
-ConfigMap of its own (`torii-0.3.0`, say), name it in the Deployment, and roll
+ConfigMap of its own (`torii-0.4.0`, say), name it in the Deployment, and roll
 the pods onto it: a new pod is made with the config its own ConfigMap holds, so
 a completed rollout is the confirmation that every pod has the new one. Waiting
 until every old pod has ended is the sure way to wait for the requests that
@@ -747,11 +747,11 @@ and have it replace any `X-Forwarded-For` the caller sent with the caller's
 address.
 
 Build and publish the image under a tag the cluster can pull, or with `kind`
-load it (`kind load docker-image torii:0.2.0`). From a checkout of this
+load it (`kind load docker-image torii:0.3.0`). From a checkout of this
 repository:
 
 ```sh
-docker build -t torii:0.2.0 --build-arg TORII_COMMIT="$(git describe --always --abbrev=9 --exclude='*' --dirty=-modified)" .
+docker build -t torii:0.3.0 --build-arg TORII_COMMIT="$(git describe --always --abbrev=9 --exclude='*' --dirty=-modified)" .
 
 # The master key and the database address live only in the Secret. Keep a copy
 # of the key: it is the one the database was set up with. Both are made in a
@@ -761,7 +761,7 @@ docker build -t torii:0.2.0 --build-arg TORII_COMMIT="$(git describe --always --
   set -e
   keys=$(mktemp -d)
   trap 'rm -rf "$keys"' EXIT
-  docker run --rm torii:0.2.0 master-key new > "$keys/master.key"
+  docker run --rm torii:0.3.0 master-key new > "$keys/master.key"
   printf '%s\n' 'postgres://torii:PASSWORD@db.example.test:5432/torii' \
     > "$keys/database-url"
   kubectl create secret generic torii \
