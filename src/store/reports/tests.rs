@@ -419,3 +419,5 @@ async fn a_history_sums_up_all_but_the_most_used_tags_and_models() {
         assert_eq!(all.len(), MOST_GROUPS as usize + 3);
     }
 }
+
+mod narrowed;

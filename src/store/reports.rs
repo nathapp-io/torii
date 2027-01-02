@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
 use super::ledger::millis;
-use super::{Backend, GroupBy, KeyUse, ReportRow, Step, StepRow, Store, StoreError};
+use super::{Backend, GroupBy, KeyUse, ReportOf, ReportRow, Step, StepRow, Store, StoreError};
 
 pub(super) const AT_ONCE: usize = 2;
 /// How many tags or models of a history have rows of their own. Callers choose
@@ -26,10 +26,24 @@ impl Store {
         by: GroupBy,
         since: SystemTime,
     ) -> Result<Vec<ReportRow>, StoreError> {
+        self.usage(by, None, since, ReportOf::default()).await
+    }
+
+    /// `report` of the requests that `of` asks for. With `then` there is a row
+    /// for each pair of groups that has a request, ordered by the name of the
+    /// first and then of the second.
+    pub async fn usage(
+        &self,
+        by: GroupBy,
+        then: Option<GroupBy>,
+        since: SystemTime,
+        of: ReportOf,
+    ) -> Result<Vec<ReportRow>, StoreError> {
         self.in_turn(move |backend| async move {
+            let since = millis(since);
             match &*backend {
-                Backend::Sqlite(db) => db.report(by, millis(since), None, None).await,
-                Backend::Postgres(db) => db.report(by, millis(since), None, None).await,
+                Backend::Sqlite(db) => db.report(by, then, since, of, None).await,
+                Backend::Postgres(db) => db.report(by, then, since, of, None).await,
             }
         })
         .await
@@ -49,9 +63,13 @@ impl Store {
     ) -> Result<Vec<StepRow>, StoreError> {
         let rows = self.in_turn(move |backend| async move {
             let since = millis(since);
+            let of = ReportOf {
+                project,
+                ..ReportOf::default()
+            };
             match &*backend {
-                Backend::Sqlite(db) => db.report(by, since, project, Some(step)).await,
-                Backend::Postgres(db) => db.report(by, since, project, Some(step)).await,
+                Backend::Sqlite(db) => db.report(by, None, since, of, Some(step)).await,
+                Backend::Postgres(db) => db.report(by, None, since, of, Some(step)).await,
             }
         });
         let rows = rows.await?.into_iter().map(|(start, row)| StepRow {

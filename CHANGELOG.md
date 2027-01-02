@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `torii usage` counts only what you ask for, with `--key`, `--project`, `--account`,
+  `--provider` and `--model`, and leaves out deleted keys with `--hide-deleted`. `--then`
+  adds a second grouping, such as each key's models, and `--csv` prints comma-separated
+  values.
 - Tokens that OpenAI's formats report as written to the cache (`cache_write_tokens`) are
   counted as such and cost the model's `cache_write` price. They were counted as plain
   input, which is cheaper for models that bill cache writes, such as GPT-5.6 and later.

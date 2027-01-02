@@ -6,6 +6,7 @@ mod alerts;
 mod ask;
 mod backup;
 mod config;
+mod csv;
 mod health;
 mod key;
 mod login;
