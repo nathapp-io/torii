@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 
 use crate::AppState;
-use crate::hourly::{Hourly, STORED_EVERY, hour_of, oldest};
+use crate::hourly::{Batch, Hourly, STORED_EVERY, hour_of, oldest};
 use crate::pool::Outcome;
 use crate::store::{AttemptRow, Store, StoreError};
 
@@ -135,24 +135,31 @@ impl Attempts {
     /// too old at `now`, as `prune` does.
     pub async fn store(&self, store: &Store, now: SystemTime) -> Result<(), StoreError> {
         self.counts
-            .store(|counts| async move {
-                let rows = counts
-                    .into_iter()
-                    .map(|((hour, (account_id, came, step)), count)| AttemptRow {
-                        hour,
-                        account_id,
-                        came: came.name().to_string(),
-                        step: i64::from(step.0),
-                        count: i64::try_from(count).unwrap_or(i64::MAX),
-                    });
-                store.add_attempts(rows.collect(), oldest(now)).await
-            })
+            .store(oldest(now), |batch| Self::add(store, batch))
+            .await
+    }
+
+    async fn add(store: &Store, batch: Batch<Of>) -> Result<(), StoreError> {
+        let rows = batch
+            .counts
+            .into_iter()
+            .map(|((hour, (account_id, came, step)), count)| AttemptRow {
+                hour,
+                account_id,
+                came: came.name().to_string(),
+                step: i64::from(step.0),
+                count: i64::try_from(count).unwrap_or(i64::MAX),
+            });
+        store
+            .add_attempts(batch.uid, rows.collect(), batch.oldest)
             .await
     }
 
     /// Lets go in the database of what is too old at `now`.
     pub async fn prune(&self, store: &Store, now: SystemTime) -> Result<(), StoreError> {
-        store.add_attempts(Vec::new(), oldest(now)).await
+        store
+            .add_attempts(String::new(), Vec::new(), oldest(now))
+            .await
     }
 
     /// The counts from the hour that `since` is in up to now.
@@ -162,7 +169,14 @@ impl Attempts {
         since: SystemTime,
     ) -> Result<Vec<Counted>, StoreError> {
         let from = hour_of(since);
-        let (stored, waiting) = self.counts.read(from, store.attempts_since(from)).await?;
+        let (stored, waiting) = self
+            .counts
+            .read(
+                from,
+                |batch| Self::add(store, batch),
+                store.attempts_since(from),
+            )
+            .await?;
         let mut sums: BTreeMap<Of, u64> = BTreeMap::new();
         for row in stored {
             // A newer version may know more.

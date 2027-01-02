@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::AppState;
-use crate::hourly::{Hourly, STORED_EVERY, hour_of, oldest};
+use crate::hourly::{Batch, Hourly, STORED_EVERY, hour_of, oldest};
 use crate::store::{RefusalRow, Store, StoreError};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -105,17 +105,22 @@ impl Refusals {
     /// next time.
     pub async fn store(&self, store: &Store, now: SystemTime) -> Result<(), StoreError> {
         self.counts
-            .store(|counts| async move {
-                let rows = counts
-                    .into_iter()
-                    .map(|((hour, (key_id, reason)), count)| RefusalRow {
-                        hour,
-                        key_id,
-                        reason: reason.name().to_string(),
-                        count: i64::try_from(count).unwrap_or(i64::MAX),
-                    });
-                store.add_refusals(rows.collect(), oldest(now)).await
-            })
+            .store(oldest(now), |batch| Self::add(store, batch))
+            .await
+    }
+
+    async fn add(store: &Store, batch: Batch<Of>) -> Result<(), StoreError> {
+        let rows = batch
+            .counts
+            .into_iter()
+            .map(|((hour, (key_id, reason)), count)| RefusalRow {
+                hour,
+                key_id,
+                reason: reason.name().to_string(),
+                count: i64::try_from(count).unwrap_or(i64::MAX),
+            });
+        store
+            .add_refusals(batch.uid, rows.collect(), batch.oldest)
             .await
     }
 
@@ -133,7 +138,14 @@ impl Refusals {
         since: SystemTime,
     ) -> Result<Vec<Refused>, StoreError> {
         let from = hour_of(since);
-        let (stored, waiting) = self.counts.read(from, store.refusals_since(from)).await?;
+        let (stored, waiting) = self
+            .counts
+            .read(
+                from,
+                |batch| Self::add(store, batch),
+                store.refusals_since(from),
+            )
+            .await?;
         let mut counts: BTreeMap<(i64, Of), u64> = BTreeMap::new();
         for row in stored {
             // A newer version may have more reasons.

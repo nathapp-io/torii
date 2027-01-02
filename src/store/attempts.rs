@@ -26,12 +26,13 @@ impl Store {
     /// `oldest`.
     pub(crate) async fn add_attempts(
         &self,
+        uid: String,
         rows: Vec<AttemptRow>,
         oldest: i64,
     ) -> Result<(), StoreError> {
         match &*self.backend {
-            Backend::Sqlite(db) => db.add_attempts(rows, oldest).await,
-            Backend::Postgres(db) => db.add_attempts(rows, oldest).await,
+            Backend::Sqlite(db) => db.add_attempts(uid, rows, oldest).await,
+            Backend::Postgres(db) => db.add_attempts(uid, rows, oldest).await,
         }
     }
 
