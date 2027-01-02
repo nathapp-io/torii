@@ -27,11 +27,13 @@ const MONTH: u64 = 30 * DAY;
 /// One limit of an account, as the provider last told.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limit {
-    /// By its length: `5h`, `week`, `month` or such as `3d`.
+    /// By its length: `5h`, `week`, `month` or such as `3d`; `total` for one that
+    /// never resets.
     pub name: String,
     /// How much is used, from 0 to 100.
     pub percent: f64,
-    pub resets: SystemTime,
+    /// `None` when it never does.
+    pub resets: Option<SystemTime>,
     pub seen: SystemTime,
 }
 
@@ -41,8 +43,9 @@ pub struct QuotaInfo {
     pub limit: String,
     /// Rounded down, so that only a spent one reads as full.
     pub percent: u8,
-    /// These in RFC 3339.
-    pub resets: String,
+    /// These in RFC 3339. Left out when it never resets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<String>,
     pub seen: String,
 }
 
@@ -51,7 +54,7 @@ impl From<Limit> for QuotaInfo {
         QuotaInfo {
             limit: limit.name,
             percent: limit.percent.floor() as u8,
-            resets: rfc3339(limit.resets),
+            resets: limit.resets.map(rfc3339),
             seen: rfc3339(limit.seen),
         }
     }
@@ -64,15 +67,75 @@ pub(crate) fn words(quota: &[QuotaInfo], now: &str) -> String {
         return "-".to_string();
     }
     let each = quota.iter().map(|one| {
-        let resets = short(&one.resets, now);
-        format!("{} {}% ({resets})", one.limit, one.percent)
+        let used = format!("{} {}%", one.limit, one.percent);
+        match &one.resets {
+            Some(resets) => format!("{used} ({})", short(resets, now)),
+            None => used,
+        }
     });
     each.collect::<Vec<_>>().join(", ")
 }
 
+/// Reads what `quota_path` answers, as opencode or as OpenRouter writes it;
+/// `None` when it is neither. Empty when the account has no limits.
+pub(crate) fn answer(body: &[u8], now: SystemTime) -> Option<Vec<Limit>> {
+    let opencode = opencode(body, now).filter(|limits| !limits.is_empty());
+    opencode.or_else(|| openrouter(body, now))
+}
+
+/// Reads the budgets that OpenRouter lists for a key, its own limit among them,
+/// shortest first. Of several that reset together, the fullest counts, as it is
+/// the first to refuse. `None` when it is not that, or when one makes no sense:
+/// it may be the fullest.
+fn openrouter(body: &[u8], now: SystemTime) -> Option<Vec<Limit>> {
+    #[derive(Deserialize)]
+    struct Reply {
+        data: Data,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        budgets: Vec<Budget>,
+    }
+    #[derive(Deserialize)]
+    struct Budget {
+        limit_usd: f64,
+        spend_usd: f64,
+        reset_interval: Option<String>,
+        resets_at: Option<String>,
+    }
+    const NAMES: [&str; 4] = ["day", "week", "month", "total"];
+    let Reply { data } = serde_json::from_slice(body).ok()?;
+    let mut fullest: [Option<Limit>; 4] = [const { None }; 4];
+    for budget in data.budgets {
+        let at = match budget.reset_interval.as_deref() {
+            Some("daily") => 0,
+            Some("weekly") => 1,
+            Some("monthly") => 2,
+            None => 3,
+            Some(_) => return None,
+        };
+        let resets = match at {
+            3 => None,
+            _ => Some(parse_rfc3339(budget.resets_at.as_deref()?)?),
+        };
+        // One of nothing is spent from the start.
+        let percent = match budget.limit_usd {
+            0.0 => 100.0,
+            limit if limit > 0.0 => (budget.spend_usd / limit * 100.0).max(0.0),
+            _ => return None,
+        };
+        let limit = checked(NAMES[at].to_string(), percent, resets, now)?;
+        let known = &mut fullest[at];
+        if known.as_ref().is_none_or(|one| one.percent < limit.percent) {
+            *known = Some(limit);
+        }
+    }
+    Some(fullest.into_iter().flatten().collect())
+}
+
 /// Reads what opencode answers for its usage; `None` when it is not that. A
 /// limit that makes no sense is left out.
-pub(crate) fn opencode(body: &[u8], now: SystemTime) -> Option<Vec<Limit>> {
+fn opencode(body: &[u8], now: SystemTime) -> Option<Vec<Limit>> {
     #[derive(Deserialize)]
     struct Reply {
         usage: serde_json::Map<String, serde_json::Value>,
@@ -111,13 +174,23 @@ pub(crate) fn codex(headers: &HeaderMap, now: SystemTime) -> Vec<Limit> {
 }
 
 fn limit(percent: f64, minutes: u64, resets: SystemTime, now: SystemTime) -> Option<Limit> {
+    checked(name(minutes)?, percent, Some(resets), now)
+}
+
+fn checked(
+    name: String,
+    percent: f64,
+    resets: Option<SystemTime>,
+    now: SystemTime,
+) -> Option<Limit> {
     // A time that cannot be written as a date is none.
     let latest = now.checked_add(Duration::from_secs(400 * DAY * 60))?;
-    if !(percent >= 0.0 && percent.is_finite()) || resets <= now || resets > latest {
+    let is_time = resets.is_none_or(|resets| resets > now && resets <= latest);
+    if !(percent >= 0.0 && percent.is_finite()) || !is_time {
         return None;
     }
     Some(Limit {
-        name: name(minutes)?,
+        name,
         percent: percent.min(100.0),
         resets,
         seen: now,

@@ -16,7 +16,7 @@ fn say(told: &Told, id: i64, percent: f64, rest: Duration) {
     let limit = Limit {
         name: "week".to_string(),
         percent,
-        resets: now + rest,
+        resets: Some(now + rest),
         seen: now,
     };
     let pool = &told.gateway.pool;
@@ -69,6 +69,33 @@ async fn a_new_period_is_told_although_the_last_one_was_full_a_moment_before() {
 
     assert_eq!(told.over(1).await.len(), 1);
     assert!(told.over(150).await.is_empty(), "it is told once");
+}
+
+#[tokio::test]
+async fn one_that_never_resets_is_told_again_only_after_it_was_raised() {
+    let mut told = Told::new().await;
+    told.gateway.account("prov", "main", "sk-marker").await;
+    let source = told.gateway.state.config.providers["prov"].quota_source();
+    let say = |told: &Told, percent| {
+        let limit = Limit {
+            name: "total".to_string(),
+            percent,
+            resets: None,
+            seen: told.gateway.clock.now(),
+        };
+        let pool = &told.gateway.pool;
+        pool.note_quota(pool.taken(1), source, vec![limit]);
+    };
+
+    say(&told, 82.0);
+    let text = "Account main of prov has used 82% of its total limit. It never resets.";
+    assert_eq!(told.texts().await, [text]);
+    say(&told, 95.0);
+    assert!(told.over(90).await.is_empty());
+    say(&told, 40.0);
+    assert!(told.over(1).await.is_empty());
+    say(&told, 81.0);
+    assert_eq!(told.over(1).await.len(), 1);
 }
 
 /// The weeks of two subscriptions may end at the same moment.

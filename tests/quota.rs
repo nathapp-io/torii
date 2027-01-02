@@ -184,3 +184,26 @@ async fn a_rest_and_its_end_leave_the_numbers() {
         assert_eq!(percent(&gateway, 0).await, [30]);
     }
 }
+
+/// As a key's spending limit is taken off.
+#[tokio::test]
+async fn an_account_that_has_no_limits_any_more_shows_none() {
+    let (upstream, gateway) = setup(&["one"]).await;
+    let key = |budgets: &str| {
+        let body = format!("{{\"data\":{{\"budgets\":[{budgets}]}}}}");
+        Canned::new(200, &[], vec![body.into_bytes()])
+    };
+    let budget = r#"{"limit_usd":20,"spend_usd":5,"reset_interval":null,"resets_at":null}"#;
+    upstream.enqueue(key(budget));
+    upstream.enqueue(key(""));
+    let mut asking = Asking::default();
+
+    asking.round(&gateway.state).await;
+    let quota = listed(&gateway).await[0]["quota"].clone();
+    asking.round(&gateway.state).await;
+
+    let seen = "2027-01-15T08:00:00Z";
+    let expected = serde_json::json!([{"limit": "total", "percent": 25, "seen": seen}]);
+    assert_eq!(quota, expected);
+    assert!(percent(&gateway, 0).await.is_empty());
+}

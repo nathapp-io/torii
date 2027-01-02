@@ -144,13 +144,13 @@ fn quotas(state: &AppState, one: &AccountInfo, now: &str) -> Vec<Problem> {
     let near = near.filter(|limit| one.enabled && limit.percent >= percent);
     near.filter_map(|limit| {
         let period = state.pool.quota_period(one.id, &limit.limit)?;
+        let resets = match &limit.resets {
+            Some(resets) => format!("It resets {}", brief(resets, now)),
+            None => "It never resets".to_string(),
+        };
         let text = format!(
-            "Account {} of {} has used {}% of its {} limit. It resets {}.",
-            one.name,
-            one.provider,
-            limit.percent,
-            limit.limit,
-            brief(&limit.resets, now)
+            "Account {} of {} has used {}% of its {} limit. {}.",
+            one.name, one.provider, limit.percent, limit.limit, resets
         );
         let alert = Alert::new("quota_near", text).of_provider(&one.provider);
         Some(Problem {
@@ -158,7 +158,7 @@ fn quotas(state: &AppState, one: &AccountInfo, now: &str) -> Vec<Problem> {
             id: format!("quota:{}:{}:{period:?}", one.id, limit.limit),
             after: Duration::ZERO,
             quiet: false,
-            until: parse_rfc3339(&limit.resets),
+            until: limit.resets.as_deref().and_then(parse_rfc3339),
             form: "",
             alert: Alert {
                 account: Some(one.name.clone()),

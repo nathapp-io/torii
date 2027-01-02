@@ -162,14 +162,23 @@ async fn an_accounts_own_limits_are_shown_where_they_are_known() {
     let limit = |name: &str, percent, hours: u64| torii::quota::Limit {
         name: name.to_string(),
         percent,
-        resets: now + Duration::from_secs(hours * 3600),
+        resets: Some(now + Duration::from_secs(hours * 3600)),
         seen: now,
     };
     let limits = vec![limit("5h", 30.0, 5), limit("week", 82.0, 64)];
+    let total = torii::quota::Limit {
+        resets: None,
+        ..limit("total", 10.0, 0)
+    };
     let source = gateway.state.config.providers["prov"].quota_source();
     gateway
         .pool
         .note_quota(gateway.pool.taken(1), source, limits);
+
+    let source = gateway.state.config.providers["spare"].quota_source();
+    gateway
+        .pool
+        .note_quota(gateway.pool.taken(3), source, vec![total]);
 
     let body = browser.page("accounts").await;
 
@@ -180,7 +189,7 @@ async fn an_accounts_own_limits_are_shown_where_they_are_known() {
     assert_eq!(shown, expected.replace(" ,", ","));
     assert!(body.contains("data-utc=\"2027-01-15T13:00:00Z\">resets 13:00 UTC</span>"));
     assert_eq!(row_of(&body, "quiet"), "quiet #2 Ready - 0 0");
-    assert_eq!(row_of(&body, "other"), "other #3 Ready 0 0");
+    assert_eq!(row_of(&body, "other"), "other #3 Ready total 10% 0 0");
 
     gateway.clock.advance(Duration::from_secs(14 * 60));
     let body = browser.page("accounts").await;
