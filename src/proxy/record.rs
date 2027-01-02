@@ -24,8 +24,9 @@ const TAG_MAX_CHARS: usize = 64;
 const MODEL_MAX_CHARS: usize = 128;
 const PROVIDER_ID_MAX_CHARS: usize = 128;
 /// Where a provider names the request, the first that can be kept: a torii behind
-/// this one, then OpenAI and many others, then Anthropic.
-const PROVIDER_ID_HEADERS: [&str; 3] = [REQUEST_ID_HEADER, "x-request-id", "request-id"];
+/// this one, then OpenAI and many others, then Anthropic, then Cloudflare for a
+/// provider behind it that gives no id.
+const PROVIDER_ID_HEADERS: [&str; 4] = [REQUEST_ID_HEADER, "x-request-id", "request-id", "cf-ray"];
 
 /// The one log line of a request, written when it is dropped, so also when the
 /// caller goes away. It holds nothing of the request's path, query, headers or

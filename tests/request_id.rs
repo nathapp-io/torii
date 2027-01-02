@@ -125,6 +125,22 @@ async fn a_request_that_torii_refuses_has_an_id_too() {
     assert!(stdout.contains("only in its log"), "{stdout}");
 }
 
+/// Cloudflare's id, for a provider behind it that gives none of its own.
+#[tokio::test]
+async fn cloudflares_id_is_kept_where_the_provider_gives_none() {
+    let (upstream, gateway, key) = setup().await;
+    let both = [("cf-ray", "ray-1"), ("x-request-id", "up-1")];
+    upstream.enqueue(Canned::new(200, &both[..1], vec![]));
+    upstream.enqueue(Canned::new(200, &both, vec![]));
+
+    for expected in ["ray-1", "up-1"] {
+        let (_, headers) = call(&gateway, "/p/prov/messages", &key, &[]).await;
+        let found = stored(&gateway, &id(&headers)).await;
+        assert_eq!(found["provider_request_id"], expected);
+        assert_eq!(headers["cf-ray"], "ray-1");
+    }
+}
+
 /// No account answered, but the request was sent.
 #[tokio::test]
 async fn a_request_that_got_no_reply_is_found_by_its_id() {

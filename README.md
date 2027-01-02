@@ -1991,7 +1991,8 @@ torii requests --id 3f0c9a4e5b7d41c28a6e0d9f1b2c3d4e
 ```
 
 `PROVIDER_ID` is what the provider calls the same request, to give to its support. torii
-reads it from the reply's `x-request-id` or `request-id`, keeps the first 128 characters,
+reads it from the reply's `x-request-id` or `request-id`, or else Cloudflare's `cf-ray`,
+which opencode's replies have. It keeps the first 128 characters,
 and passes the header on as it came. A `-` means that there was no reply, or none of these
 in it that torii could keep, or that the request is from before torii kept them. With
 `--json` the two are `id` and `provider_request_id`, also in the list without `--id`.
