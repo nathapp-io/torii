@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2027-01-02
 
 - The receipts of stored counts of refused requests and of attempts are deleted after a
   week. They were kept for 90 days, one or two for every minute with traffic.

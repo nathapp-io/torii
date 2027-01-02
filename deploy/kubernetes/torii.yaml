@@ -80,7 +80,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: torii
-          image: torii:0.2.0
+          image: torii:0.3.0
           # The image is one the operator built and loaded, not one to pull.
           imagePullPolicy: IfNotPresent
           ports:
