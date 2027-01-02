@@ -92,7 +92,7 @@ idle_timeout_secs = 120
 
 # Optional prices per model, in USD per million tokens. A model without a price
 # has unknown cost, unless the reply says what was billed, as OpenRouter's do.
-# cache_read and cache_write default to 0.
+# cache_read defaults to 0, and cache_write to the input price.
 [providers.openrouter.prices."z-ai/glm"]
 input = 0.5
 output = 2.0

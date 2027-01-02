@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Tokens that OpenAI's formats report as written to the cache (`cache_write_tokens`) are
+  counted as such and cost the model's `cache_write` price. They were counted as plain
+  input, which is cheaper for models that bill cache writes, such as GPT-5.6 and later.
+- A model without a `cache_write` price now has them cost what its input does, in every
+  format. They cost nothing before, so a cost limit may be reached sooner where a provider
+  reports cache writes. `cache_write = 0.0` keeps them free.
+- A conversation of Claude Code stays on one account, by its header
+  `x-claude-code-session-id`. Codex CLI's `session-id` is read as well, so its subagents
+  keep to the account of the session they belong to.
+
 ## 0.3.0 - 2027-01-02
 
 Before you upgrade: copy the database and the config. Version 0.2.0 does not start with
