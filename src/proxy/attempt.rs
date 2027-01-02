@@ -7,12 +7,12 @@ use axum::http::header::{self, HeaderMap, HeaderValue};
 use reqwest::RequestBuilder;
 use url::Url;
 
-use super::Refusal;
 use super::body::{RequestBody, Streamed, unreadable};
 use super::forward::filter_request_headers;
 use super::resend::{Sends, Unsettled};
 use super::stream::IdleTimeout;
 use super::unauthorized::{self, Call, Retry};
+use super::{Refusal, forbid_retry};
 use crate::AppState;
 use crate::attempts::{Attempt, Came};
 use crate::auth::{CHATGPT_ACCOUNT_ID, KeyHeader, apply_chatgpt, apply_credential};
@@ -385,6 +385,7 @@ pub(super) async fn run(
                                 continue;
                             }
                         } else if outbound.may_bill {
+                            maybe_done = true;
                             break 'accounts;
                         }
                         break;
@@ -446,7 +447,13 @@ pub(super) async fn run(
     }
 
     match last {
-        Some(found) => Ok(found),
+        Some((mut reply, id)) => {
+            // It is of an earlier try, and a later one may have been done.
+            if maybe_done {
+                forbid_retry(reply.headers_mut());
+            }
+            Ok((reply, id))
+        }
         None if maybe_done => {
             let message = "the provider did not answer; it may have done the work, so the request \
                            was not sent again";

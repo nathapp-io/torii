@@ -52,8 +52,6 @@ pub use slowdown::Slowdown;
 use stream::{Finished, tee_body};
 
 const TAG_HEADER: &str = "x-torii-tag";
-/// With `false` the SDKs of OpenAI and Anthropic do not send a request again.
-const SHOULD_RETRY_HEADER: &str = "x-should-retry";
 const KEY_MARKER: &str = "torii_";
 /// Compared exactly: method names are case-sensitive.
 pub(crate) const FORWARDED_METHODS: [Method; 7] = [
@@ -78,6 +76,12 @@ pub struct RequestMeta {
     pub account_id: Option<i64>,
     /// Whether the request's method and path allow a provider to bill for it.
     pub may_bill: bool,
+}
+
+/// Has the caller not send the request again, as a provider may have done the
+/// work already. The SDKs of OpenAI and Anthropic keep to it.
+fn forbid_retry(headers: &mut HeaderMap) {
+    headers.insert("x-should-retry", HeaderValue::from_static("false"));
 }
 
 /// Why the gateway answers a request itself. The message goes to the caller.
@@ -108,8 +112,7 @@ impl Refusal {
     fn response(&self, wire: Wire) -> Response {
         let mut response = gateway_error(wire, self.kind, self.message);
         if self.maybe_done {
-            let headers = response.headers_mut();
-            headers.insert(SHOULD_RETRY_HEADER, HeaderValue::from_static("false"));
+            forbid_retry(response.headers_mut());
         }
         response
     }
