@@ -7,11 +7,17 @@ use super::*;
 use crate::clock::ManualClock;
 use crate::testdb::TestDb;
 
+mod choice;
 mod doubt;
 mod rests;
 mod sessions;
 
 const RETRY_NONE: Outcome = Outcome::Quota { retry_after: None };
+/// The order set, with no numbers known.
+const PLAIN: Choice = Choice {
+    source: 0,
+    emptiest: false,
+};
 
 fn seconds(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -65,7 +71,7 @@ impl Fixture {
     }
 
     async fn names(&self) -> Vec<String> {
-        let candidates = self.pool.candidates("prov", None).await.unwrap();
+        let candidates = self.pool.candidates("prov", PLAIN, None).await.unwrap();
         candidates.into_iter().map(|account| account.name).collect()
     }
 }
@@ -316,7 +322,13 @@ async fn candidates_put_resting_accounts_last_and_leave_out_disabled_ones() {
         .await
         .unwrap();
     assert!(f.names().await.is_empty());
-    assert!(f.pool.candidates("absent", None).await.unwrap().is_empty());
+    assert!(
+        f.pool
+            .candidates("absent", PLAIN, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

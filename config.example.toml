@@ -75,6 +75,9 @@ base_url = "https://example.test/zen/go/v1"
 # quota_path = "v1/usage"    # where opencode Go or OpenRouter says how full an
 #                            # account's limits are, below base_url; not asked
 #                            # when unset
+# prefer = "emptiest"        # new conversations go to the account whose limits
+#                            # are the least used; needs quota_path or a ChatGPT
+#                            # sign-in; "order" (the first account) when unset
 # idle_timeout_secs = 600    # cut a reply that stays silent this long
 # allow_insecure_http = false  # http is otherwise for loopback hosts only
 # Unset by default. When set, torii overwrites the caller's user-agent with it

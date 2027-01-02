@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- An account with a limit of its own at 100% is tried after all others until that limit resets,
+  where torii knows how full it is. It is listed as `full`, with the reset and the limit, and a
+  conversation on it moves to another account. No request is refused for it.
+- `prefer = "emptiest"` for a provider has new conversations go to the account whose limits are
+  the least used, so that the accounts fill evenly; torii changes account only for a difference
+  of 10 points. The default, `order`, is the first account as before. An older version does not
+  start with `prefer` in the config.
 - `torii usage` counts only what you ask for, with `--key`, `--project`, `--account`,
   `--provider` and `--model`, and leaves out deleted keys with `--hide-deleted`. `--then`
   adds a second grouping, such as each key's models, and `--csv` prints comma-separated

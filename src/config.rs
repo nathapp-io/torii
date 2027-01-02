@@ -10,6 +10,7 @@ use axum::http::HeaderValue;
 use serde::Deserialize;
 use url::{Host, Url};
 
+use crate::pool::Choice;
 use crate::wire::Wire;
 
 mod alerts;
@@ -20,6 +21,7 @@ mod ledger;
 mod load;
 mod metrics;
 mod paths;
+mod prefer;
 mod price;
 mod proxies;
 mod stop;
@@ -112,6 +114,9 @@ pub struct ProviderConfig {
     /// Where opencode says how full the limits of an account are, below
     /// `base_url`.
     pub quota_path: Option<String>,
+    /// Whether a request that is bound to no account goes to the emptiest one,
+    /// and not to the first in the order set.
+    pub emptiest_first: bool,
     /// Not from the file: a provider torii has without being told.
     pub built_in: bool,
 }
@@ -164,6 +169,7 @@ struct RawProvider {
     test_path: Option<String>,
     disable_revoked: Option<bool>,
     quota_path: Option<String>,
+    prefer: Option<String>,
 }
 
 impl Config {
@@ -216,6 +222,14 @@ impl ProviderConfig {
         let mut hasher = DefaultHasher::new();
         (&self.base_url, &self.auth, &self.quota_path).hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// How the pool chooses among the accounts.
+    pub fn choice(&self) -> Choice {
+        Choice {
+            source: self.quota_source(),
+            emptiest: self.emptiest_first,
+        }
     }
 }
 
@@ -347,6 +361,8 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         .map_err(|why| invalid("disable_revoked", why))?;
     let quota_path =
         test_path::quota(raw.quota_path, &auth).map_err(|why| invalid("quota_path", why))?;
+    let emptiest_first = prefer::emptiest(raw.prefer.as_deref(), &auth, quota_path.as_deref())
+        .map_err(|why| invalid("prefer", why))?;
     Ok(ProviderConfig {
         id,
         base_url,
@@ -359,6 +375,7 @@ fn provider(id: String, raw: RawProvider) -> Result<ProviderConfig, ConfigError>
         test_path,
         disable_revoked,
         quota_path,
+        emptiest_first,
         built_in: false,
     })
 }

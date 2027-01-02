@@ -1,5 +1,6 @@
 //! How full a provider says an account's own limits are, such as those of a
-//! subscription. It is shown and told, and nothing else goes by it.
+//! subscription. It is shown and told, and the order in which the accounts are
+//! tried goes by it; no request is refused or held up for it.
 
 mod ask;
 

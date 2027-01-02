@@ -12,7 +12,7 @@ use super::{
 };
 use crate::AppState;
 use crate::calendar;
-use crate::config::AuthStyle;
+use crate::config::{AuthStyle, ProviderConfig};
 use crate::pool::CoolingReason;
 use crate::proxy::fits;
 use crate::sealer::Owner;
@@ -136,6 +136,10 @@ fn check_secret(secret: &str) -> Result<(), ApiError> {
 /// `disabled`: there is nothing to open, and no request can use it.
 pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountInfo, StoreError> {
     let opens = state.secret_opens(&account).await?;
+    // Not what was said of an account whose provider has since changed.
+    let provider = state.config.providers.get(&account.provider);
+    let source = provider.map(ProviderConfig::quota_source);
+    let full = source.and_then(|source| state.pool.full(account.id, source));
     let (kind, until, reason) = if opens.is_none() {
         let reason = account.disabled_reason.unwrap_or_else(|| NO_SECRET.into());
         ("disabled", None, Some(reason))
@@ -155,12 +159,14 @@ pub(super) async fn info(state: &AppState, account: Account) -> Result<AccountIn
     } else if let Some(until) = state.pool.cooling_until(account.id) {
         let reason = state.pool.cooling_reason(account.id).map(reason_name);
         ("cooling", Some(rfc3339(until)), reason.map(String::from))
+    } else if let Some(full) = full {
+        // Tried after all others until then; see `Pool::candidates`.
+        let reason = format!("{} limit", full.limit);
+        ("full", full.resets.map(rfc3339), Some(reason))
     } else {
         ("active", None, None)
     };
-    // Not what was said of an account whose provider has since changed.
-    let provider = state.config.providers.get(&account.provider);
-    let quota = provider.map(|provider| state.pool.quota(account.id, provider.quota_source()));
+    let quota = source.map(|source| state.pool.quota(account.id, source));
     Ok(AccountInfo {
         id: account.id,
         provider: account.provider,

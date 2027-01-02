@@ -301,7 +301,8 @@ pub(super) async fn run(
         Some(session) => state.pool.bound(provider, session).await,
         None => None,
     };
-    'accounts: for account in state.pool.candidates(provider, bound).await? {
+    let choice = outbound.provider.choice();
+    'accounts: for account in state.pool.candidates(provider, choice, bound).await? {
         if body.is_spent() {
             break;
         }

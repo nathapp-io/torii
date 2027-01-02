@@ -3,14 +3,28 @@
 
 use std::time::{Duration, SystemTime};
 
-use super::{Pool, Taken};
+use std::collections::HashMap;
+
+use super::{Pool, Standing, Taken};
 use crate::quota::Limit;
+use crate::store::Account;
 
 /// How far the reset of one and the same period may move: a provider counts it
 /// anew for each reply.
 const SLACK: Duration = Duration::from_secs(10 * 60);
 /// How many limits an account may have; none has more than a few.
 const MOST: usize = 16;
+/// From how many points of a hundred on a limit is spent.
+const SPENT: f64 = 100.0;
+
+/// A limit of an account that is spent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Full {
+    /// As `Limit::name`.
+    pub limit: String,
+    /// `None` when it never does.
+    pub resets: Option<SystemTime>,
+}
 
 /// What is known of one account.
 #[derive(Default)]
@@ -68,6 +82,31 @@ impl Quota {
         }
         self.limits = limits;
     }
+
+    /// What `source` said, without the limits that have begun anew since: how
+    /// full those are is not known.
+    fn current(&self, source: u64, now: SystemTime) -> impl Iterator<Item = &Limit> {
+        let told = (self.source == source).then_some(&self.limits);
+        let limits = told.into_iter().flatten();
+        limits.filter(move |one| one.resets.is_none_or(|resets| resets > now))
+    }
+
+    /// The spent limit that lasts longest, if one is spent.
+    fn full(&self, source: u64, now: SystemTime) -> Option<Full> {
+        let spent = self.current(source, now);
+        let spent = spent.filter(|one| one.percent >= SPENT);
+        let last = spent.max_by_key(|one| (one.resets.is_none(), one.resets))?;
+        Some(Full {
+            limit: last.name.clone(),
+            resets: last.resets,
+        })
+    }
+
+    /// How much of the fullest limit is used; `None` when none is known.
+    fn used(&self, source: u64, now: SystemTime) -> Option<f64> {
+        let percents = self.current(source, now).map(|one| one.percent);
+        percents.reduce(f64::max)
+    }
 }
 
 impl Pool {
@@ -82,16 +121,45 @@ impl Pool {
         }
     }
 
-    /// What `source` said, without the limits that have begun anew since: how
-    /// full those are is not known.
+    /// What `source` said of the limits that have not begun anew.
     pub fn quota(&self, account_id: i64, source: u64) -> Vec<Limit> {
         let now = self.clock.now();
         let cooling = self.cooling();
         let quota = cooling.get(&account_id).map(|state| &state.quota);
-        let limits = quota.filter(|quota| quota.source == source);
-        let limits = limits.into_iter().flat_map(|quota| &quota.limits);
-        let current = limits.filter(|one| one.resets.is_none_or(|resets| resets > now));
+        let current = quota
+            .into_iter()
+            .flat_map(|quota| quota.current(source, now));
         current.cloned().collect()
+    }
+
+    /// The limit that `source` said is spent, if one is. Such an account is
+    /// tried after all others until the limit resets or a newer number says
+    /// otherwise.
+    pub fn full(&self, account_id: i64, source: u64) -> Option<Full> {
+        let now = self.clock.now();
+        let cooling = self.cooling();
+        cooling.get(&account_id)?.quota.full(source, now)
+    }
+
+    /// What is held against each of the accounts now.
+    pub(super) fn standings(&self, accounts: &[Account], source: u64) -> HashMap<i64, Standing> {
+        let now = self.clock.now();
+        let cooling = self.cooling();
+        let standing = |account: &Account| {
+            let state = cooling.get(&account.id);
+            let quota = state.map(|state| &state.quota);
+            Standing {
+                cooling: state.and_then(|state| state.until.filter(|_| state.is_cooling(now))),
+                full: quota
+                    .and_then(|quota| quota.full(source, now))
+                    .map(|full| full.resets),
+                used: quota.and_then(|quota| quota.used(source, now)),
+            }
+        };
+        let each = accounts
+            .iter()
+            .map(|account| (account.id, standing(account)));
+        each.collect()
     }
 
     /// The period that the limit of this name is in.

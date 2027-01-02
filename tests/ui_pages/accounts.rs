@@ -198,3 +198,46 @@ async fn an_accounts_own_limits_are_shown_where_they_are_known() {
     let body = browser.page("accounts").await;
     assert!(row_of(&body, "full").contains("as of 08:00 UTC"), "{body}");
 }
+
+#[tokio::test]
+async fn a_full_account_says_until_when_and_of_which_limit() {
+    let browser = Browser::open().await;
+    let gateway = &browser.ui.gateway;
+    gateway.account("prov", "spent", "secret").await;
+    gateway.account("prov", "spare", "secret").await;
+    let spent = gateway.store.list_accounts(None).await.unwrap()[0].id;
+    let source = gateway.state.config.providers["prov"].quota_source();
+    // The clock is at 08:00 UTC.
+    let now = gateway.clock.now();
+    let limit = |name: &str, resets: Option<u64>| torii::quota::Limit {
+        name: name.to_string(),
+        percent: 100.0,
+        resets: resets.map(|secs| now + Duration::from_secs(secs)),
+        seen: now,
+    };
+    let taken = gateway.pool.taken(spent);
+    gateway
+        .pool
+        .note_quota(taken, source, vec![limit("week", Some(7200))]);
+
+    let body = browser.page("accounts").await;
+    gateway
+        .pool
+        .note_quota(taken, source, vec![limit("total", None)]);
+    let never = browser.page("accounts").await;
+
+    let row = row_of(&body, "spent");
+    assert!(
+        row.starts_with("spent #1 Full until 10:00 UTC, week limit"),
+        "{row}"
+    );
+    assert!(
+        row_of(&never, "spent").starts_with("spent #1 Full, total limit"),
+        "{never}"
+    );
+    assert!(row_of(&body, "spare").starts_with("spare #2 Ready"));
+    // Enabling it forgets the number, as for an account with more quota bought.
+    assert!(body.contains("accounts/1/enable"), "{body}");
+    assert!(body.contains("Enable forgets how full an account is"));
+    assert!(!body.contains("accounts/2/enable"), "{body}");
+}

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use torii::clock::Clock;
 use torii::pool::Outcome;
 use torii::sealer::Owner;
 use torii::store::AccountKind;
@@ -255,4 +256,42 @@ async fn a_sign_in_whose_refresh_never_ended_is_told() {
     assert!(said[0].contains("torii account login"), "{said:?}");
     store.release_refresh(id, "gone").await.unwrap();
     assert_eq!(told.over(1).await, ["Provider codex works again."]);
+}
+
+#[tokio::test]
+async fn a_full_account_is_no_problem_until_its_requests_fail() {
+    let mut told = Told::new().await;
+    told.gateway.account("prov", "one", "sk-one").await;
+    told.gateway.account("prov", "two", "sk-two").await;
+    told.serve(1);
+    told.serve(2);
+    let pool = told.gateway.pool.clone();
+    let source = told.gateway.state.config.providers["prov"].quota_source();
+    let now = told.gateway.clock.now();
+    let full = torii::quota::Limit {
+        name: "week".to_string(),
+        percent: 100.0,
+        resets: Some(now + 4 * HOUR),
+        seen: now,
+    };
+    // Each is told of once, for its limit. Neither for not working: it is only
+    // tried last, and may still answer.
+    pool.note_quota(pool.taken(1), source, vec![full.clone()]);
+    pool.note_quota(pool.taken(2), source, vec![full]);
+    let said = told.over(30).await;
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said.iter()
+            .all(|text| text.contains("100% of its week limit")),
+        "{said:?}"
+    );
+
+    // Refused for its quota, it rests, and that is told as ever.
+    told.rest(1, HOUR);
+    told.rest(2, HOUR);
+    let said = told.over(3).await;
+    let none = "Provider prov has no working account, so its requests may fail.";
+    assert!(said.iter().any(|text| text.starts_with(none)), "{said:?}");
+    told.serve(1);
+    assert_eq!(told.texts().await, ["Provider prov works again."]);
 }

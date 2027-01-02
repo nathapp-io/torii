@@ -1,6 +1,8 @@
 //! What a provider answers for the accounts' own limits: asked for, listed, and
 //! dropped when it no longer holds.
 
+#[path = "quota/choice.rs"]
+mod choice;
 mod common;
 #[path = "quota/meanwhile.rs"]
 mod meanwhile;

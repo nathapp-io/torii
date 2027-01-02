@@ -56,7 +56,10 @@ fn health(state: &AppState, account: &AccountInfo, now: &str, after: Duration) -
     let failures = state.pool.failures(account.id);
     let clock = state.clock.now();
     let failures = failures.filter(|some| some.count >= FAILURES && some.lasted(clock) >= after);
-    if attention::stopped_by_itself(account) {
+    // A full one is only tried last: it is as well as its requests say, and its
+    // limit was told of when it was nearly spent; see `quotas`.
+    let full = account.state == "full";
+    if !full && attention::stopped_by_itself(account) {
         let form = match account.state.as_str() {
             "disabled" => DISABLED,
             "unreadable" => "unreadable",
@@ -69,7 +72,7 @@ fn health(state: &AppState, account: &AccountInfo, now: &str, after: Duration) -
         });
     }
     match failures {
-        _ if account.state != "active" => Health::Off,
+        _ if account.state != "active" && !full => Health::Off,
         Some(failures) => Health::Bad(Bad {
             form: "fails",
             words: format!(
