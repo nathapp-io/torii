@@ -208,12 +208,22 @@ fn read(wire: Wire, document: &Value, usage: &mut Usage, openai_total: &mut Opti
     }
 }
 
-/// OpenAI counts cached tokens inside the input total; take them out.
-fn set_openai_input(usage: &mut Usage, raw_total: &mut Option<u64>, total: &Value, cached: &Value) {
+/// OpenAI counts the tokens read from and written to the cache inside the input
+/// total, each token once; take them out.
+fn set_openai_input(
+    usage: &mut Usage,
+    raw_total: &mut Option<u64>,
+    total: &Value,
+    details: &Value,
+) {
     set_count(raw_total, total);
-    set_count(&mut usage.cache_read, cached);
+    set_count(&mut usage.cache_read, &details["cached_tokens"]);
+    set_count(&mut usage.cache_write, &details["cache_write_tokens"]);
     if let Some(total) = *raw_total {
-        usage.input = Some(total.saturating_sub(usage.cache_read.unwrap_or(0)));
+        let uncached = total
+            .saturating_sub(usage.cache_read.unwrap_or(0))
+            .saturating_sub(usage.cache_write.unwrap_or(0));
+        usage.input = Some(uncached);
     }
 }
 

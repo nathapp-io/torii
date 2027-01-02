@@ -8,11 +8,13 @@ use torii::admin::client::Client;
 use crate::common::{Canned, FakeUpstream, TestGateway};
 use crate::{account, client, reply, secrets, setup};
 
-const HEADERS: [&str; 5] = [
+const HEADERS: [&str; 7] = [
     "x-opencode-session",
     "x-session-affinity",
     "x-session-id",
     "session_id",
+    "x-claude-code-session-id",
+    "session-id",
     "x-client-request-id",
 ];
 const HOUR: Duration = Duration::from_secs(3600);

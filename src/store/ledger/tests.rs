@@ -29,7 +29,7 @@ const PRICE: Price = Price {
     input: 1.0,
     output: 4.0,
     cache_read: 0.1,
-    cache_write: 1.25,
+    cache_write: Some(1.25),
     tiers: Vec::new(),
 };
 

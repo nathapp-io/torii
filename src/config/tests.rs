@@ -63,7 +63,7 @@ fn explicit_values() {
             price.cache_read,
             price.cache_write
         ),
-        (0.5, 2.0, 0.0, 0.0)
+        (0.5, 2.0, 0.0, None)
     );
 }
 
@@ -570,6 +570,28 @@ fn tiers_that_cannot_be_meant_are_refused() {
         let message = error_of(&tiered(&tiers));
         assert!(message.contains(reason), "{tiers}: {message}");
     }
+}
+
+/// Tokens written to the cache are never cheaper than plain input for lack of a price.
+#[test]
+fn without_a_price_cache_writes_cost_what_input_does() {
+    let text = tiered("{ above_tokens = 100, input = 3.0, output = 4.0 }");
+    let config = Config::parse(&text).unwrap();
+    let price = &config.providers["p"].prices["m"];
+    assert_eq!(price.rates(100).cache_write, 1.0);
+    assert_eq!(price.rates(101).cache_write, 3.0);
+}
+
+#[test]
+fn cache_writes_that_are_free_stay_free_in_a_tier_that_does_not_name_them() {
+    let text = provider(
+        "[providers.p.prices.m]\ninput = 1.0\noutput = 2.0\ncache_write = 0.0\n\
+         tiers = [{ above_tokens = 100, input = 3.0, output = 4.0 }]",
+    );
+    let config = Config::parse(&text).unwrap();
+    let price = &config.providers["p"].prices["m"];
+    assert_eq!(price.rates(100).cache_write, 0.0);
+    assert_eq!(price.rates(101).cache_write, 0.0);
 }
 
 /// It would read as 0, so that a longer prompt cost less.

@@ -160,6 +160,46 @@ fn openai_responses_second_usage_report_without_cache_details_does_not_double_co
     assert_eq!(got.cache_read, Some(800));
 }
 
+/// Tokens written to the cache are part of the input total too, and apart from
+/// those read from it.
+#[test]
+fn openai_cache_writes_are_counted_apart_from_the_input() {
+    let chat = concat!(
+        "{\"model\":\"m\",\"usage\":{\"prompt_tokens\":12000,\"completion_tokens\":5,",
+        "\"prompt_tokens_details\":{\"cached_tokens\":4000,\"cache_write_tokens\":7000}}}",
+    );
+    let responses = concat!(
+        "{\"model\":\"m\",\"usage\":{\"input_tokens\":12000,\"output_tokens\":5,",
+        "\"input_tokens_details\":{\"cached_tokens\":4000,\"cache_write_tokens\":7000}}}",
+    );
+    for (wire, body) in [(Wire::OpenAiChat, chat), (Wire::OpenAiResponses, responses)] {
+        let got = tap(wire, JSON, &[body.as_bytes()]);
+        assert_eq!(got, usage("m", 1000, 5, 4000, Some(7000)), "{wire:?}");
+    }
+}
+
+#[test]
+fn a_later_openai_report_without_cache_writes_does_not_count_them_twice() {
+    let stream = concat!(
+        "data: {\"usage\":{\"prompt_tokens\":1000,",
+        "\"prompt_tokens_details\":{\"cache_write_tokens\":800}}}\n\n",
+        "data: {\"usage\":{\"prompt_tokens\":1000}}\n\n",
+    );
+    let got = tap(Wire::OpenAiChat, SSE, &[stream.as_bytes()]);
+    assert_eq!(got.input, Some(200));
+    assert_eq!(got.cache_write, Some(800));
+}
+
+#[test]
+fn openai_cache_counts_above_the_input_total_leave_no_input() {
+    let body = concat!(
+        "{\"usage\":{\"prompt_tokens\":5,",
+        "\"prompt_tokens_details\":{\"cached_tokens\":4,\"cache_write_tokens\":4}}}",
+    );
+    let got = tap(Wire::OpenAiChat, JSON, &[body.as_bytes()]);
+    assert_eq!(got.input, Some(0));
+}
+
 #[test]
 fn openai_responses_stream_completed_event() {
     let got = tap(Wire::OpenAiResponses, SSE, &[RESPONSES_STREAM.as_bytes()]);

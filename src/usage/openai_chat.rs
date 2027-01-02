@@ -11,7 +11,7 @@ pub(super) fn read(document: &Value, usage: &mut Usage, raw_total: &mut Option<u
         usage,
         raw_total,
         &counts["prompt_tokens"],
-        &counts["prompt_tokens_details"]["cached_tokens"],
+        &counts["prompt_tokens_details"],
     );
     set_count(&mut usage.output, &counts["completion_tokens"]);
     billed::read(counts, usage);

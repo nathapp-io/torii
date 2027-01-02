@@ -12,7 +12,7 @@ pub(super) fn read(document: &Value, usage: &mut Usage, raw_total: &mut Option<u
         usage,
         raw_total,
         &counts["input_tokens"],
-        &counts["input_tokens_details"]["cached_tokens"],
+        &counts["input_tokens_details"],
     );
     set_count(&mut usage.output, &counts["output_tokens"]);
     billed::read(counts, usage);

@@ -10,11 +10,13 @@ use sha2::{Digest, Sha256};
 use crate::store::LIFETIME;
 
 /// The headers that name a conversation, the preferred one first.
-const SESSION_HEADERS: [&str; 5] = [
+const SESSION_HEADERS: [&str; 7] = [
     "x-opencode-session",
     "x-session-affinity",
     "x-session-id",
     "session_id",
+    "x-claude-code-session-id",
+    "session-id",
     "x-client-request-id",
 ];
 const MAX_VALUE_BYTES: usize = 256;

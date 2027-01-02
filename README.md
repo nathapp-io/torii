@@ -1045,7 +1045,7 @@ allow_insecure_http = false      # default
 input = 0.5                      # USD per million tokens
 output = 2.0
 cache_read = 0.05                # default 0
-cache_write = 0.6                # default 0
+cache_write = 0.6                # default: the price of input
 # Optional: other prices for long prompts, all four of them again.
 tiers = [
   { above_tokens = 200000, input = 1.0, output = 3.0, cache_read = 0.1, cache_write = 1.2 },
@@ -1469,7 +1469,7 @@ account that last answered it. torii takes the session id from the first of
 these request headers that is present and not empty:
 
 `x-opencode-session`, `x-session-affinity`, `x-session-id`, `session_id`,
-`x-client-request-id`
+`x-claude-code-session-id`, `session-id`, `x-client-request-id`
 
 A value longer than 256 bytes, or not visible ASCII, means no session. The
 headers are forwarded unchanged, and the body is never read for this.
